@@ -955,12 +955,23 @@ func (p *GovernancePlugin) EvaluateGovernanceRequest(ctx *schemas.BifrostContext
 		return next
 	}
 	// Check if authentication is mandatory (either VK or user auth)
-	// Checking if the virtual key is valid or not
+	// Checking if the virtual key is valid or not. The resolved VK is retained:
+	// it feeds the VK-mandatory relaxation below, the user-attribution fill-in,
+	// the downstream hierarchy walks, and the governance context keys.
+	var hierarchyVK *configstoreTables.TableVirtualKey
 	isVirtualKeyValid := false
 	if evaluationRequest.VirtualKey != "" {
-		_, exists := p.store.GetVirtualKey(ctx, evaluationRequest.VirtualKey)
+		vk, exists := p.store.GetVirtualKey(ctx, evaluationRequest.VirtualKey)
 		if exists {
 			isVirtualKeyValid = true
+			hierarchyVK = vk
+			// A virtual key owned by a member attributes the request to that
+			// member. Fill UserID before the mandatory-VK check below so the
+			// caller no longer looks anonymous, and before any hierarchy step
+			// so user-level governance sees the same identity the logs do.
+			if vk != nil && vk.UserID != nil && *vk.UserID != "" && evaluationRequest.UserID == "" {
+				evaluationRequest.UserID = *vk.UserID
+			}
 		} else {
 			// VK was provided but does not exist in the store — reject regardless of mandatory setting
 			return nil, &schemas.BifrostError{
@@ -1011,12 +1022,12 @@ func (p *GovernancePlugin) EvaluateGovernanceRequest(ctx *schemas.BifrostContext
 	// team would return 429 team-budget-exceeded instead of 403 VK-blocked, telling
 	// an attacker the key's team structure was validated.
 
-	// Resolve the VK once; it feeds both the VK evaluation and hierarchy-ID extraction.
-	var hierarchyVK *configstoreTables.TableVirtualKey
-	if evaluationRequest.VirtualKey != "" {
-		if vk, ok := p.store.GetVirtualKey(ctx, evaluationRequest.VirtualKey); ok && vk != nil {
-			hierarchyVK = vk
-		}
+	// Resolve the VK once in the authentication block above; it feeds both the VK
+	// evaluation and hierarchy-ID extraction. When the VK is owned by a member,
+	// publish that identity on the context so downstream consumers (logging,
+	// telemetry) can attribute the request without re-reading the store.
+	if hierarchyVK != nil && hierarchyVK.UserID != nil && *hierarchyVK.UserID != "" {
+		ctx.SetValue(schemas.BifrostContextKeyGovernanceUserID, *hierarchyVK.UserID)
 	}
 
 	// Step 1: Evaluate virtual key (identity + VK-level budget/rate-limit hierarchy).
