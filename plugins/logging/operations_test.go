@@ -1414,6 +1414,58 @@ func TestPostMCPHookFallbackStampsGovernanceFields(t *testing.T) {
 	assertMCPLogGovernanceFields(t, logEntry, "team-fallback", "customer-fallback")
 }
 
+// TestPostMCPHookStampsGovernanceUserID verifies the MCP log row carries the
+// governance-resolved user id when the context supplies one (a virtual key
+// owned by a member) and still leaves it nil when the context does not.
+func TestPostMCPHookStampsGovernanceUserID(t *testing.T) {
+	store := newTestStore(t)
+	plugin, err := Init(context.Background(), &Config{}, testLogger{}, store, nil, nil)
+	if err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+
+	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	ctx.SetValue(schemas.BifrostContextKeyRequestID, "req-mcp-user")
+	ctx.SetValue(schemas.BifrostContextKeyMCPLogID, "mcp-user-flow")
+	ctx.SetValue(schemas.BifrostContextKeyGovernanceTeamID, "team-user")
+	ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerID, "customer-user")
+	ctx.SetValue(schemas.BifrostContextKeyGovernanceUserID, "user-42")
+
+	result := `{"answer":"attributed"}`
+	_, _, err = plugin.PostMCPHook(ctx, &schemas.BifrostMCPResponse{
+		ChatMessage: &schemas.ChatMessage{
+			Role:    schemas.ChatMessageRoleTool,
+			Content: &schemas.ChatMessageContent{ContentStr: &result},
+		},
+		ExtraFields: schemas.BifrostMCPResponseExtraFields{
+			MCPRequestType: schemas.MCPRequestTypeChatToolCall,
+			ClientName:     "docs",
+			ToolName:       "search",
+			Latency:        5,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("PostMCPHook() error = %v", err)
+	}
+	if err := plugin.Cleanup(); err != nil {
+		t.Fatalf("Cleanup() error = %v", err)
+	}
+
+	logEntry, err := store.FindMCPToolLog(context.Background(), "mcp-user-flow")
+	if err != nil {
+		t.Fatalf("FindMCPToolLog() error = %v", err)
+	}
+	if logEntry.UserID == nil || *logEntry.UserID != "user-42" {
+		t.Fatalf("expected user_id %q, got %#v", "user-42", logEntry.UserID)
+	}
+	if logEntry.TeamID == nil || *logEntry.TeamID != "team-user" {
+		t.Fatalf("expected team_id %q, got %#v", "team-user", logEntry.TeamID)
+	}
+	if logEntry.CustomerID == nil || *logEntry.CustomerID != "customer-user" {
+		t.Fatalf("expected customer_id %q, got %#v", "customer-user", logEntry.CustomerID)
+	}
+}
+
 // TestCleanupStalePendingMCPLogsPersistsErrorFallback verifies stale pending
 // MCP logs are committed as terminal errors instead of being silently dropped.
 func TestCleanupStalePendingMCPLogsPersistsErrorFallback(t *testing.T) {
@@ -1581,16 +1633,21 @@ func TestPreMCPHookSkipsPrefixedCodemodeTool(t *testing.T) {
 
 func assertMCPLogGovernanceFields(t *testing.T, logEntry *logstore.MCPToolLog, teamID, customerID string) {
 	t.Helper()
-	// User- and business-unit-level governance context keys were stripped from
-	// the OSS build, so those fields must stay nil while team/customer still flow.
+	// Team/customer always flow from their governance context keys.
 	if logEntry.TeamID == nil || *logEntry.TeamID != teamID {
 		t.Fatalf("expected team_id %q, got %#v", teamID, logEntry.TeamID)
 	}
 	if logEntry.CustomerID == nil || *logEntry.CustomerID != customerID {
 		t.Fatalf("expected customer_id %q, got %#v", customerID, logEntry.CustomerID)
 	}
+	// Contract change (team-shared-quota P1): user attribution is now written
+	// when BifrostContextKeyGovernanceUserID is set, which the governance plugin
+	// does for virtual keys owned by a member. The callers of this helper never
+	// set that key, so user_id must still stay nil here — no attribution means
+	// no owner, not a dropped field. TestPostMCPHookStampsGovernanceUserID covers
+	// the populated case.
 	if logEntry.UserID != nil {
-		t.Fatalf("expected user_id to stay nil in OSS, got %#v", logEntry.UserID)
+		t.Fatalf("expected user_id to stay nil when no governance user context key is set, got %#v", logEntry.UserID)
 	}
 	if logEntry.BusinessUnitID != nil {
 		t.Fatalf("expected business_unit_id to stay nil in OSS, got %#v", logEntry.BusinessUnitID)

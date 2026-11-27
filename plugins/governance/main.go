@@ -33,6 +33,16 @@ const (
 	noComplexitySignalLog = "Complexity analysis skipped: no configured complexity signal matched the latest user message; continuing with existing routing path"
 )
 
+// init enables the user scope for model configs in OSS. Member-level quotas are
+// expressed as model-config budgets/rate limits pinned to a user, so the scope
+// must be accepted by IsValidModelConfigScope / TableModelConfig.BeforeSave
+// before the HTTP handlers can create such rows. Registration lives here rather
+// than in the handler so every binary that links governance accepts the scope,
+// including when the plugin is disabled at runtime.
+func init() {
+	configstoreTables.RegisterModelConfigScope(configstoreTables.ModelConfigScopeUser)
+}
+
 // Config is the configuration for the governance plugin
 type Config struct {
 	IsVkMandatory         *bool     `json:"is_vk_mandatory"`
@@ -1388,8 +1398,12 @@ func (p *GovernancePlugin) PostLLMHook(ctx *schemas.BifrostContext, result *sche
 	// Extract governance information
 	virtualKey := bifrost.GetStringFromContext(ctx, schemas.BifrostContextKeyVirtualKey)
 	requestID := bifrost.GetStringFromContext(ctx, schemas.BifrostContextKeyRequestID)
-	// User ID for user-level governance (empty in OSS)
-	userID := ""
+	// User ID for user-level governance, resolved by EvaluateGovernanceRequest
+	// (PreLLMHook) from the virtual key's owner when the caller is a member.
+	// Keeping it wired here makes user-level and user-scoped model-config usage
+	// accumulate; without it those quotas would be enforced against a counter
+	// that never moves.
+	userID := bifrost.GetStringFromContext(ctx, schemas.BifrostContextKeyGovernanceUserID)
 
 	if requestType == schemas.ListModelsRequest && result != nil && result.ListModelsResponse != nil && virtualKey != "" {
 		// filter models which are not supported on this virtual key

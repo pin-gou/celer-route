@@ -3976,3 +3976,57 @@ func TestReorderRoutingRules_AtomicallySwapsPriorities(t *testing.T) {
 	handler.reorderRoutingRules(reqCtx)
 	assert.Equal(t, fasthttp.StatusBadRequest, reqCtx.Response.StatusCode())
 }
+
+// mockUserScopeConfigStore embeds the interface so only GetUserByID is live.
+// The user-scope path rejects before touching any other store method, so this
+// is all a rejection test needs.
+type mockUserScopeConfigStore struct {
+	configstore.ConfigStore
+	user *configstoreTables.TableUser
+	err  error
+}
+
+func (m *mockUserScopeConfigStore) GetUserByID(_ context.Context, _ string) (*configstoreTables.TableUser, error) {
+	return m.user, m.err
+}
+
+// TestCreateModelConfigValidatesUserScopeID pins the P1-6b contract: the user
+// scope is accepted by the handler, but its scope_id must reference a real
+// member. A dangling id is a 400, not a silently unmatchable config row.
+func TestCreateModelConfigValidatesUserScopeID(t *testing.T) {
+	SetLogger(&mockLogger{})
+
+	t.Run("unknown user is rejected", func(t *testing.T) {
+		h := &GovernanceHandler{configStore: &mockUserScopeConfigStore{}}
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.SetBodyString(`{"model_name":"gpt-4o","scope":"user","scope_id":"user-missing"}`)
+
+		h.createModelConfig(ctx)
+
+		assert.Equal(t, fasthttp.StatusBadRequest, ctx.Response.StatusCode())
+		assert.Contains(t, string(ctx.Response.Body()), "User 'user-missing' not found")
+	})
+
+	t.Run("store failure is a 500", func(t *testing.T) {
+		h := &GovernanceHandler{configStore: &mockUserScopeConfigStore{err: errors.New("db down")}}
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.SetBodyString(`{"model_name":"gpt-4o","scope":"user","scope_id":"user-1"}`)
+
+		h.createModelConfig(ctx)
+
+		assert.Equal(t, fasthttp.StatusInternalServerError, ctx.Response.StatusCode())
+		assert.Contains(t, string(ctx.Response.Body()), "Failed to verify user")
+	})
+
+	t.Run("user scope itself is accepted", func(t *testing.T) {
+		// A missing user reaches the existence check; an unrecognized scope
+		// would instead be rejected earlier with "Invalid scope".
+		h := &GovernanceHandler{configStore: &mockUserScopeConfigStore{}}
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.SetBodyString(`{"model_name":"gpt-4o","scope":"user","scope_id":"user-missing"}`)
+
+		h.createModelConfig(ctx)
+
+		assert.NotContains(t, string(ctx.Response.Body()), "Invalid scope")
+	})
+}

@@ -230,6 +230,11 @@ func applyMCPGovernanceFieldsToEntry(ctx *schemas.BifrostContext, entry *logstor
 	if customerID != "" {
 		entry.CustomerID = &customerID
 	}
+	// User attribution mirrors the LLM log path: the governance plugin resolves
+	// the virtual key's owner into BifrostContextKeyGovernanceUserID.
+	if userID := bifrost.GetStringFromContext(ctx, schemas.BifrostContextKeyGovernanceUserID); userID != "" {
+		entry.UserID = &userID
+	}
 }
 
 // scheduleDeferredUsageUpdate schedules a deferred usage update for the request.
@@ -1276,7 +1281,8 @@ func (p *LoggerPlugin) PostLLMHook(ctx *schemas.BifrostContext, result *schemas.
 			entry.ServerSideFallbackModel = &m
 		}
 	}
-	applyOutputFieldsToEntry(entry, selectedKeyID, selectedKeyName, virtualKeyID, virtualKeyName, routingRuleID, routingRuleName, selectedPromptID, selectedPromptName, selectedPromptVersion, teamID, teamName, customerID, customerName, "", "", "", "", numberOfRetries, latency, attemptTrail)
+	userID, userName := resolveLogUserIdentity(ctx)
+	applyOutputFieldsToEntry(entry, selectedKeyID, selectedKeyName, virtualKeyID, virtualKeyName, routingRuleID, routingRuleName, selectedPromptID, selectedPromptName, selectedPromptVersion, teamID, teamName, customerID, customerName, userID, userName, "", "", numberOfRetries, latency, attemptTrail)
 	applyResolvedAliasInfo(entry, resolvedKeyAlias)
 	// Attach cluster governance metadata for disconnected node usage recovery
 	if nodeID, _ := p.clusterNodeID.Load().(string); nodeID != "" {

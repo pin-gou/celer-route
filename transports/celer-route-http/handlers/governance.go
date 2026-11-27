@@ -3713,6 +3713,22 @@ func (h *GovernanceHandler) createModelConfig(ctx *fasthttp.RequestCtx) {
 			// Inherit calendar alignment from the owning VK so budgets reset consistently.
 			scopeCalendarAligned = vk.CalendarAligned
 		}
+		// For the user scope, the scope_id must reference an existing user.
+		// Member-level model configs are only meaningful when pinned to a real
+		// member, and a dangling scope_id would silently never match at
+		// enforcement time.
+		if req.Scope == configstoreTables.ModelConfigScopeUser {
+			user, userErr := h.configStore.GetUserByID(ctx, *req.ScopeID)
+			if userErr != nil && !errors.Is(userErr, configstore.ErrNotFound) {
+				logger.Error("failed to verify user for model config scope: %v", userErr)
+				SendError(ctx, 500, "Failed to verify user")
+				return
+			}
+			if user == nil {
+				SendError(ctx, 400, fmt.Sprintf("User '%s' not found", *req.ScopeID))
+				return
+			}
+		}
 	}
 	// Check if a model config with the same identity (scope, scope_id, model_name, provider) already exists
 	existing, err := h.configStore.GetModelConfig(ctx, req.Scope, req.ScopeID, req.ModelName, req.Provider)
