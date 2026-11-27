@@ -1,4 +1,5 @@
 import VirtualKeysTable from "@/app/workspace/virtual-keys/views/virtualKeysTable";
+import UnsafeTeamKeysBanner from "@/app/workspace/virtual-keys/views/unsafeTeamKeysBanner";
 import FullPageLoader from "@/components/fullPageLoader";
 import { useDebouncedValue } from "@/hooks/useDebounce";
 import { parseAsSafeString } from "@/lib/queryParamsParser";
@@ -103,6 +104,7 @@ export default function SecurityVirtualKeysPage() {
 
 	return (
 		<div className="no-padding-parent mx-auto flex h-[calc(100dvh-1rem)] min-h-0 w-full flex-col overflow-hidden p-4">
+			<UnsafeTeamKeysBanner />
 			<VirtualKeysTable
 				virtualKeys={virtualKeysData?.virtual_keys || []}
 				totalCount={virtualKeysData?.total_count || 0}

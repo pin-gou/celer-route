@@ -637,3 +637,24 @@ export interface GetProviderGovernanceResponse {
 	providers: ProviderGovernance[];
 	count: number;
 }
+// Read-only audit row for GET /governance/virtual-keys/unsafe-team-keys.
+// A row means this team-governed key has at least one provider config with
+// allow_all_keys=true, so its traffic may fall back to the global key pool.
+export interface UnsafeTeamVirtualKey {
+	virtual_key_id: string;
+	name: string;
+	owner: string;
+	team_id: string;
+	team_name: string;
+	affected_providers: string[];
+	created_at: string;
+	updated_at: string;
+}
+
+export interface UnsafeTeamVirtualKeysResponse {
+	virtual_keys: UnsafeTeamVirtualKey[];
+	count: number;
+	total_count: number;
+	limit: number;
+	offset: number;
+}

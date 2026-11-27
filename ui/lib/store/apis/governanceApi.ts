@@ -39,6 +39,7 @@ import {
 	UpdateRateLimitRequest,
 	UpdateTeamRequest,
 	UpdateVirtualKeyRequest,
+	UnsafeTeamVirtualKeysResponse,
 	VirtualKey,
 } from "@/lib/types/governance";
 import { AnalyzerConfig } from "@/lib/types/complexityRouter";
@@ -89,6 +90,20 @@ export const governanceApi = baseApi.injectEndpoints({
 		getVirtualKey: builder.query<{ virtual_key: VirtualKey }, string>({
 			query: (vkId) => `/governance/virtual-keys/${vkId}`,
 			providesTags: (result, error, vkId) => [{ type: "VirtualKeys", id: vkId }],
+		}),
+
+		// Read-only audit: team-governed VKs whose provider configs still carry
+		// allow_all_keys=true (created before the P3b create/update guard).
+		getUnsafeTeamVirtualKeys: builder.query<UnsafeTeamVirtualKeysResponse, { limit?: number; offset?: number; team_id?: string } | void>({
+			query: (params) => ({
+				url: "/governance/virtual-keys/unsafe-team-keys",
+				params: {
+					...(params?.limit && { limit: params.limit }),
+					...(params?.offset !== undefined && { offset: params.offset }),
+					...(params?.team_id && { team_id: params.team_id }),
+				},
+			}),
+			providesTags: ["VirtualKeys"],
 		}),
 
 		createVirtualKey: builder.mutation<{ message: string; virtual_key: VirtualKey }, CreateVirtualKeyRequest>({
@@ -886,6 +901,7 @@ export const {
 	// Virtual Keys
 	useGetVirtualKeysQuery,
 	useGetVirtualKeyQuery,
+	useGetUnsafeTeamVirtualKeysQuery,
 	useCreateVirtualKeyMutation,
 	useUpdateVirtualKeyMutation,
 	useRotateVirtualKeyMutation,
