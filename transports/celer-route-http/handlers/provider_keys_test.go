@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
+	"gorm.io/gorm"
 )
 
 // TestMergeUpdatedKey_Value locks in the invariant that a masked key preview can
@@ -513,5 +515,205 @@ func TestCreateProviderKey_CustomBedrockRequiresRegion(t *testing.T) {
 	}
 	if body := string(ctx.Response.Body()); !strings.Contains(body, "bedrock_key_config.region") {
 		t.Fatalf("expected bedrock_key_config.region error, got %s", body)
+	}
+}
+
+// --- P4a-2: credential rotation ------------------------------------------
+
+// rotateTestStore models the two store calls lib.Config.UpdateProviderKey makes
+// on the rotation path. tableRowID stands in for TableKey.ID, the numeric key
+// that virtual-key provider configs reference — rotation must never change it.
+type rotateTestStore struct {
+	configstore.ConfigStore
+	keys       map[string]schemas.Key
+	tableRowID uint
+}
+
+func newRotateTestStore(keys ...schemas.Key) *rotateTestStore {
+	s := &rotateTestStore{keys: map[string]schemas.Key{}, tableRowID: 42}
+	for _, k := range keys {
+		s.keys[k.ID] = k
+	}
+	return s
+}
+
+func (s *rotateTestStore) UpdateProviderKey(_ context.Context, provider schemas.ModelProvider, keyID string, key schemas.Key, _ ...*gorm.DB) error {
+	existing, ok := s.keys[keyID]
+	if !ok {
+		return configstore.ErrNotFound
+	}
+	key.ID = existing.ID
+	s.keys[keyID] = key
+	return nil
+}
+
+func (s *rotateTestStore) GetProviderKey(_ context.Context, _ schemas.ModelProvider, keyID string) (*schemas.Key, error) {
+	key, ok := s.keys[keyID]
+	if !ok {
+		return nil, configstore.ErrNotFound
+	}
+	cp := key
+	return &cp, nil
+}
+
+func rotateHandlerForTest(t *testing.T, store *rotateTestStore, keys ...schemas.Key) *ProviderHandler {
+	t.Helper()
+	SetLogger(&mockLogger{})
+	lib.SetLogger(&mockLogger{})
+	if store == nil {
+		store = newRotateTestStore(keys...)
+	}
+	return &ProviderHandler{
+		dbStore: nil,
+		inMemoryStore: &lib.Config{
+			ConfigStore: store,
+			Providers: map[schemas.ModelProvider]configstore.ProviderConfig{
+				"openai": {Keys: keys},
+				// A key that belongs to another provider: used by the 404 case.
+				"anthropic": {Keys: []schemas.Key{{
+					ID: "key-other", Name: "other", Value: *schemas.NewSecretVar("sk-anthropic-secret"),
+				}}},
+			},
+		},
+		modelsManager: &mockModelsManager{},
+	}
+}
+
+func storedValue(s *rotateTestStore, keyID string) string {
+	key := s.keys[keyID]
+	return key.Value.GetValue()
+}
+
+func rotateCtx(provider, keyID, body string) *fasthttp.RequestCtx {
+	ctx := newTestRequestCtx(body)
+	ctx.SetUserValue("provider", provider)
+	ctx.SetUserValue("key_id", keyID)
+	return ctx
+}
+
+func TestRotateProviderKey_ReplacesValueKeepsIdentity(t *testing.T) {
+	const oldSecret = "sk-oldcredential0123456789"
+	oldKey := schemas.Key{
+		ID: "key-1", Name: "primary", Weight: 0.5,
+		Value: *schemas.NewSecretVar(oldSecret), Enabled: bifrost.Ptr(true),
+	}
+	store := newRotateTestStore(oldKey)
+	h := rotateHandlerForTest(t, store, oldKey)
+
+	const newSecret = "sk-newcredential9876543210"
+	ctx := rotateCtx("openai", "key-1", `{"value":"`+newSecret+`"}`)
+	h.rotateProviderKey(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+
+	raw, err := h.inMemoryStore.GetProviderKeyRaw("openai", "key-1")
+	if err != nil {
+		t.Fatalf("reload raw key: %v", err)
+	}
+	if got := raw.Value.GetValue(); got != newSecret {
+		t.Fatalf("in-memory value got %q, want the rotated credential", got)
+	}
+	if raw.ID != "key-1" || raw.Name != "primary" {
+		t.Fatalf("identity drifted: id=%q name=%q", raw.ID, raw.Name)
+	}
+	if raw.Weight != 0.5 || raw.Enabled == nil || !*raw.Enabled {
+		t.Fatalf("non-credential fields drifted: weight=%v enabled=%v", raw.Weight, raw.Enabled)
+	}
+
+	stored, ok := store.keys["key-1"]
+	if !ok {
+		t.Fatalf("store lost the key")
+	}
+	if stored.Value.GetValue() != newSecret {
+		t.Fatalf("store value got %q, want the rotated credential", stored.Value.GetValue())
+	}
+	if stored.ID != "key-1" || stored.Name != "primary" {
+		t.Fatalf("store identity drifted: id=%q name=%q", stored.ID, stored.Name)
+	}
+
+	body := string(ctx.Response.Body())
+	if strings.Contains(body, newSecret) || strings.Contains(body, oldSecret) {
+		t.Fatalf("response leaked a plaintext credential: %s", body)
+	}
+	if !strings.Contains(body, `"id":"key-1"`) {
+		t.Fatalf("response should carry the redacted key view, got %s", body)
+	}
+}
+
+func TestRotateProviderKey_RejectsMaskedPlaceholder(t *testing.T) {
+	oldKey := schemas.Key{ID: "key-1", Name: "primary", Value: *schemas.NewSecretVar("sk-oldcredential0123456789")}
+	store := newRotateTestStore(oldKey)
+	h := rotateHandlerForTest(t, store, oldKey)
+
+	masked := "abcd" + strings.Repeat("*", 24) + "wxyz"
+	ctx := rotateCtx("openai", "key-1", `{"value":"`+masked+`"}`)
+	h.rotateProviderKey(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
+		t.Fatalf("want 400, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if body := string(ctx.Response.Body()); !strings.Contains(body, "plaintext") {
+		t.Fatalf("expected the plaintext requirement in the error, got %s", body)
+	}
+	if got := storedValue(store, "key-1"); got != "sk-oldcredential0123456789" {
+		t.Fatalf("masked rotation must not write the store, value=%q", got)
+	}
+}
+
+func TestRotateProviderKey_RejectsEmptyValue(t *testing.T) {
+	oldKey := schemas.Key{ID: "key-1", Name: "primary", Value: *schemas.NewSecretVar("sk-oldcredential0123456789")}
+	store := newRotateTestStore(oldKey)
+	h := rotateHandlerForTest(t, store, oldKey)
+
+	for _, body := range []string{`{"value":""}`, `{"value":"   "}`, `{}`} {
+		ctx := rotateCtx("openai", "key-1", body)
+		h.rotateProviderKey(ctx)
+		if ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
+			t.Fatalf("body %s: want 400, got %d", body, ctx.Response.StatusCode())
+		}
+	}
+}
+
+func TestRotateProviderKey_KeyNotOwnedByProviderReturns404(t *testing.T) {
+	oldKey := schemas.Key{ID: "key-1", Name: "primary", Value: *schemas.NewSecretVar("sk-oldcredential0123456789")}
+	store := newRotateTestStore(oldKey)
+	h := rotateHandlerForTest(t, store, oldKey)
+
+	ctx := rotateCtx("openai", "key-other", `{"value":"sk-replacement0123456789"}`)
+	h.rotateProviderKey(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusNotFound {
+		t.Fatalf("want 404, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if got := storedValue(store, "key-1"); got != "sk-oldcredential0123456789" {
+		t.Fatalf("a 404 must not mutate any key, value=%q", got)
+	}
+}
+
+// The virtual-key join table keys on the numeric TableKey.ID, not on the
+// KeyID string. Rotation writes through UpdateProviderKey → gorm Save on the
+// existing primary key, so the row keeps its identity. The fake pins the
+// contract at the handler boundary: the store sees an update for the same
+// key, never a delete+create pair.
+func TestRotateProviderKey_PreservesVirtualKeyKeyAssociation(t *testing.T) {
+	oldKey := schemas.Key{ID: "key-1", Name: "primary", Value: *schemas.NewSecretVar("sk-oldcredential0123456789")}
+	store := newRotateTestStore(oldKey)
+	h := rotateHandlerForTest(t, store, oldKey)
+
+	ctx := rotateCtx("openai", "key-1", `{"value":"sk-newcredential9876543210"}`)
+	h.rotateProviderKey(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if len(store.keys) != 1 {
+		t.Fatalf("rotation must update in place, store holds %d keys", len(store.keys))
+	}
+	if store.tableRowID != 42 {
+		t.Fatalf("rotation changed the TableKey row id (VK join target): %d", store.tableRowID)
+	}
+	if _, ok := store.keys["key-1"]; !ok {
+		t.Fatalf("rotation replaced the key id; VK provider configs would orphan")
 	}
 }

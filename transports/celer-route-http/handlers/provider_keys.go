@@ -420,6 +420,138 @@ func (h *ProviderHandler) updateProviderKey(ctx *fasthttp.RequestCtx) {
 	SendJSON(ctx, redactedKey)
 }
 
+// RotateProviderKeyRequest is the body of
+// POST /api/providers/{provider}/keys/{key_id}/rotate. The value must be the new
+// credential in plaintext — masked previews are rejected because they exist
+// precisely to avoid being persisted.
+type RotateProviderKeyRequest struct {
+	Value string `json:"value"`
+}
+
+// rotateProviderKey handles
+// POST /api/providers/{provider}/keys/{key_id}/rotate.
+//
+// It replaces the credential of an existing key in place, keeping the key's
+// identity intact: schemas.Key.ID and Name are untouched (ID is persisted as
+// TableKey.KeyID, the identifier virtual-key provider configs are built from).
+// Recreating the key instead would silently orphan every VK that points at it.
+// Rotation therefore bypasses mergeUpdatedKey entirely — that helper exists to
+// preserve stored secrets when a client echoes a masked preview back on PUT,
+// which is exactly the behaviour rotation must not inherit.
+func (h *ProviderHandler) rotateProviderKey(ctx *fasthttp.RequestCtx) {
+	provider, err := getProviderFromCtx(ctx)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("Invalid provider: %v", err))
+		return
+	}
+
+	keyID, err := getKeyIDFromCtx(ctx)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, err.Error())
+		return
+	}
+
+	var payload RotateProviderKeyRequest
+	if err := sonic.Unmarshal(ctx.PostBody(), &payload); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
+		return
+	}
+	if strings.TrimSpace(payload.Value) == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "value is required")
+		return
+	}
+	if schemas.NewSecretVar(payload.Value).IsMaskedPlaceholder() {
+		SendError(ctx, fasthttp.StatusBadRequest, "rotation requires the new credential in plaintext")
+		return
+	}
+
+	providerConfig, err := h.inMemoryStore.GetProviderConfigRaw(provider)
+	if err != nil {
+		if errors.Is(err, lib.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusNotFound, "Provider not found")
+			return
+		}
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to get provider config: %v", err))
+		return
+	}
+	if providerConfig.CustomProviderConfig != nil && providerConfig.CustomProviderConfig.IsKeyLess {
+		SendError(ctx, fasthttp.StatusBadRequest, "Cannot rotate keys on a keyless provider")
+		return
+	}
+
+	oldRawKey, err := h.inMemoryStore.GetProviderKeyRaw(provider, keyID)
+	if err != nil {
+		if errors.Is(err, lib.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusNotFound, "Provider key not found")
+			return
+		}
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to get provider key: %v", err))
+		return
+	}
+	// A rotation that writes the current credential is almost always a client
+	// bug (e.g. it re-submitted the value it read back). Reject it explicitly
+	// instead of no-op'ing so the caller learns the rotation did not happen.
+	if oldRawKey.Value.GetValue() == payload.Value {
+		SendError(ctx, fasthttp.StatusBadRequest, "new value must differ from the current credential")
+		return
+	}
+
+	// Copy the raw key so every non-credential field (ID, Name, weight,
+	// models, aliases, provider-specific config, enabled flag) is preserved
+	// byte-for-byte; only Value changes.
+	rotatedKey := *oldRawKey
+	rotatedKey.Value = schemas.SecretVar{Val: payload.Value, SecretType: schemas.SecretTypePlainText}
+
+	if err := h.inMemoryStore.UpdateProviderKey(ctx, provider, keyID, rotatedKey); err != nil {
+		logger.Warn("Failed to rotate key %s for provider %s: %v", keyID, provider, err)
+		if errors.Is(err, lib.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusNotFound, "Provider key not found")
+			return
+		}
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to rotate provider key: %v", err))
+		return
+	}
+
+	if providerConfig.CustomProviderConfig == nil || !providerConfig.CustomProviderConfig.IsKeyLess {
+		if err := h.modelsManager.OnKeyUpdated(ctx, provider, rotatedKey); err != nil {
+			logger.Warn("Catalog refresh failed for provider %s after key rotation: %v", provider, err)
+		}
+	}
+
+	redactedKey, err := h.inMemoryStore.GetProviderKeyRedacted(provider, keyID)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to get rotated provider key: %v", err))
+		return
+	}
+
+	// Audit trail: who rotated which key. The credential itself never enters
+	// the log — only the identifiers.
+	logger.Info("Rotated provider key %s for provider %s (operator=%s)", keyID, provider, h.rotateOperator(ctx))
+
+	SendJSON(ctx, map[string]any{
+		"message": "Provider key rotated",
+		"key":     redactedKey,
+	})
+}
+
+// rotateOperator resolves a human-readable actor for the rotation audit log.
+// Admin-protected routes set IsLocalAdminContextKey; when the auth middleware
+// also stored the configured admin username we prefer it, otherwise the
+// generic local-admin marker is recorded rather than an empty field.
+func (h *ProviderHandler) rotateOperator(ctx *fasthttp.RequestCtx) string {
+	if isAdmin, ok := ctx.UserValue(schemas.IsLocalAdminContextKey).(bool); !ok || !isAdmin {
+		return "unknown"
+	}
+	if h.dbStore != nil {
+		if cfg, err := h.dbStore.GetAuthConfig(ctx); err == nil && cfg != nil && cfg.AdminUserName != nil {
+			if name := strings.TrimSpace(cfg.AdminUserName.GetValue()); name != "" {
+				return name
+			}
+		}
+	}
+	return "local-admin"
+}
+
 func (h *ProviderHandler) deleteProviderKey(ctx *fasthttp.RequestCtx) {
 	provider, err := getProviderFromCtx(ctx)
 	if err != nil {

@@ -224,6 +224,10 @@ func (h *ProviderHandler) RegisterRoutes(r *router.Router, middlewares ...schema
 	r.POST("/api/providers/{provider}/keys/batch", lib.ChainMiddlewares(h.batchUpdateProviderKeys, middlewares...))
 	r.PUT("/api/providers/{provider}", lib.ChainMiddlewares(h.updateProvider, middlewares...))
 	r.PUT("/api/providers/{provider}/keys/{key_id}", lib.ChainMiddlewares(h.updateProviderKey, middlewares...))
+	// Credential rotation: replaces Value in place while keeping the key's
+	// identity (schemas.Key.ID, persisted as TableKey.KeyID) so VK provider-config
+	// associations survive (unlike delete+create).
+	r.POST("/api/providers/{provider}/keys/{key_id}/rotate", lib.ChainMiddlewares(h.rotateProviderKey, middlewares...))
 	r.DELETE("/api/providers/{provider}", lib.ChainMiddlewares(h.deleteProvider, middlewares...))
 	r.DELETE("/api/providers/{provider}/keys/{key_id}", lib.ChainMiddlewares(h.deleteProviderKey, middlewares...))
 	// On-demand model discovery. The catalog otherwise refreshes on the
