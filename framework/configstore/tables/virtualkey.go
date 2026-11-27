@@ -220,17 +220,19 @@ type TableVirtualKey struct {
 	Name            string                          `gorm:"uniqueIndex:idx_virtual_key_name;type:varchar(255);not null" json:"name"`
 	Description     string                          `gorm:"type:text" json:"description,omitempty"`
 	Value           schemas.SecretVar               `gorm:"uniqueIndex:idx_virtual_key_value;type:text;not null" json:"value"`
-	IsActive        *bool                           `gorm:"default:true" json:"is_active,omitempty"`                                     // Nil means true (DB default); false means inactive
-	ExpiresAt       *time.Time                      `gorm:"type:timestamp;null" json:"expires_at,omitempty"`                             // Optional expiry; nil means never expires
+	IsActive        *bool                           `gorm:"default:true" json:"is_active,omitempty"`                                              // Nil means true (DB default); false means inactive
+	ExpiresAt       *time.Time                      `gorm:"type:timestamp;null" json:"expires_at,omitempty"`                                      // Optional expiry; nil means never expires
 	LastUsedAt      *time.Time                      `gorm:"type:timestamp;null;index:idx_virtual_key_last_used_at" json:"last_used_at,omitempty"` // Touched on every successful inference; nil until first call. Powers the idle-VK report (US24).
-	ProviderConfigs []TableVirtualKeyProviderConfig `gorm:"foreignKey:VirtualKeyID;constraint:OnDelete:CASCADE" json:"provider_configs"` // Empty means no providers allowed (deny-by-default)
+	ProviderConfigs []TableVirtualKeyProviderConfig `gorm:"foreignKey:VirtualKeyID;constraint:OnDelete:CASCADE" json:"provider_configs"`          // Empty means no providers allowed (deny-by-default)
 	MCPConfigs      []TableVirtualKeyMCPConfig      `gorm:"foreignKey:VirtualKeyID;constraint:OnDelete:CASCADE" json:"mcp_configs"`
 
 	// Foreign key relationships (mutually exclusive: at most one of UserID,
 	// TeamID, CustomerID can be set — enforced by BeforeSave; all-nil legacy
-	// "untyped" VKs remain loadable). UserID scopes a VK to a single member
-	// for the team-member self-service path; TeamID continues to back shared
-	// team-level VKs; CustomerID stays untouched.
+	// "untyped" VKs remain loadable). UserID is modelled to scope a VK to a
+	// single member, but the create/update write path is not wired up: the VK
+	// create handler never accepts it and UpdateVirtualKey's column list omits
+	// user_id, so today only direct table writes (tests) can set it. TeamID
+	// continues to back shared team-level VKs; CustomerID stays untouched.
 	UserID      *string `gorm:"type:varchar(255);index:idx_virtual_key_user_id" json:"user_id,omitempty"`
 	TeamID      *string `gorm:"type:varchar(255);index" json:"team_id,omitempty"`
 	CustomerID  *string `gorm:"type:varchar(255);index" json:"customer_id,omitempty"`

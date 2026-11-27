@@ -16,12 +16,13 @@ import (
 )
 
 // KeyRequestHandler exposes member-side "submit request" + admin-side
-// "approve / reject" endpoints. Phase 2 keeps approval side-effects
-// intentionally narrow: the row flips to approved/rejected and (for
-// join_team) we create a team_members row. VK creation is left to the
-// existing /api/governance/virtual-keys POST handler so admin remains
-// the sole owner of VK lifecycle — see temp/team/01-identity/flows.md
-// flow 1.5 + flow 2.
+// "approve / reject" endpoints. Approval is NOT side-effect free: for a
+// join_team request, approving it creates an active team_members row when the
+// user has no existing membership (see approve, ~L277-299), so the applicant
+// gains team access immediately — the request row is not just a status flip.
+// VK creation is still left to the existing /api/governance/virtual-keys POST
+// handler so admin remains the sole owner of VK lifecycle — see
+// temp/team/01-identity/flows.md flow 1.5 + flow 2.
 type KeyRequestHandler struct {
 	store configstore.ConfigStore
 }
