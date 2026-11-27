@@ -37,18 +37,6 @@ export default function MyKeysView() {
 	const [createOpen, setCreateOpen] = useState(false);
 
 	const vks = data?.virtual_keys ?? [];
-	const teams = me.data?.teams ?? [];
-
-	// GET /api/member/virtual-keys only reports team_id (legacy team-owned
-	// assignment), while self-service keys carry scope_team_id server-side.
-	// Resolve a display name from the membership list; when the endpoint
-	// returns no team for the key and the member has exactly one team, that
-	// team is the only possible owner, so fall back to it.
-	const teamLabelFor = (vk: MemberVirtualKey): string | null => {
-		const teamID = vk.team_id ?? vk.scope_team_id ?? (teams.length === 1 ? teams[0].id : undefined);
-		if (!teamID) return null;
-		return teams.find((team) => team.id === teamID)?.name ?? teamID;
-	};
 
 	const onCopyID = (vk: MemberVirtualKey) => {
 		copy(vk.id);
@@ -126,11 +114,13 @@ export default function MyKeysView() {
 										</div>
 										<div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs">
 											<span data-testid={`member-keys-id-${vk.id}`}>{vk.id}</span>
-											{teamLabelFor(vk) && (
-												<span data-testid={`member-keys-team-${vk.id}`}>
-													· {t("users.memberKeys.teamLabel", { team: teamLabelFor(vk) })}
-												</span>
-											)}
+											{/* team_name comes from the endpoint (governance team, ScopeTeam → Team).
+											    When empty, say so explicitly instead of guessing from the
+											    member's memberships. table.ownerNone is reused as the
+											    localized "unassigned" label. */}
+											<span data-testid={`member-keys-team-${vk.id}`}>
+												· {vk.team_name ? t("users.memberKeys.teamLabel", { team: vk.team_name }) : t("table.ownerNone")}
+											</span>
 											<span className="flex items-center gap-1">
 												<Calendar className="h-3 w-3" />
 												{t("users.memberKeys.expiresLabel", { when: formatExpiry(vk.expires_at) })}

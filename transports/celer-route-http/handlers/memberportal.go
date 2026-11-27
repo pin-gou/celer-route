@@ -46,6 +46,72 @@ func (h *MemberPortalHandler) RegisterRoutes(r *router.Router, memberMW ...schem
 	r.GET("/api/member/quota", lib.ChainMiddlewares(h.quota, memberMW...))
 }
 
+// memberVKTeamName resolves the display name of the team that governs a
+// member's virtual key. Precedence follows the row's own data first
+// (ScopeTeam, then the owned Team — both are preloaded on GetVirtualKey) and
+// falls back to a batched name lookup keyed by team id, which is what the
+// list path needs because ListVirtualKeysByUserID loads lightweight rows
+// without associations.
+func memberVKTeamName(vk *tables.TableVirtualKey, names map[string]string) string {
+	if vk.ScopeTeam != nil && vk.ScopeTeam.Name != "" {
+		return vk.ScopeTeam.Name
+	}
+	if vk.Team != nil && vk.Team.Name != "" {
+		return vk.Team.Name
+	}
+	if vk.ScopeTeamID != nil {
+		if name := names[*vk.ScopeTeamID]; name != "" {
+			return name
+		}
+	}
+	if vk.TeamID != nil {
+		if name := names[*vk.TeamID]; name != "" {
+			return name
+		}
+	}
+	return ""
+}
+
+// resolveTeamNames collects the team ids referenced by the given VKs and
+// resolves their names once per id. Names already present on preloaded
+// associations are reused, so the detail endpoint (GetVirtualKey preloads
+// Team/ScopeTeam) issues no extra queries; the list endpoint pays one GetTeam
+// per distinct team at most. Lookup failures degrade to an empty name rather
+// than failing the whole list — a deleted team must not hide a member's keys.
+//
+// Only team ids and names are fetched; provider keys are never touched, so the
+// member-portal boundary from data-model.md §5.1 is preserved.
+func (h *MemberPortalHandler) resolveTeamNames(ctx context.Context, vks []tables.TableVirtualKey) map[string]string {
+	names := make(map[string]string, len(vks))
+	missing := make(map[string]struct{}, len(vks))
+	for i := range vks {
+		vk := &vks[i]
+		if vk.ScopeTeam != nil && vk.ScopeTeam.ID != "" && vk.ScopeTeam.Name != "" {
+			names[vk.ScopeTeam.ID] = vk.ScopeTeam.Name
+		}
+		if vk.Team != nil && vk.Team.ID != "" && vk.Team.Name != "" {
+			names[vk.Team.ID] = vk.Team.Name
+		}
+		if vk.ScopeTeamID != nil && *vk.ScopeTeamID != "" {
+			missing[*vk.ScopeTeamID] = struct{}{}
+		}
+		if vk.TeamID != nil && *vk.TeamID != "" {
+			missing[*vk.TeamID] = struct{}{}
+		}
+	}
+	for id := range missing {
+		if _, ok := names[id]; ok {
+			continue
+		}
+		team, err := h.store.GetTeam(ctx, id)
+		if err != nil || team == nil {
+			continue
+		}
+		names[id] = team.Name
+	}
+	return names
+}
+
 // listVirtualKeys handles GET /api/member/virtual-keys. Returns the
 // VKs owned by the current member, desensitized (no value / no
 // provider key refs). The store's ListVirtualKeysByUserID already
@@ -63,9 +129,14 @@ func (h *MemberPortalHandler) listVirtualKeys(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to list virtual keys: %v", err))
 		return
 	}
+	// Self-service keys carry the team as scope_team_id (TeamID is nil), so the
+	// list must report both the governance relation and a resolved team name;
+	// otherwise the member cannot tell which team's configuration a key uses.
+	teamNames := h.resolveTeamNames(ctx, vks)
 	now := time.Now().UTC()
 	out := make([]map[string]any, 0, len(vks))
-	for _, vk := range vks {
+	for i := range vks {
+		vk := &vks[i]
 		if !vk.IsActiveValue() {
 			continue
 		}
@@ -73,12 +144,14 @@ func (h *MemberPortalHandler) listVirtualKeys(ctx *fasthttp.RequestCtx) {
 			continue
 		}
 		out = append(out, map[string]any{
-			"id":         vk.ID,
-			"name":       vk.Name,
-			"team_id":    vk.TeamID,
-			"is_active":  vk.IsActiveValue(),
-			"expires_at": timeOrNil(vk.ExpiresAt),
-			"updated_at": vk.UpdatedAt.UTC().Format(time.RFC3339),
+			"id":            vk.ID,
+			"name":          vk.Name,
+			"team_id":       vk.TeamID,
+			"scope_team_id": vk.ScopeTeamID,
+			"team_name":     memberVKTeamName(vk, teamNames),
+			"is_active":     vk.IsActiveValue(),
+			"expires_at":    timeOrNil(vk.ExpiresAt),
+			"updated_at":    vk.UpdatedAt.UTC().Format(time.RFC3339),
 		})
 	}
 	SendJSON(ctx, map[string]any{"virtual_keys": out, "count": len(out)})
@@ -113,11 +186,14 @@ func (h *MemberPortalHandler) virtualKeyQuota(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusNotFound, "Virtual key not found")
 		return
 	}
+	teamNames := h.resolveTeamNames(ctx, []tables.TableVirtualKey{*vk})
 	SendJSON(ctx, map[string]any{
 		"virtual_key_id": vk.ID,
 		"name":           vk.Name,
 		"is_active":      vk.IsActiveValue(),
 		"team_id":        vk.TeamID,
+		"scope_team_id":  vk.ScopeTeamID,
+		"team_name":      memberVKTeamName(vk, teamNames),
 		"expires_at":     timeOrNil(vk.ExpiresAt),
 	})
 }

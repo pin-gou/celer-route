@@ -71,11 +71,12 @@ export interface MemberAuthStatusResponse {
 export interface MemberVirtualKey {
 	id: string;
 	name: string;
+	/** Set when the key is owned by a team (legacy assignment). */
 	team_id: string | null;
-	// Present on self-service keys: the team whose governance the key
-	// inherits. The member list endpoint does not send it yet, so treat it
-	// as optional and fall back to the member's own memberships.
-	scope_team_id?: string | null;
+	/** Set when the key inherits a team's governance (self-service keys). */
+	scope_team_id: string | null;
+	/** Display name of the governing team; empty when the key has no team. */
+	team_name: string;
 	is_active: boolean;
 	expires_at: string | null;
 	updated_at: string;
