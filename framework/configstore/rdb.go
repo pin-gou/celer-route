@@ -6531,8 +6531,20 @@ func (s *RDBConfigStore) UpdateUserLastLoginAt(ctx context.Context, id string, a
 // dependent state (team_members rows, VK is_active flags) — the simpler
 // option is to set status='disabled' instead of deleting, which preserves
 // historical usage attribution.
+//
+// User-scoped model configs (the member-quota rows) are cleaned here because
+// they carry no FK on scope_id and would otherwise orphan — the same reasoning
+// as DeleteVirtualKey's scope=virtual_key sweep. Both deletes share one
+// transaction so a failure cannot leave a user without their quota or a quota
+// without its user. A missing user stays a no-op, matching the pre-existing
+// delete-by-id semantics.
 func (s *RDBConfigStore) DeleteUser(ctx context.Context, id string) error {
-	return s.DB().WithContext(ctx).Delete(&tables.TableUser{}, "id = ?", id).Error
+	return s.DB().WithContext(ctx).Transaction(func(txDB *gorm.DB) error {
+		if err := s.DeleteModelConfigsForScope(ctx, txDB, tables.ModelConfigScopeUser, id); err != nil {
+			return err
+		}
+		return txDB.WithContext(ctx).Delete(&tables.TableUser{}, "id = ?", id).Error
+	})
 }
 
 // GetTeamMembership returns the single membership row for (team_id,

@@ -1525,6 +1525,56 @@ func TestDeleteVirtualKey_CleansUpMultiBudgetScopedModelConfigs(t *testing.T) {
 	assert.Equal(t, int64(0), rlCount, "owned rate limit should be deleted")
 }
 
+// TestDeleteUser_CleansUpUserScopedModelConfigs pins the member-quota cascade:
+// a user-scoped model config (scope=user, scope_id=<user id>) has no FK on
+// scope_id, so deleting the user must sweep the config and its owned budget
+// explicitly. Without this the quota row survives its owner, is unreachable
+// through the API, and keeps consuming budget rows on every boot.
+func TestDeleteUser_CleansUpUserScopedModelConfigs(t *testing.T) {
+	// OSS seeds only global + virtual_key scopes; the governance plugin registers
+	// "user" at startup. Unit tests in this package don't import that plugin, so
+	// register it here to exercise the real BeforeSave validation.
+	tables.RegisterModelConfigScope(tables.ModelConfigScopeUser)
+
+	store := setupRDBTestStore(t)
+	ctx := context.Background()
+
+	require.NoError(t, store.DB().AutoMigrate(&tables.TableUser{}))
+
+	user := &tables.TableUser{ID: "u-scoped", Email: "quota@example.com", Status: tables.UserStatusActive, Role: tables.UserRoleMember}
+	require.NoError(t, store.CreateUser(ctx, user))
+
+	mc := &tables.TableModelConfig{
+		ID:        "mc-user-scoped",
+		ModelName: tables.ModelConfigAllModels,
+		Scope:     tables.ModelConfigScopeUser,
+		ScopeID:   schemas.Ptr(user.ID),
+	}
+	require.NoError(t, store.CreateModelConfig(ctx, mc))
+	require.NoError(t, store.CreateBudget(ctx, &tables.TableBudget{
+		ID:            "b-user-scoped",
+		MaxLimit:      50,
+		ResetDuration: "1M",
+		ModelConfigID: &mc.ID,
+	}))
+
+	require.NoError(t, store.DeleteUser(ctx, user.ID))
+
+	_, err := store.GetModelConfigByID(ctx, "mc-user-scoped")
+	assert.Error(t, err, "user-scoped model config should be deleted with the user")
+
+	var budgetCount int64
+	require.NoError(t, store.DB().Model(&tables.TableBudget{}).Where("id = ?", "b-user-scoped").Count(&budgetCount).Error)
+	assert.Equal(t, int64(0), budgetCount, "owned budget should be deleted")
+
+	gone, err := store.GetUserByID(ctx, user.ID)
+	require.NoError(t, err)
+	assert.Nil(t, gone, "user row should be deleted")
+
+	// Deleting an already-missing user stays a no-op rather than returning ErrNotFound.
+	require.NoError(t, store.DeleteUser(ctx, user.ID))
+}
+
 // TestCreateModelConfig_RejectsMissingScopeOwner verifies the scope-owner lock in
 // CreateModelConfig: a virtual_key-scoped config whose scope_id points at a non-existent
 // VK is rejected (ErrNotFound) rather than created as an orphan. This is the guard that
