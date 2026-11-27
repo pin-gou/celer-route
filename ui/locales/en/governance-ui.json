@@ -229,7 +229,21 @@
 		"preserveAnyway": "Preserve Anyway",
 		"resetUsage": "Reset Usage",
 		"noPermission": "You don't have permission to perform this action",
-		"noChanges": "No changes made"
+		"noChanges": "No changes made",
+		"ownerTitle": "Ownership",
+		"ownerNone": "No owner",
+		"ownerUser": "User",
+		"ownerTeam": "Team",
+		"ownerCustomer": "Customer",
+		"ownerHint": "A key can be owned by at most one user, team, or customer.",
+		"ownerUserPlaceholder": "Select a user",
+		"ownerTeamPlaceholder": "Select a team",
+		"ownerCustomerPlaceholder": "Select a customer",
+		"ownerExclusive": "A virtual key can be owned by only one user, team, or customer.",
+		"ownerRequired": "Select the user, team, or customer that should own this key.",
+		"scopeTeamTitle": "Governance team (scope)",
+		"scopeTeamPlaceholder": "Select the governing team",
+		"scopeTeamHint": "This team's budgets, rate limits and model policies apply to this key. It is independent of ownership above."
 	},
 	"budgetOverride": {
 		"editOverride": "Edit override",

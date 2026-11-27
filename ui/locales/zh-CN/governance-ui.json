@@ -229,7 +229,21 @@
 		"preserveAnyway": "仍保留",
 		"resetUsage": "重置用量",
 		"noPermission": "您没有权限执行此操作",
-		"noChanges": "未做任何更改"
+		"noChanges": "未做任何更改",
+		"ownerTitle": "归属",
+		"ownerNone": "无归属",
+		"ownerUser": "用户",
+		"ownerTeam": "团队",
+		"ownerCustomer": "客户",
+		"ownerHint": "一个密钥最多只能归属一个用户、团队或客户。",
+		"ownerUserPlaceholder": "选择用户",
+		"ownerTeamPlaceholder": "选择团队",
+		"ownerCustomerPlaceholder": "选择客户",
+		"ownerExclusive": "虚拟密钥只能归属一个用户、团队或客户。",
+		"ownerRequired": "请选择该密钥应归属的用户、团队或客户。",
+		"scopeTeamTitle": "所属团队（治理范围）",
+		"scopeTeamPlaceholder": "选择治理团队",
+		"scopeTeamHint": "所属团队的预算、限流与模型策略会应用于此密钥。与上面的所有权无关。"
 	},
 	"budgetOverride": {
 		"editOverride": "编辑覆盖",
