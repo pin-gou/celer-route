@@ -4030,3 +4030,47 @@ func TestCreateModelConfigValidatesUserScopeID(t *testing.T) {
 		assert.NotContains(t, string(ctx.Response.Body()), "Invalid scope")
 	})
 }
+
+// TestApplyVirtualKeyOwnershipUpdateUserAndScopeTeam covers the P3b additions:
+// user_id joins the mutually exclusive ownership dimensions, while scope_team_id
+// is set and cleared independently.
+func TestApplyVirtualKeyOwnershipUpdateUserAndScopeTeam(t *testing.T) {
+	t.Run("setting user clears team and customer", func(t *testing.T) {
+		vk := &configstoreTables.TableVirtualKey{ID: "vk-1", TeamID: schemas.Ptr("team-1"), CustomerID: schemas.Ptr("cust-1")}
+		var req UpdateVirtualKeyRequest
+		require.NoError(t, json.Unmarshal([]byte(`{"user_id":"member-1"}`), &req))
+		require.NoError(t, applyVirtualKeyOwnershipUpdate(vk, &req))
+		require.NotNil(t, vk.UserID)
+		assert.Equal(t, "member-1", *vk.UserID)
+		assert.Nil(t, vk.TeamID)
+		assert.Nil(t, vk.CustomerID)
+	})
+
+	t.Run("user plus team is rejected", func(t *testing.T) {
+		vk := &configstoreTables.TableVirtualKey{ID: "vk-1"}
+		var req UpdateVirtualKeyRequest
+		require.NoError(t, json.Unmarshal([]byte(`{"user_id":"member-1","team_id":"team-1"}`), &req))
+		err := applyVirtualKeyOwnershipUpdate(vk, &req)
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, errVirtualKeyDualAssociation))
+	})
+
+	t.Run("scope team is independent of ownership", func(t *testing.T) {
+		vk := &configstoreTables.TableVirtualKey{ID: "vk-1", UserID: schemas.Ptr("member-1")}
+		var req UpdateVirtualKeyRequest
+		require.NoError(t, json.Unmarshal([]byte(`{"scope_team_id":"team-1"}`), &req))
+		require.NoError(t, applyVirtualKeyOwnershipUpdate(vk, &req))
+		require.NotNil(t, vk.ScopeTeamID)
+		assert.Equal(t, "team-1", *vk.ScopeTeamID)
+		require.NotNil(t, vk.UserID, "scope_team_id must not clear ownership")
+	})
+
+	t.Run("null scope team clears it", func(t *testing.T) {
+		vk := &configstoreTables.TableVirtualKey{ID: "vk-1", UserID: schemas.Ptr("member-1"), ScopeTeamID: schemas.Ptr("team-1")}
+		var req UpdateVirtualKeyRequest
+		require.NoError(t, json.Unmarshal([]byte(`{"scope_team_id":null}`), &req))
+		require.NoError(t, applyVirtualKeyOwnershipUpdate(vk, &req))
+		assert.Nil(t, vk.ScopeTeamID)
+		require.NotNil(t, vk.UserID)
+	})
+}

@@ -237,9 +237,11 @@ type CreateVirtualKeyRequest struct {
 		MCPClientName  string            `json:"mcp_client_name" validate:"required"`
 		ToolsToExecute schemas.WhiteList `json:"tools_to_execute,omitempty"`
 	} `json:"mcp_configs,omitempty"` // Empty means no MCP clients allowed (deny-by-default)
-	TeamID          *string                 `json:"team_id,omitempty"`     // Mutually exclusive with CustomerID
-	CustomerID      *string                 `json:"customer_id,omitempty"` // Mutually exclusive with TeamID
-	Budgets         []CreateBudgetRequest   `json:"budgets,omitempty"`     // Multi-budget: each must have a unique reset_duration
+	TeamID          *string                 `json:"team_id,omitempty"`       // Mutually exclusive with UserID and CustomerID
+	CustomerID      *string                 `json:"customer_id,omitempty"`   // Mutually exclusive with UserID and TeamID
+	UserID          *string                 `json:"user_id,omitempty"`       // Mutually exclusive with TeamID and CustomerID; member-owned VK
+	ScopeTeamID     *string                 `json:"scope_team_id,omitempty"` // Team whose governance this VK inherits (independent of ownership)
+	Budgets         []CreateBudgetRequest   `json:"budgets,omitempty"`       // Multi-budget: each must have a unique reset_duration
 	RateLimit       *CreateRateLimitRequest `json:"rate_limit,omitempty"`
 	IsActive        *bool                   `json:"is_active,omitempty"`
 	CalendarAligned bool                    `json:"calendar_aligned,omitempty"` // When true, all budgets reset at clean calendar boundaries
@@ -267,6 +269,8 @@ type UpdateVirtualKeyRequest struct {
 	} `json:"mcp_configs,omitempty"`
 	TeamID           schemas.OptionalJSON[string] `json:"team_id,omitempty"`
 	CustomerID       schemas.OptionalJSON[string] `json:"customer_id,omitempty"`
+	UserID           schemas.OptionalJSON[string] `json:"user_id,omitempty"`
+	ScopeTeamID      schemas.OptionalJSON[string] `json:"scope_team_id,omitempty"`
 	Budgets          []CreateBudgetRequest        `json:"budgets,omitempty"` // Multi-budget: replaces all VK-level budgets
 	RateLimit        *UpdateRateLimitRequest      `json:"rate_limit,omitempty"`
 	IsActive         *bool                        `json:"is_active,omitempty"`
@@ -276,30 +280,68 @@ type UpdateVirtualKeyRequest struct {
 }
 
 var errVirtualKeyDualAssociation = errors.New("VirtualKey cannot be attached to both Team and Customer")
+var errVirtualKeyTeamScopeConflict = errors.New("VirtualKey cannot be owned by one team and scoped to a different team")
 
 // optionalJSONStringHasValue reports whether a presence-aware string contains a non-empty value.
 func optionalJSONStringHasValue(value schemas.OptionalJSON[string]) bool {
 	return value.Set && !value.Null && value.Value != ""
 }
 
-// applyVirtualKeyOwnershipUpdate applies presence-aware team/customer ownership changes.
+// applyVirtualKeyOwnershipUpdate applies presence-aware ownership changes across
+// the three mutually exclusive dimensions (user / team / customer) plus the
+// independent governance relation (scope_team_id).
+//
+// Exactly one ownership dimension may win per request. A non-empty value selects
+// that dimension and clears the other two (the established team/customer
+// behaviour, extended to user). Explicitly clearing every supplied dimension
+// leaves all three nil (the legacy untyped shape). scope_team_id is not an
+// ownership dimension: it can be set or cleared independently, and BeforeSave
+// rejects it when it disagrees with an owned TeamID.
 func applyVirtualKeyOwnershipUpdate(vk *configstoreTables.TableVirtualKey, req *UpdateVirtualKeyRequest) error {
-	if optionalJSONStringHasValue(req.TeamID) && optionalJSONStringHasValue(req.CustomerID) {
-		return errVirtualKeyDualAssociation
+	owner := ""
+	if optionalJSONStringHasValue(req.UserID) {
+		owner = "user"
 	}
 	if optionalJSONStringHasValue(req.TeamID) {
-		vk.TeamID = new(req.TeamID.Value)
-		vk.CustomerID = nil
-		return nil
+		if owner != "" && owner != "team" {
+			return errVirtualKeyDualAssociation
+		}
+		owner = "team"
 	}
 	if optionalJSONStringHasValue(req.CustomerID) {
-		vk.CustomerID = new(req.CustomerID.Value)
-		vk.TeamID = nil
-		return nil
+		if owner != "" && owner != "customer" {
+			return errVirtualKeyDualAssociation
+		}
+		owner = "customer"
 	}
-	if req.TeamID.Set || req.CustomerID.Set {
+
+	switch owner {
+	case "user":
+		vk.UserID = new(req.UserID.Value)
 		vk.TeamID = nil
 		vk.CustomerID = nil
+	case "team":
+		vk.TeamID = new(req.TeamID.Value)
+		vk.UserID = nil
+		vk.CustomerID = nil
+	case "customer":
+		vk.CustomerID = new(req.CustomerID.Value)
+		vk.UserID = nil
+		vk.TeamID = nil
+	default:
+		if req.UserID.Set || req.TeamID.Set || req.CustomerID.Set {
+			vk.UserID = nil
+			vk.TeamID = nil
+			vk.CustomerID = nil
+		}
+	}
+
+	if req.ScopeTeamID.Set {
+		if req.ScopeTeamID.Null || req.ScopeTeamID.Value == "" {
+			vk.ScopeTeamID = nil
+		} else {
+			vk.ScopeTeamID = new(req.ScopeTeamID.Value)
+		}
 	}
 	return nil
 }
@@ -1428,9 +1470,15 @@ func (h *GovernanceHandler) getVirtualKeys(ctx *fasthttp.RequestCtx) {
 			SendError(ctx, 500, "Governance data is not available")
 			return
 		}
+		// scope_team_id is carried by the cached rows themselves, so the filter
+		// can be honoured here instead of being rejected.
+		scopeTeamFilter := string(ctx.QueryArgs().Peek("scope_team_id"))
 		// Convert map to slice to match the non-memory response format (array)
 		virtualKeys := make([]*configstoreTables.TableVirtualKey, 0, len(data.VirtualKeys))
 		for _, vk := range data.VirtualKeys {
+			if scopeTeamFilter != "" && (vk.ScopeTeamID == nil || *vk.ScopeTeamID != scopeTeamFilter) {
+				continue
+			}
 			virtualKeys = append(virtualKeys, vk)
 		}
 		sort.Slice(virtualKeys, func(i, j int) bool {
@@ -1463,6 +1511,7 @@ func (h *GovernanceHandler) getVirtualKeys(ctx *fasthttp.RequestCtx) {
 	customerID := string(ctx.QueryArgs().Peek("customer_id"))
 	teamID := string(ctx.QueryArgs().Peek("team_id"))
 	userID := string(ctx.QueryArgs().Peek("user_id"))
+	scopeTeamID := string(ctx.QueryArgs().Peek("scope_team_id"))
 	sortBy := string(ctx.QueryArgs().Peek("sort_by"))
 	order := string(ctx.QueryArgs().Peek("order"))
 	isExport := string(ctx.QueryArgs().Peek("export")) == "true"
@@ -1470,13 +1519,14 @@ func (h *GovernanceHandler) getVirtualKeys(ctx *fasthttp.RequestCtx) {
 	excludeAssignedVirtualKeys := string(ctx.QueryArgs().Peek("exclude_assigned_virtual_keys")) == "true"
 	forUserAssignment := string(ctx.QueryArgs().Peek("for_user_assignment")) == "true"
 
-	if limitStr != "" || offsetStr != "" || search != "" || customerID != "" || teamID != "" || userID != "" || sortBy != "" || isExport || excludeAccessProfileManagedVirtual || excludeAssignedVirtualKeys || forUserAssignment {
+	if limitStr != "" || offsetStr != "" || search != "" || customerID != "" || teamID != "" || userID != "" || scopeTeamID != "" || sortBy != "" || isExport || excludeAccessProfileManagedVirtual || excludeAssignedVirtualKeys || forUserAssignment {
 		// Paginated/filtered path
 		params := configstore.VirtualKeyQueryParams{
 			Search:                             search,
 			CustomerID:                         customerID,
 			TeamID:                             teamID,
 			UserID:                             userID,
+			ScopeTeamID:                        scopeTeamID,
 			SortBy:                             sortBy,
 			Order:                              order,
 			Export:                             isExport,
@@ -1567,10 +1617,64 @@ func (h *GovernanceHandler) createVirtualKey(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, 400, "Virtual key name is required")
 		return
 	}
-	// Validate mutually exclusive TeamID and CustomerID
+	// Validate mutually exclusive ownership dimensions (user / team / customer)
+	if req.UserID != nil && req.TeamID != nil {
+		SendError(ctx, 400, "VirtualKey cannot be attached to both User and Team")
+		return
+	}
+	if req.UserID != nil && req.CustomerID != nil {
+		SendError(ctx, 400, "VirtualKey cannot be attached to both User and Customer")
+		return
+	}
 	if req.TeamID != nil && req.CustomerID != nil {
 		SendError(ctx, 400, "VirtualKey cannot be attached to both Team and Customer")
 		return
+	}
+	if req.TeamID != nil && req.ScopeTeamID != nil && *req.TeamID != *req.ScopeTeamID {
+		SendError(ctx, 400, "VirtualKey cannot be owned by one team and scoped to a different team")
+		return
+	}
+	if req.UserID != nil {
+		if strings.TrimSpace(*req.UserID) == "" {
+			SendError(ctx, 400, "user_id must not be empty")
+			return
+		}
+		user, err := h.configStore.GetUserByID(ctx, *req.UserID)
+		if err != nil {
+			SendError(ctx, 500, fmt.Sprintf("Failed to look up user: %v", err))
+			return
+		}
+		if user == nil {
+			SendError(ctx, 400, fmt.Sprintf("User not found: %s", *req.UserID))
+			return
+		}
+	}
+	for _, teamID := range []*string{req.TeamID, req.ScopeTeamID} {
+		if teamID == nil {
+			continue
+		}
+		if strings.TrimSpace(*teamID) == "" {
+			SendError(ctx, 400, "team_id must not be empty")
+			return
+		}
+		if _, err := h.configStore.GetTeam(ctx, *teamID); err != nil {
+			if errors.Is(err, configstore.ErrNotFound) {
+				SendError(ctx, 400, fmt.Sprintf("Team not found: %s", *teamID))
+				return
+			}
+			SendError(ctx, 500, fmt.Sprintf("Failed to look up team: %v", err))
+			return
+		}
+	}
+	// Team key isolation: a team-owned / team-scoped VK must list the team's keys
+	// explicitly so requests cannot fall back to the global key pool.
+	if req.TeamID != nil || req.ScopeTeamID != nil {
+		for _, pc := range req.ProviderConfigs {
+			if pc.KeyIDs.IsUnrestricted() {
+				SendError(ctx, 400, "provider "+pc.Provider+" cannot allow all keys on a team-owned virtual key; list the team's keys explicitly")
+				return
+			}
+		}
 	}
 	// Validate budgets if provided
 	if len(req.Budgets) > 0 {
@@ -1621,8 +1725,10 @@ func (h *GovernanceHandler) createVirtualKey(ctx *fasthttp.RequestCtx) {
 			Name:            req.Name,
 			Value:           *schemas.NewSecretVar(governance.GenerateVirtualKey()),
 			Description:     req.Description,
+			UserID:          req.UserID,
 			TeamID:          req.TeamID,
 			CustomerID:      req.CustomerID,
+			ScopeTeamID:     req.ScopeTeamID,
 			IsActive:        isActive,
 			CalendarAligned: req.CalendarAligned,
 			ExpiresAt:       req.ExpiresAt,
@@ -1915,9 +2021,21 @@ func (h *GovernanceHandler) updateVirtualKey(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, 400, "Invalid JSON")
 		return
 	}
-	// Validate mutually exclusive TeamID and CustomerID
+	// Validate mutually exclusive ownership dimensions and the team/scope pair.
+	if optionalJSONStringHasValue(req.UserID) && optionalJSONStringHasValue(req.TeamID) {
+		SendError(ctx, 400, "VirtualKey cannot be attached to both User and Team")
+		return
+	}
+	if optionalJSONStringHasValue(req.UserID) && optionalJSONStringHasValue(req.CustomerID) {
+		SendError(ctx, 400, "VirtualKey cannot be attached to both User and Customer")
+		return
+	}
 	if optionalJSONStringHasValue(req.TeamID) && optionalJSONStringHasValue(req.CustomerID) {
 		SendError(ctx, 400, "VirtualKey cannot be attached to both Team and Customer")
+		return
+	}
+	if optionalJSONStringHasValue(req.TeamID) && optionalJSONStringHasValue(req.ScopeTeamID) && req.TeamID.Value != req.ScopeTeamID.Value {
+		SendError(ctx, 400, "VirtualKey cannot be owned by one team and scoped to a different team")
 		return
 	}
 	// The operator's explicit "reset usage" choice, surfaced by the UI's
@@ -1958,6 +2076,29 @@ func (h *GovernanceHandler) updateVirtualKey(ctx *fasthttp.RequestCtx) {
 			return
 		}
 	}
+	// Ownership targets supplied in this request must exist. Omitted / cleared
+	// dimensions are not looked up.
+	if optionalJSONStringHasValue(req.UserID) {
+		user, err := h.configStore.GetUserByID(ctx, req.UserID.Value)
+		if err != nil {
+			SendError(ctx, 500, fmt.Sprintf("Failed to look up user: %v", err))
+			return
+		}
+		if user == nil {
+			SendError(ctx, 400, fmt.Sprintf("User not found: %s", req.UserID.Value))
+			return
+		}
+	}
+	if optionalJSONStringHasValue(req.ScopeTeamID) {
+		if _, err := h.configStore.GetTeam(ctx, req.ScopeTeamID.Value); err != nil {
+			if errors.Is(err, configstore.ErrNotFound) {
+				SendError(ctx, 400, fmt.Sprintf("Team not found: %s", req.ScopeTeamID.Value))
+				return
+			}
+			SendError(ctx, 500, fmt.Sprintf("Failed to look up team: %v", err))
+			return
+		}
+	}
 	if err := h.configStore.ExecuteTransaction(ctx, func(tx *gorm.DB) error {
 		var rateLimitIDToDelete string
 		var providerBudgetIDsToDelete []string
@@ -1993,6 +2134,35 @@ func (h *GovernanceHandler) updateVirtualKey(ctx *fasthttp.RequestCtx) {
 				return &badRequestError{err: err}
 			}
 			return err
+		}
+		// The owned team and the governing scope team must agree; BeforeSave
+		// repeats this guard, but surfacing it here keeps the response a 400 even
+		// when only one side was supplied and the other came from the stored row.
+		if vk.TeamID != nil && vk.ScopeTeamID != nil && *vk.TeamID != *vk.ScopeTeamID {
+			return &badRequestError{err: errVirtualKeyTeamScopeConflict}
+		}
+		// Team key isolation (decision 7): a team-owned / team-scoped VK must list
+		// the team's keys explicitly. When provider_configs are supplied they are
+		// the complete desired set, so only those need checking; otherwise the
+		// existing rows would survive and must be inspected instead.
+		if vk.EffectiveTeamID() != nil {
+			if req.ProviderConfigs != nil {
+				for _, pc := range req.ProviderConfigs {
+					if pc.KeyIDs.IsUnrestricted() {
+						return &badRequestError{err: fmt.Errorf("provider %s cannot allow all keys on a team-owned virtual key; list the team's keys explicitly", pc.Provider)}
+					}
+				}
+			} else {
+				var unrestricted int64
+				if err := tx.Model(&configstoreTables.TableVirtualKeyProviderConfig{}).
+					Where("virtual_key_id = ? AND allow_all_keys = ?", vk.ID, true).
+					Count(&unrestricted).Error; err != nil {
+					return err
+				}
+				if unrestricted > 0 {
+					return &badRequestError{err: configstoreTables.TeamOwnedVirtualKeyAllowAllKeysError(vk.ID)}
+				}
+			}
 		}
 		if req.IsActive != nil {
 			vk.IsActive = req.IsActive
