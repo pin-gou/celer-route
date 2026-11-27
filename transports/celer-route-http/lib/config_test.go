@@ -1987,6 +1987,10 @@ func (m *MockConfigStore) GetInFlightSidekiqJobByKind(ctx context.Context, kind 
 	return nil, nil
 }
 
+func (m *MockConfigStore) GetLastCompletedJobByKind(ctx context.Context, kind string) (*tables.TableSidekiqJob, error) {
+	return nil, nil
+}
+
 func (m *MockConfigStore) MarkStaleSidekiqJobsFailed(ctx context.Context, staleBefore time.Time) (int64, error) {
 	return 0, nil
 }
@@ -14245,6 +14249,10 @@ func (p *mockLLMPlugin) PreRequestHook(_ *schemas.BifrostContext, _ *schemas.Bif
 	return nil
 }
 
+func (p *mockLLMPlugin) PreProviderHook(_ *schemas.BifrostContext, req *schemas.BifrostRequest) (*schemas.BifrostRequest, *schemas.LLMPluginShortCircuit, error) {
+	return req, nil, nil
+}
+
 func (p *mockLLMPlugin) PreLLMHook(ctx *schemas.BifrostContext, req *schemas.BifrostRequest) (*schemas.BifrostRequest, *schemas.LLMPluginShortCircuit, error) {
 	return req, nil, nil
 }
@@ -18252,9 +18260,13 @@ var excludedGoFields = map[string]map[string]bool{
 		"created_at":                true,
 		"updated_at":                true,
 		"created_by_user_id":        true, // DB ownership metadata; set by API/session layer
+		"last_used_at":              true, // Runtime telemetry; touched on every successful inference
+		"user_id":                   true, // API/DB ownership column; not accepted from config.json
+		"scope_team_id":             true, // API/DB governance relation; not accepted from config.json
 		"budgets":                   true, // GORM relation (budgets have virtual_key_id FK)
 		"rate_limit":                true, // GORM relation
 		"team":                      true, // GORM relation
+		"scope_team":                true, // GORM relation (same team as scope_team_id)
 		"customer":                  true, // GORM relation
 		"is_access_profile_managed": true, // Enterprise feature; server-computed field, not in OSS schema
 	},
@@ -18272,20 +18284,25 @@ var excludedGoFields = map[string]map[string]bool{
 		"tool_sync_interval": true, // Internal
 	},
 	"schemas.MCPClientConfig": {
-		"client_id":             true, // Internal ID
-		"state":                 true, // Runtime state
-		"is_code_mode_client":   true, // Internal
-		"auth_type":             true, // Internal
-		"oauth_config_id":       true, // Internal
-		"oauth_client_id":       true, // Response-only: populated on GET from oauth config, not stored
-		"oauth_client_secret":   true, // Response-only: populated on GET from oauth config, not stored
-		"is_ping_available":     true, // Runtime state
-		"tool_sync_interval":    true, // Internal
-		"tool_pricing":          true, // Internal
-		"tools_to_auto_execute": true, // Internal
-		"tools_to_execute":      true, // Moved to VK MCP config
-		"connection_string":     true, // Use specific config types instead
-		"headers":               true, // Internal
+		"client_id":              true, // Internal ID
+		"state":                  true, // Runtime state
+		"is_code_mode_client":    true, // Internal
+		"auth_type":              true, // Internal
+		"oauth_config_id":        true, // Internal
+		"oauth_client_id":        true, // Response-only: populated on GET from oauth config, not stored
+		"oauth_client_secret":    true, // Response-only: populated on GET from oauth config, not stored
+		"oauth_authorize_url":    true, // Response-only: projected from oauth config
+		"oauth_token_url":        true, // Response-only: projected from oauth config
+		"oauth_registration_url": true, // Response-only: projected from oauth config
+		"oauth_scopes":           true, // Response-only: projected from oauth config
+		"oauth_resource":         true, // Response-only: projected from oauth config
+		"is_ping_available":      true, // Runtime state
+		"tool_sync_interval":     true, // Internal
+		"tool_pricing":           true, // Internal
+		"tools_to_auto_execute":  true, // Internal
+		"tools_to_execute":       true, // Moved to VK MCP config
+		"connection_string":      true, // Use specific config types instead
+		"headers":                true, // Internal
 	},
 	"schemas.MCPToolManagerConfig": {
 		"code_mode_binding_level": true, // Internal
@@ -21473,7 +21490,7 @@ func TestInitEncryption_SaltResolution(t *testing.T) {
 	t.Run("invalid config.json salt errors", func(t *testing.T) {
 		t.Setenv("BIFROST_ENCRYPTION_SALT", "")
 		err := initEncryption(&ConfigData{
-			EncryptionKey: schemas.NewSecretVar(passphrase),
+			EncryptionKey:  schemas.NewSecretVar(passphrase),
 			EncryptionSalt: "this is not base64 !!",
 		})
 		require.Error(t, err)
