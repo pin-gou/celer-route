@@ -1,11 +1,71 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { getErrorMessage, useGetTeamQuery } from "@/lib/store";
+import { getErrorMessage, useGetTeamQuery, useGetVirtualKeysQuery } from "@/lib/store";
 import { Link, useParams } from "@tanstack/react-router";
-import { ArrowLeft, Loader2, UserPlus, Users } from "lucide-react";
+import { ArrowLeft, ArrowRight, KeyRound, Loader2, UserPlus, Users } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import TeamModelPoliciesSection from "./teamModelPoliciesSection";
+
+// A team-owned virtual key (TeamID set, no UserID) is how administrators
+// express a "team package": its provider configs carry the provider keys the
+// team purchased, and member self-service keys inherit them. Listing them
+// here makes the prerequisite for member key creation visible.
+function TeamSharedKeysSection({ teamId }: { teamId: string }) {
+	const { t } = useTranslation("governance-ui");
+	const { data, isLoading, isError, error } = useGetVirtualKeysQuery({ team_id: teamId, limit: 100 });
+
+	const sharedKeys = (data?.virtual_keys ?? []).filter((vk) => vk.team_id === teamId && !vk.user_id);
+
+	return (
+		<Card data-testid="team-shared-keys">
+			<CardHeader>
+				<CardTitle className="flex items-center gap-2 text-base">
+					<KeyRound className="h-4 w-4" />
+					{t("teams.sharedKeys.title")}
+				</CardTitle>
+				<CardDescription>{t("teams.sharedKeys.description")}</CardDescription>
+			</CardHeader>
+			<CardContent className="space-y-3">
+				{isLoading ? (
+					<div className="text-muted-foreground flex items-center gap-2 text-sm">
+						<Loader2 className="h-4 w-4 animate-spin" />
+						{t("teams.loading")}
+					</div>
+				) : isError ? (
+					<p className="text-muted-foreground text-sm">{getErrorMessage(error)}</p>
+				) : sharedKeys.length === 0 ? (
+					<div className="border-border bg-muted/40 space-y-3 rounded-sm border border-dashed p-4" data-testid="team-shared-keys-empty">
+						<p className="text-sm">{t("teams.sharedKeys.empty")}</p>
+						<p className="text-muted-foreground text-xs">{t("teams.sharedKeys.emptyHint")}</p>
+						<Button asChild size="sm" data-testid="team-shared-keys-create">
+							<Link to="/workspace/config/api-keys">
+								{t("teams.sharedKeys.create")}
+								<ArrowRight className="ml-1 h-3 w-3" />
+							</Link>
+						</Button>
+					</div>
+				) : (
+					<ul className="divide-border divide-y">
+						{sharedKeys.map((vk) => (
+							<li key={vk.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+								<div className="min-w-0">
+									<p className="truncate text-sm font-medium">{vk.name}</p>
+									<p className="text-muted-foreground font-mono text-xs">{vk.id}</p>
+								</div>
+								<Button asChild variant="outline" size="sm" data-testid={`team-shared-key-${vk.id}`}>
+									<Link to="/workspace/config/api-keys" search={{ selected_vk: vk.id }}>
+										{t("teams.sharedKeys.configure")}
+									</Link>
+								</Button>
+							</li>
+						))}
+					</ul>
+				)}
+			</CardContent>
+		</Card>
+	);
+}
 
 // TeamDetailView — the /workspace/governance/teams/$teamId landing.
 // Used to also host the members + invitations + InviteSheet; those
@@ -71,6 +131,8 @@ export default function TeamDetailView() {
 					</Button>
 				</div>
 			</header>
+
+			<TeamSharedKeysSection teamId={teamId} />
 
 			<TeamModelPoliciesSection teamID={teamId} />
 		</div>

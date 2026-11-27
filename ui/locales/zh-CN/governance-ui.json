@@ -583,6 +583,17 @@
 			"deleteSuccess": "成员额度已删除。",
 			"inferenceOnly": "成员额度仅约束 LLM 推理请求，MCP 工具调用不计入此额度"
 		},
+		"sharedKeys": {
+			"title": "团队共享密钥",
+			"description": "归属团队的密钥承载该团队采购的提供商密钥，成员自助创建的密钥会自动继承它的提供商配置。",
+			"empty": "团队成员暂时无法自助创建密钥。",
+			"emptyHint": "请先创建一个归属该团队的共享密钥，在其提供商配置里挂上团队购买的 API Key，成员创建密钥时会自动继承。",
+			"create": "创建共享密钥",
+			"configure": "去配置",
+			"bannerTitle": "团队成员尚无法自助创建密钥",
+			"bannerDesc": "该团队还没有共享提供商配置。请先挂载团队的提供商密钥，成员才能创建自己的密钥。",
+			"bannerAction": "配置共享密钥"
+		},
 		"title": "团队",
 		"subtitle": "管理团队、成员与团队级模型策略。",
 		"totalCount": "共 {{count}} 个团队",

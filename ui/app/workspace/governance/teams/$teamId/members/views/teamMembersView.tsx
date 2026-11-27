@@ -10,6 +10,7 @@ import {
 	getErrorMessage,
 	useCreateTeamInvitationMutation,
 	useGetTeamQuery,
+	useGetVirtualKeysQuery,
 	useListTeamInvitationsQuery,
 	useListTeamMembersQuery,
 	useRevokeTeamInvitationMutation,
@@ -17,7 +18,7 @@ import {
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import type { TeamMember } from "@/lib/store/apis/teamsApi";
 import { Link, useParams } from "@tanstack/react-router";
-import { ArrowLeft, Copy as CopyGlyph, Gauge, Loader2, Plus, Trash2, UserPlus, Users } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Copy as CopyGlyph, Gauge, Loader2, Plus, Trash2, UserPlus, Users } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -42,6 +43,11 @@ export default function TeamMembersView() {
 
 	const { data: teamResp, isLoading: teamLoading, error: teamError } = useGetTeamQuery(teamId);
 	const team = teamResp?.team;
+	const { data: teamKeysData } = useGetVirtualKeysQuery({ team_id: teamId, limit: 100 });
+	// Same query/key as the team-detail guide, so RTK Query reuses one cache
+	// entry instead of firing a second request when both pages mount.
+	const hasSharedKeys = (teamKeysData?.virtual_keys ?? []).some((vk) => vk.team_id === teamId && !vk.user_id);
+	const showSharedKeysBanner = !!teamKeysData && !hasSharedKeys;
 	const { data: membersData, isLoading: membersLoading, refetch: refetchMembers } = useListTeamMembersQuery(teamId);
 	const { data: invitationsData, isLoading: invitationsLoading } = useListTeamInvitationsQuery({ teamID: teamId });
 
@@ -120,6 +126,26 @@ export default function TeamMembersView() {
 					</Button>
 				</div>
 			</header>
+
+			{showSharedKeysBanner && (
+				<div
+					className="border-border bg-muted/40 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-dashed px-4 py-3"
+					data-testid="team-members-shared-keys-banner"
+				>
+					<div className="flex items-start gap-2">
+						<AlertTriangle className="text-muted-foreground mt-0.5 h-4 w-4 shrink-0" />
+						<div>
+							<p className="text-sm font-medium">{t("teams.sharedKeys.bannerTitle")}</p>
+							<p className="text-muted-foreground text-xs">{t("teams.sharedKeys.bannerDesc")}</p>
+						</div>
+					</div>
+					<Button asChild variant="outline" size="sm" data-testid="team-members-shared-keys-banner-link">
+						<Link to="/workspace/governance/teams/$teamId" params={{ teamId }}>
+							{t("teams.sharedKeys.bannerAction")}
+						</Link>
+					</Button>
+				</div>
+			)}
 
 			<section>
 				<header className="mb-2 flex items-center gap-2">

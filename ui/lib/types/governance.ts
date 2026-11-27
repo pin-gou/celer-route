@@ -100,8 +100,13 @@ export interface VirtualKey {
 	description?: string;
 	provider_configs?: VirtualKeyProviderConfig[];
 	mcp_configs?: VirtualKeyMCPConfig[];
+	// Ownership — at most one of user_id / team_id / customer_id is set.
+	user_id?: string;
 	team_id?: string;
 	customer_id?: string;
+	// Governance relation, independent of ownership: the team whose budgets,
+	// rate limits and model policies apply to this key.
+	scope_team_id?: string;
 	rate_limit_id?: string;
 	is_active: boolean;
 	expires_at?: string | null; // ISO 8601 UTC timestamp; null or absent means never expires
@@ -110,6 +115,7 @@ export interface VirtualKey {
 	updated_at: string;
 	// Populated relationships
 	team?: Team;
+	scope_team?: Team;
 	customer?: Customer;
 	budgets?: Budget[];
 	rate_limit?: RateLimit;
@@ -193,8 +199,12 @@ export interface CreateVirtualKeyRequest {
 	description?: string;
 	provider_configs?: VirtualKeyProviderConfigRequest[];
 	mcp_configs?: VirtualKeyMCPConfigRequest[];
+	// Ownership — at most one of user_id / team_id / customer_id.
+	user_id?: string;
 	team_id?: string;
 	customer_id?: string;
+	// Governance relation, independent of ownership.
+	scope_team_id?: string;
 	budgets?: CreateBudgetRequest[];
 	rate_limit?: CreateRateLimitRequest;
 	is_active?: boolean;
@@ -207,8 +217,12 @@ export interface UpdateVirtualKeyRequest {
 	description?: string;
 	provider_configs?: VirtualKeyProviderConfigUpdateRequest[];
 	mcp_configs?: VirtualKeyMCPConfigRequest[];
+	/** Ownership — presence-aware; null clears, omitted leaves unchanged. */
+	user_id?: string | null;
 	team_id?: string | null;
 	customer_id?: string | null;
+	/** Governance relation; null clears, omitted leaves unchanged. */
+	scope_team_id?: string | null;
 	budgets?: CreateBudgetRequest[];
 	rate_limit?: UpdateRateLimitRequest;
 	is_active?: boolean;

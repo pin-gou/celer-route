@@ -583,6 +583,17 @@
 			"deleteSuccess": "Member quota removed.",
 			"inferenceOnly": "Member quotas apply to LLM inference requests only; MCP tool calls are not metered by this quota."
 		},
+		"sharedKeys": {
+			"title": "Team shared keys",
+			"description": "A team-owned key carries the provider keys this team purchased. Member self-service keys inherit its provider configuration.",
+			"empty": "Members cannot create their own keys yet.",
+			"emptyHint": "Create a key owned by this team first, then attach the team's purchased API keys in its provider configuration. Member keys will inherit them automatically.",
+			"create": "Create shared key",
+			"configure": "Configure",
+			"bannerTitle": "Team members cannot create keys yet",
+			"bannerDesc": "This team has no shared provider configuration. Attach the team's provider keys so members can create their own keys.",
+			"bannerAction": "Configure shared keys"
+		},
 		"title": "Teams",
 		"subtitle": "Manage teams, members, and team-wide model policies.",
 		"totalCount": "{{count}} teams",
