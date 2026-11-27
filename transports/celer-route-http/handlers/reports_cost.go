@@ -80,7 +80,7 @@ func (h *ReportsCostHandler) summary(ctx *fasthttp.RequestCtx) {
 	if v := string(ctx.QueryArgs().Peek("price_mode")); v == "actual" {
 		priceMode = "actual"
 	}
-	rows := h.dimensionTotals(ctx, start, end, rankingDim)
+	rows := h.dimensionTotals(ctx, start, end, rankingDim, nil)
 	total := buildTotal(rows, includeActual)
 	perRowActual := dim != "team_id"
 	projected := projectRows(rows, perRowActual)
@@ -266,7 +266,7 @@ func (h *ReportsCostHandler) forecast(ctx *fasthttp.RequestCtx) {
 	if !ok {
 		return
 	}
-	rows := h.dimensionTotals(ctx, start, end, logstore.RankingDimensionTeam)
+	rows := h.dimensionTotals(ctx, start, end, logstore.RankingDimensionTeam, nil)
 	total := 0.0
 	for _, r := range rows {
 		if c, ok := r["cost"].(float64); ok {
@@ -300,13 +300,13 @@ func (h *ReportsCostHandler) costByMember(ctx *fasthttp.RequestCtx) {
 	if !ok {
 		return
 	}
-	rows := h.dimensionTotals(ctx, start, end, logstore.RankingDimensionUser)
+	rows := h.dimensionTotals(ctx, start, end, logstore.RankingDimensionUser, []string{teamID})
 	SendJSON(ctx, map[string]any{
 		"team_id":  teamID,
 		"period":   map[string]any{"start": start, "end": end},
 		"rows":     rows,
 		"currency": datasheet.PricingCurrency,
-		"note":     "rows are filtered by user_id; team_id=" + teamID + " is added as scope filter on the underlying log query (Phase 4 uses in-memory scan)",
+		"note":     "rows are filtered by user_id and scoped to team_id=" + teamID + " (the team filter is applied to the underlying log query, so members of other teams and unassigned traffic are excluded)",
 	})
 }
 
@@ -320,7 +320,7 @@ func (h *ReportsCostHandler) costByVK(ctx *fasthttp.RequestCtx) {
 	if !ok {
 		return
 	}
-	rows := h.dimensionTotals(ctx, start, end, logstore.RankingDimensionTeam)
+	rows := h.dimensionTotals(ctx, start, end, logstore.RankingDimensionTeam, nil)
 	out := make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
 		if id, _ := r["id"].(string); id == teamID {
@@ -339,11 +339,19 @@ func (h *ReportsCostHandler) costByVK(ctx *fasthttp.RequestCtx) {
 // through standard_prices when the active row is available. We use the
 // ranking API directly because it carries the cost rollup the admin UI
 // already consumes for the /api/logs dashboard.
-func (h *ReportsCostHandler) dimensionTotals(ctx *fasthttp.RequestCtx, start, end time.Time, dim logstore.RankingDimension) []map[string]any {
+//
+// teamIDs optionally narrows the underlying log query to the given teams:
+// pass nil for a gateway-wide rollup (summary/forecast) and []string{teamID}
+// for a team-scoped report (cost-by-member). A nil or empty slice leaves the
+// ranking query unscoped.
+func (h *ReportsCostHandler) dimensionTotals(ctx *fasthttp.RequestCtx, start, end time.Time, dim logstore.RankingDimension, teamIDs []string) []map[string]any {
 	if h.logStore == nil {
 		return []map[string]any{}
 	}
 	filters := logstore.SearchFilters{StartTime: &start, EndTime: &end}
+	if len(teamIDs) > 0 {
+		filters.TeamIDs = teamIDs
+	}
 	result, err := h.logStore.GetDimensionRankings(ctx, filters, dim)
 	if err != nil || result == nil {
 		return []map[string]any{}
