@@ -118,9 +118,8 @@ func (pc *TableVirtualKeyProviderConfig) BeforeSave(tx *gorm.DB) error {
 	return nil
 }
 
-// TeamOwnedVirtualKeyAllowAllKeysError is the shared rejection returned whenever a
-// team-scoped virtual key tries to allow all provider keys. Handlers surface it as
-// a 400 so an operator gets a concrete message rather than a generic 500.
+// TeamOwnedVirtualKeyAllowAllKeysError is the shared rejection returned by the
+// table hook whenever a team-scoped virtual key tries to allow all provider keys.
 func TeamOwnedVirtualKeyAllowAllKeysError(vkID string) error {
 	return fmt.Errorf("virtual key %s belongs to a team and cannot allow all provider keys; list the team's keys explicitly", vkID)
 }
@@ -423,18 +422,6 @@ func (vk *TableVirtualKey) BeforeSave(tx *gorm.DB) error {
 	}
 	if vk.TeamID != nil && vk.ScopeTeamID != nil && *vk.TeamID != *vk.ScopeTeamID {
 		return fmt.Errorf("virtual key cannot be owned by team %q and scoped to a different team %q", *vk.TeamID, *vk.ScopeTeamID)
-	}
-
-	// Team key isolation also covers writes that carry provider configs inline
-	// (config-file sync, direct association creates). The per-provider hook
-	// repeats the check for provider configs saved on their own, but this one
-	// catches the nested-association path before any child row is written.
-	if vk.EffectiveTeamID() != nil {
-		for i := range vk.ProviderConfigs {
-			if vk.ProviderConfigs[i].AllowAllKeys {
-				return TeamOwnedVirtualKeyAllowAllKeysError(vk.ID)
-			}
-		}
 	}
 
 	// Hash must be computed before encryption (from plaintext value).

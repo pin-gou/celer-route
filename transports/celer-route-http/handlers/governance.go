@@ -2141,11 +2141,13 @@ func (h *GovernanceHandler) updateVirtualKey(ctx *fasthttp.RequestCtx) {
 		if vk.TeamID != nil && vk.ScopeTeamID != nil && *vk.TeamID != *vk.ScopeTeamID {
 			return &badRequestError{err: errVirtualKeyTeamScopeConflict}
 		}
-		// Team key isolation (decision 7): a team-owned / team-scoped VK must list
-		// the team's keys explicitly. When provider_configs are supplied they are
-		// the complete desired set, so only those need checking; otherwise the
-		// existing rows would survive and must be inspected instead.
-		if vk.EffectiveTeamID() != nil {
+		// Team key isolation (decision 7) polices only what *this write* introduces.
+		// When provider_configs are supplied they are the complete desired set, so
+		// every entry is checked; when the request leaves them untouched, existing
+		// rows are not inspected for enforcement — routine updates (name, expiry,
+		// is_active) must not be blocked by legacy data. A legacy allow_all_keys
+		// row is surfaced as a warning instead so operators can fix it deliberately.
+		if teamID := vk.EffectiveTeamID(); teamID != nil {
 			if req.ProviderConfigs != nil {
 				for _, pc := range req.ProviderConfigs {
 					if pc.KeyIDs.IsUnrestricted() {
@@ -2153,14 +2155,17 @@ func (h *GovernanceHandler) updateVirtualKey(ctx *fasthttp.RequestCtx) {
 					}
 				}
 			} else {
-				var unrestricted int64
+				var legacy []configstoreTables.TableVirtualKeyProviderConfig
 				if err := tx.Model(&configstoreTables.TableVirtualKeyProviderConfig{}).
+					Select("provider", "allow_all_keys").
 					Where("virtual_key_id = ? AND allow_all_keys = ?", vk.ID, true).
-					Count(&unrestricted).Error; err != nil {
+					Find(&legacy).Error; err != nil {
 					return err
 				}
-				if unrestricted > 0 {
-					return &badRequestError{err: configstoreTables.TeamOwnedVirtualKeyAllowAllKeysError(vk.ID)}
+				if logger != nil {
+					for i := range legacy {
+						logger.Warn("virtual key %s (provider %s) belongs to team %s but still has allow_all_keys=true; its traffic can fall back to the global provider key pool — list the team's keys explicitly", vk.ID, legacy[i].Provider, *teamID)
+					}
 				}
 			}
 		}

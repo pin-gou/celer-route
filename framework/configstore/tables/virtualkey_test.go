@@ -8,6 +8,9 @@ import (
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // TestTableVirtualKeyBeforeSaveRejectsAllOwnershipDimensionsSet documents
@@ -214,56 +217,99 @@ func TestTableVirtualKeyEffectiveTeamID(t *testing.T) {
 	})
 }
 
-// TestTableVirtualKeyBeforeSaveRejectsAllowAllKeysForTeamKeys pins decision 7 at
-// the table layer: a virtual key that belongs to a team (owned TeamID or
-// governance ScopeTeamID) may not allow all provider keys, because that would
-// fall back to the global key pool. Both the nested-association shape and the
-// member-owned scope shape are covered.
-func TestTableVirtualKeyBeforeSaveRejectsAllowAllKeysForTeamKeys(t *testing.T) {
+// setupAllowAllKeysTestDB migrates exactly the tables the nested-association
+// write path needs: the team, the virtual key and its provider configs.
+func setupAllowAllKeysTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&TableTeam{}, &TableVirtualKey{}, &TableVirtualKeyProviderConfig{}))
+	return db
+}
+
+// TestAllowAllKeysTeamIsolationRejectedOnWrite pins decision 7 at the write
+// boundary. The check lives on TableVirtualKeyProviderConfig.BeforeSave so it
+// fires for each provider config regardless of whether the parent VK is created
+// with the association inline (config sync) or the config is saved on its own
+// (handler CRUD). It deliberately does NOT live on TableVirtualKey.BeforeSave:
+// that hook also runs on unrelated VK updates, where preloaded provider configs
+// are not being written and must not block a rename.
+func TestAllowAllKeysTeamIsolationRejectedOnWrite(t *testing.T) {
 	cases := []struct {
-		name string
-		vk   *TableVirtualKey
+		name    string
+		vk      *TableVirtualKey
+		wantErr bool
 	}{
 		{
 			name: "team-owned key",
 			vk: &TableVirtualKey{
-				ID: "vk", Name: "vk", Value: *schemas.NewSecretVar("v"), TeamID: ptr("team-1"),
-				ProviderConfigs: []TableVirtualKeyProviderConfig{{Provider: "openai", AllowedModels: []string{"*"}, AllowAllKeys: true}},
+				ID: "vk-team", Name: "vk-team", Value: *schemas.NewSecretVar("v"), TeamID: ptr("team-1"),
 			},
+			wantErr: true,
 		},
 		{
 			name: "member key scoped to a team",
 			vk: &TableVirtualKey{
-				ID: "vk", Name: "vk", Value: *schemas.NewSecretVar("v"), UserID: ptr("member-1"), ScopeTeamID: ptr("team-1"),
-				ProviderConfigs: []TableVirtualKeyProviderConfig{{Provider: "openai", AllowedModels: []string{"*"}, AllowAllKeys: true}},
+				ID: "vk-member", Name: "vk-member", Value: *schemas.NewSecretVar("v"), UserID: ptr("member-1"), ScopeTeamID: ptr("team-1"),
 			},
+			wantErr: true,
+		},
+		{
+			name:    "key without a team relation",
+			vk:      &TableVirtualKey{ID: "vk-global", Name: "vk-global", Value: *schemas.NewSecretVar("v")},
+			wantErr: false,
+		},
+		{
+			name: "team key with explicit key list",
+			vk: &TableVirtualKey{
+				ID: "vk-explicit", Name: "vk-explicit", Value: *schemas.NewSecretVar("v"), TeamID: ptr("team-1"),
+			},
+			wantErr: false,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := tc.vk.BeforeSave(nil)
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "cannot allow all provider keys")
+			db := setupAllowAllKeysTestDB(t)
+			require.NoError(t, db.Create(&TableTeam{ID: "team-1", Name: "Team One"}).Error)
+			allowAllKeys := tc.name != "team key with explicit key list"
+			tc.vk.ProviderConfigs = []TableVirtualKeyProviderConfig{{
+				Provider:      "openai",
+				AllowedModels: []string{"*"},
+				AllowAllKeys:  allowAllKeys,
+			}}
+			err := db.Create(tc.vk).Error
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "cannot allow all provider keys")
+				return
+			}
+			require.NoError(t, err, "a key without team isolation must keep allow_all_keys")
 		})
 	}
 }
 
-// TestTableVirtualKeyBeforeSaveAllowsAllowAllKeysWithoutTeam keeps the existing
-// behaviour for keys with no team relation: allow_all_keys remains valid there.
-func TestTableVirtualKeyBeforeSaveAllowsAllowAllKeysWithoutTeam(t *testing.T) {
-	vk := &TableVirtualKey{
-		ID: "vk", Name: "vk", Value: *schemas.NewSecretVar("v"),
-		ProviderConfigs: []TableVirtualKeyProviderConfig{{Provider: "openai", AllowedModels: []string{"*"}, AllowAllKeys: true}},
-	}
-	require.NoError(t, vk.BeforeSave(nil))
-}
+// TestAllowAllKeysTeamIsolationDoesNotBlockUnrelatedVKUpdate is the regression
+// guard for the over-strict variant: a loaded team VK carries its legacy
+// allow_all_keys provider configs, and a plain rename must still persist. The
+// provider config hook only runs when that row is actually written.
+func TestAllowAllKeysTeamIsolationDoesNotBlockUnrelatedVKUpdate(t *testing.T) {
+	db := setupAllowAllKeysTestDB(t)
+	require.NoError(t, db.Create(&TableTeam{ID: "team-1", Name: "Team One"}).Error)
 
-// TestTableVirtualKeyBeforeSaveAllowsExplicitKeysOnTeamKeys confirms the rejection
-// is specific to allow_all_keys: an explicit key list on a team key is valid.
-func TestTableVirtualKeyBeforeSaveAllowsExplicitKeysOnTeamKeys(t *testing.T) {
-	vk := &TableVirtualKey{
-		ID: "vk", Name: "vk", Value: *schemas.NewSecretVar("v"), TeamID: ptr("team-1"),
-		ProviderConfigs: []TableVirtualKeyProviderConfig{{Provider: "openai", AllowedModels: []string{"*"}, AllowAllKeys: false}},
-	}
-	require.NoError(t, vk.BeforeSave(nil))
+	vk := &TableVirtualKey{ID: "vk-team", Name: "before", Value: *schemas.NewSecretVar("v"), TeamID: ptr("team-1")}
+	require.NoError(t, db.Create(vk).Error)
+	// Simulate legacy data written before the rule existed.
+	pc := &TableVirtualKeyProviderConfig{VirtualKeyID: vk.ID, Provider: "openai", AllowedModels: []string{"*"}, AllowAllKeys: true}
+	require.NoError(t, db.Session(&gorm.Session{SkipHooks: true}).Create(pc).Error)
+
+	// Reload with the association, exactly as the handler does, then rename.
+	require.NoError(t, db.Preload("ProviderConfigs").First(vk, "id = ?", "vk-team").Error)
+	vk.Name = "after"
+	require.NoError(t, db.Select("name").Updates(vk).Error, "a rename must not be rejected by preloaded associations")
+
+	var stored TableVirtualKey
+	require.NoError(t, db.First(&stored, "id = ?", "vk-team").Error)
+	assert.Equal(t, "after", stored.Name)
 }

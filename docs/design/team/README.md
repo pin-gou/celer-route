@@ -84,3 +84,7 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
    与已修复的 `cost-by-member` 不同，它的查询本身没有 team 过滤。
 4. **`key_requests` 审批不是纯状态翻转**：`join_team` 通过时会创建 active
    `team_members` 行（`keyrequests.go` 的 `approve`），申请者立即获得团队访问权。
+
+## 6. 已知风险 / 待观察项
+
+- **存量数据风险**：P3b 起，新增或更新团队归属 VK 时必须显式列出 provider key（禁止 `allow_all_keys`）。但 P3b 之前创建的 team-owned VK 可能仍为 `allow_all_keys=true`，其流量会回落到全局 provider key 池（跨团队消耗）。运维侧应通过 `GET /api/governance/virtual-keys?scope_team_id=<id>` 或按团队筛选逐一排查并补齐。P4 将提供批量检测/迁移入口。
