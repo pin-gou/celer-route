@@ -433,7 +433,10 @@
 			"histogramPlaceholder": "No usage recorded for this period. Once you make inference requests with your virtual key, cost and token breakdowns will appear here.",
 			"detailTitle": "Where to find the numbers",
 			"detailDesc": "Detailed monthly usage lives in the admin governance view. As a member you see only the keys you own.",
-			"detailFootnote": "Usage data is queried from the log store, filtered by your own virtual key IDs. When the gateway runs without log persistence, this page shows counts only."
+			"detailFootnote": "Usage data is queried from the log store, filtered by your own virtual key IDs. When the gateway runs without log persistence, this page shows counts only.",
+			"quotaTitle": "My quota",
+			"quotaSubtitle": "Spend against the LLM inference limit your team admin configured for you.",
+			"quotaEmpty": "No quota configured yet. Contact your team admin to set one for you."
 		},
 		"memberSetupGuide": {
 			"title": "Setup guide",
@@ -542,6 +545,19 @@
 			"deleteSuccess": "Removed policy for {{provider}}."
 		},
 		"manageMembers": "Manage members",
+		"memberQuota": {
+			"configure": "Configure quota",
+			"title": "Configure member quota",
+			"limitLabel": "Budget limit (USD)",
+			"durationLabel": "Reset period",
+			"limitInvalid": "Enter a budget limit greater than zero.",
+			"save": "Save",
+			"clear": "Clear quota",
+			"cancel": "Cancel",
+			"saveSuccess": "Member quota saved.",
+			"deleteSuccess": "Member quota removed.",
+			"inferenceOnly": "Member quotas apply to LLM inference requests only; MCP tool calls are not metered by this quota."
+		},
 		"title": "Teams",
 		"subtitle": "Manage teams, members, and team-wide model policies.",
 		"totalCount": "{{count}} teams",

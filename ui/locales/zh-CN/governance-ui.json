@@ -433,7 +433,10 @@
 			"histogramPlaceholder": "当前周期暂无用量记录。使用您的虚拟密钥发起推理请求后，成本和词元拆分将显示在此处。",
 			"detailTitle": "在哪里看明细",
 			"detailDesc": "完整的月度用量在管理员治理视图内。作为成员，您只能查看自己拥有的密钥。",
-			"detailFootnote": "用量数据从日志存储查询，按您的虚拟密钥 ID 过滤。网关未配置日志持久化时，本页面仅显示计数。"
+			"detailFootnote": "用量数据从日志存储查询，按您的虚拟密钥 ID 过滤。网关未配置日志持久化时，本页面仅显示计数。",
+			"quotaTitle": "我的额度",
+			"quotaSubtitle": "查看团队管理员为您配置的 LLM 推理额度使用情况。",
+			"quotaEmpty": "尚未配置额度，请联系团队管理员为你配置额度。"
 		},
 		"memberSetupGuide": {
 			"title": "接入指引",
@@ -542,6 +545,19 @@
 			"deleteSuccess": "已移除 {{provider}} 的策略。"
 		},
 		"manageMembers": "管理成员",
+		"memberQuota": {
+			"configure": "配置额度",
+			"title": "配置成员额度",
+			"limitLabel": "预算上限（美元）",
+			"durationLabel": "重置周期",
+			"limitInvalid": "请输入大于零的预算上限。",
+			"save": "保存",
+			"clear": "清除额度",
+			"cancel": "取消",
+			"saveSuccess": "成员额度已保存。",
+			"deleteSuccess": "成员额度已删除。",
+			"inferenceOnly": "成员额度仅约束 LLM 推理请求，MCP 工具调用不计入此额度"
+		},
 		"title": "团队",
 		"subtitle": "管理团队、成员与团队级模型策略。",
 		"totalCount": "共 {{count}} 个团队",

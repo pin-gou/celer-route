@@ -17,10 +17,11 @@ import {
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import type { TeamMember } from "@/lib/store/apis/teamsApi";
 import { Link, useParams } from "@tanstack/react-router";
-import { ArrowLeft, Copy as CopyGlyph, Loader2, Plus, Trash2, UserPlus, Users } from "lucide-react";
+import { ArrowLeft, Copy as CopyGlyph, Gauge, Loader2, Plus, Trash2, UserPlus, Users } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import MemberQuotaSheet from "./memberQuotaSheet";
 
 // TeamMembersView — the dedicated /workspace/governance/teams/$teamId/members
 // page. Surfaces the member roster + outstanding invitations + invite
@@ -37,6 +38,7 @@ export default function TeamMembersView() {
 	const [inviteSheetOpen, setInviteSheetOpen] = useState(false);
 	const [pendingRevoke, setPendingRevoke] = useState<string | null>(null);
 	const [inviteLink, setInviteLink] = useState<{ token: string; link: string; email: string } | null>(null);
+	const [quotaMember, setQuotaMember] = useState<TeamMember | null>(null);
 
 	const { data: teamResp, isLoading: teamLoading, error: teamError } = useGetTeamQuery(teamId);
 	const team = teamResp?.team;
@@ -135,23 +137,24 @@ export default function TeamMembersView() {
 								<TableHead>{t("teams.col_status")}</TableHead>
 								<TableHead>{t("teams.col_user_status")}</TableHead>
 								<TableHead>{t("teams.col_joined")}</TableHead>
+								<TableHead className="w-24 text-right">{t("teams.col_actions")}</TableHead>
 							</TableRow>
 						</TableHeader>
 						<TableBody>
 							{membersLoading ? (
 								<TableRow>
-									<TableCell colSpan={6} className="text-muted-foreground py-8 text-center text-sm">
+									<TableCell colSpan={7} className="text-muted-foreground py-8 text-center text-sm">
 										<Loader2 className="mr-2 inline h-4 w-4 animate-spin" /> {t("teams.loading")}
 									</TableCell>
 								</TableRow>
 							) : members.length === 0 ? (
 								<TableRow>
-									<TableCell colSpan={6} className="text-muted-foreground py-8 text-center text-sm">
+									<TableCell colSpan={7} className="text-muted-foreground py-8 text-center text-sm">
 										{t("teams.noMembers")}
 									</TableCell>
 								</TableRow>
 							) : (
-								members.map((m) => <MemberRow key={m.id} member={m} />)
+								members.map((m) => <MemberRow key={m.id} member={m} onConfigureQuota={() => setQuotaMember(m)} />)
 							)}
 						</TableBody>
 					</Table>
@@ -257,12 +260,21 @@ export default function TeamMembersView() {
 			)}
 
 			<InviteSheet open={inviteSheetOpen} onOpenChange={setInviteSheetOpen} onSubmit={onCreateInvite} isSubmitting={isCreatingInvite} />
+			{quotaMember && (
+				<MemberQuotaSheet
+					member={quotaMember}
+					open
+					onOpenChange={(next) => {
+						if (!next) setQuotaMember(null);
+					}}
+				/>
+			)}
 			<button hidden onClick={() => refetchMembers()} data-testid="team-members-refetch" />
 		</div>
 	);
 }
 
-function MemberRow({ member }: { member: TeamMember }) {
+function MemberRow({ member, onConfigureQuota }: { member: TeamMember; onConfigureQuota: () => void }) {
 	const { t } = useTranslation("governance-ui");
 	return (
 		<TableRow data-testid={`team-member-${member.id}`}>
@@ -278,6 +290,12 @@ function MemberRow({ member }: { member: TeamMember }) {
 				{member.user_status ? t(`teams.userStatus_${member.user_status}`) : "—"}
 			</TableCell>
 			<TableCell className="text-muted-foreground text-xs">{new Date(member.joined_at).toLocaleDateString()}</TableCell>
+			<TableCell className="text-right">
+				<Button variant="ghost" size="sm" onClick={onConfigureQuota} data-testid={`team-member-quota-${member.user_id}`}>
+					<Gauge className="mr-1 h-4 w-4" />
+					{t("teams.memberQuota.configure")}
+				</Button>
+			</TableCell>
 		</TableRow>
 	);
 }
