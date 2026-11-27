@@ -6,9 +6,11 @@ import { ScrollArea } from "@/components/ui/scrollArea";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TruncatedLabel } from "@/components/ui/truncatedLabel";
+import { TeamSelector } from "@/components/entitySelectors/teamSelector";
+import { UserSelector } from "@/components/entitySelectors/userSelector";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { RequestTypeLabels, RequestTypes, RoutingEngineUsedLabels, Statuses } from "@/lib/constants/logs";
-import { useGetAvailableFilterDataQuery, useGetProvidersQuery } from "@/lib/store";
+import { useGetAvailableFilterDataQuery, useGetCustomersQuery, useGetProvidersQuery } from "@/lib/store";
 import type { LogFilters } from "@/lib/types/logs";
 import { cn } from "@/lib/utils";
 import { ChevronDown, Filter as FilterIcon, LoaderCircle, PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Search } from "lucide-react";
@@ -122,6 +124,9 @@ export function LogsFilterSidebar({ filters, onFiltersChange }: LogsSidebarProps
 					{/* Rest closed unless they have active filters */}
 					<SelectedKeysFilter filters={filters} onFiltersChange={onFiltersChange} />
 					<VirtualKeysFilter filters={filters} onFiltersChange={onFiltersChange} />
+					<TeamFilter filters={filters} onFiltersChange={onFiltersChange} />
+					<UserFilter filters={filters} onFiltersChange={onFiltersChange} />
+					<CustomerFilter filters={filters} onFiltersChange={onFiltersChange} />
 					<ProvidersFilter filters={filters} onFiltersChange={onFiltersChange} />
 					<AppFilter filters={filters} onFiltersChange={onFiltersChange} />
 					<TypeFilter filters={filters} onFiltersChange={onFiltersChange} />
@@ -839,6 +844,88 @@ function VirtualKeysFilter({ filters, onFiltersChange, defaultOpen }: FilterComp
 				onSearch={setSearchQuery}
 				fetching={isFetching}
 				testIdPrefix="virtual-keys-filter"
+			/>
+		</FilterSection>
+	);
+}
+
+// ---------------------------------------------------------------------------
+// TeamFilter / UserFilter / CustomerFilter — the ownership dimensions a log
+// row carries (governance). Dashboard reuses this sidebar, so adding them here
+// gives both Logs and Dashboard the same filtering vocabulary.
+//
+// Team and user reuse the shared async entity selectors in multi mode; customer
+// is a deliberately minimal checkbox list over the existing customers query
+// rather than a new selector wrapper.
+// ---------------------------------------------------------------------------
+
+function TeamFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+	const { t } = useTranslation("logs");
+	const hasActive = (filters.team_ids || []).length > 0;
+	return (
+		<FilterSection title={t("filterSidebar.teams")} defaultOpen={defaultOpen || hasActive} testId="team-filter-toggle">
+			<div className="p-2">
+				<TeamSelector
+					multiple
+					value={filters.team_ids ?? []}
+					onChange={(ids) => onFiltersChange({ ...filters, team_ids: ids.length > 0 ? ids : undefined })}
+					placeholder={t("filterSidebar.teams")}
+				/>
+			</div>
+		</FilterSection>
+	);
+}
+
+function UserFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+	const { t } = useTranslation("logs");
+	const hasActive = (filters.user_ids || []).length > 0;
+	return (
+		<FilterSection title={t("filterSidebar.users")} defaultOpen={defaultOpen || hasActive} testId="user-filter-toggle">
+			<div className="p-2">
+				<UserSelector
+					multiple
+					value={filters.user_ids ?? []}
+					onChange={(ids) => onFiltersChange({ ...filters, user_ids: ids.length > 0 ? ids : undefined })}
+					placeholder={t("filterSidebar.users")}
+				/>
+			</div>
+		</FilterSection>
+	);
+}
+
+function CustomerFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+	const { t } = useTranslation("logs");
+	const hasActive = (filters.customer_ids || []).length > 0;
+	const [opened, setOpened] = useState(defaultOpen || hasActive);
+	const searchInputRef = useAutoFocusOnOpen(opened);
+	const { data: customersData, isLoading } = useGetCustomersQuery({ limit: 100 }, { skip: !opened && !hasActive });
+	const customers = customersData?.customers ?? [];
+
+	const items = useMemo(() => {
+		const known = new Set(customers.map((c) => c.id));
+		const extras = (filters.customer_ids || []).filter((id) => !known.has(id)).map((id) => ({ key: id, label: id }));
+		return [...customers.map((c) => ({ key: c.id, label: c.name || c.id })), ...extras];
+	}, [customers, filters.customer_ids]);
+
+	return (
+		<FilterSection
+			title={t("filterSidebar.customers")}
+			defaultOpen={defaultOpen || hasActive}
+			loading={isLoading}
+			onOpenChange={setOpened}
+			testId="customer-filter-toggle"
+		>
+			<SearchableCheckboxList
+				inputRef={searchInputRef}
+				placeholder={t("filterSidebar.searchPlaceholder", { label: t("filterSidebar.customers") })}
+				items={items}
+				isSelected={(id) => (filters.customer_ids || []).includes(id)}
+				onToggle={(id) => {
+					const current = filters.customer_ids || [];
+					const next = current.includes(id) ? current.filter((c) => c !== id) : [...current, id];
+					onFiltersChange({ ...filters, customer_ids: next.length > 0 ? next : undefined });
+				}}
+				testIdPrefix="customer-filter"
 			/>
 		</FilterSection>
 	);
