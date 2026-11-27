@@ -346,12 +346,15 @@ export const reportsApi = baseApi.injectEndpoints({
 			providesTags: ["GatewayDelta"],
 		}),
 
+		// Routes are /api/reports/team/{id}/cost-by-member|by-vk
+		// (handlers/reports_cost.go RegisterRoutes). The window params are
+		// start_time / end_time — parseReportWindow does not read `start`/`end`.
 		getCostByMember: builder.query<CostByMemberResponse, { teamId: string; start?: string; end?: string }>({
 			query: ({ teamId, ...rest }) => {
 				const out: Record<string, string> = {};
-				if (rest.start) out.start = rest.start;
-				if (rest.end) out.end = rest.end;
-				return { url: `/reports/cost/teams/${encodeURIComponent(teamId)}/by-member`, params: out };
+				if (rest.start) out.start_time = rest.start;
+				if (rest.end) out.end_time = rest.end;
+				return { url: `/reports/team/${encodeURIComponent(teamId)}/cost-by-member`, params: out };
 			},
 			providesTags: ["GatewayDelta"],
 		}),
@@ -359,9 +362,9 @@ export const reportsApi = baseApi.injectEndpoints({
 		getCostByVK: builder.query<CostByVKResponse, { teamId: string; start?: string; end?: string }>({
 			query: ({ teamId, ...rest }) => {
 				const out: Record<string, string> = {};
-				if (rest.start) out.start = rest.start;
-				if (rest.end) out.end = rest.end;
-				return { url: `/reports/cost/teams/${encodeURIComponent(teamId)}/by-vk`, params: out };
+				if (rest.start) out.start_time = rest.start;
+				if (rest.end) out.end_time = rest.end;
+				return { url: `/reports/team/${encodeURIComponent(teamId)}/cost-by-vk`, params: out };
 			},
 			providesTags: ["GatewayDelta"],
 		}),

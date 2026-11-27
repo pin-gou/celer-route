@@ -5,6 +5,8 @@ import { getErrorMessage, useGetTeamQuery, useGetVirtualKeysQuery } from "@/lib/
 import { Link, useParams } from "@tanstack/react-router";
 import { ArrowLeft, ArrowRight, KeyRound, Loader2, UserPlus, Users } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import TeamBudgetSection from "./teamBudgetSection";
+import TeamMemberUsageSection from "./teamMemberUsageSection";
 import TeamModelPoliciesSection from "./teamModelPoliciesSection";
 
 // A team-owned virtual key (TeamID set, no UserID) is how administrators
@@ -131,6 +133,10 @@ export default function TeamDetailView() {
 					</Button>
 				</div>
 			</header>
+
+			<TeamBudgetSection team={team} />
+
+			<TeamMemberUsageSection teamId={teamId} />
 
 			<TeamSharedKeysSection teamId={teamId} />
 

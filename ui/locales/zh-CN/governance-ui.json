@@ -26,7 +26,13 @@
 		"addVirtualKey": "添加 API Key",
 		"exportCSV": "导出 CSV",
 		"rotateSelected": "轮换选中项 ({{count}})",
-		"failedToLoad": "加载 API Keys 失败：{{error}}"
+		"failedToLoad": "加载 API Keys 失败：{{error}}",
+		"unsafeTeamKeys": {
+			"title": "{{count}} 个团队密钥仍允许使用全部 provider 密钥",
+			"description": "这些密钥创建于「团队密钥必须显式指定 provider 密钥」规则之前。它们的流量可能回落到网关全局密钥池并跨越团队边界。打开密钥即可显式选择其可用的 provider 密钥。",
+			"open": "打开密钥",
+			"more": "…还有 {{count}} 个"
+		}
 	},
 	"table": {
 		"name": "名称",
@@ -605,6 +611,50 @@
 			"saveSuccess": "成员额度已保存。",
 			"deleteSuccess": "成员额度已删除。",
 			"inferenceOnly": "成员额度仅约束 LLM 推理请求，MCP 工具调用不计入此额度"
+		},
+		"budget": {
+			"title": "团队预算与限流",
+			"description": "团队级花费上限与词元/请求速率限制。成员密钥默认继承，除非单独覆盖。",
+			"edit": "配置",
+			"empty": "尚未配置团队预算。",
+			"emptyHint": "添加预算可限制团队总花费；添加速率限制可限制词元与请求数。",
+			"sheetTitle": "团队预算与限流",
+			"sheetDesc": "作用于 {{name}}。保存时整组替换：删除的行会同时删除对应预算。",
+			"save": "保存",
+			"saveSuccess": "团队预算已保存。",
+			"periodLabel": "{{period}}预算",
+			"quarterStart": "财年从 {{month}} 月开始",
+			"rateLimitTitle": "速率限制",
+			"maxTokens": "词元上限",
+			"maxRequests": "请求上限",
+			"calendarAligned": "按自然周期对齐",
+			"calendarAlignedDesc": "在每周期开始时重置预算与速率限制，而不是从创建日期滚动。仅对天及以上的周期生效。",
+			"invalidBudget": "每条预算都需要填写大于等于零的上限。"
+		},
+		"memberUsage": {
+			"title": "成员用量（本月）",
+			"description": "本月各成员的请求数、词元数与花费。",
+			"colMember": "成员",
+			"colRequests": "请求数",
+			"colTokens": "词元数",
+			"colCost": "花费",
+			"colShare": "占比",
+			"empty": "本月暂无成员用量记录。",
+			"unavailable": "用量数据暂不可用。",
+			"formerTitle": "已离开成员",
+			"formerHint": "这些用户本月仍有消费，但已不在团队成员名单中。",
+			"formerRole": "已离开"
+		},
+		"memberAction": {
+			"promote": "改为管理员",
+			"demote": "改为成员",
+			"remove": "移除成员",
+			"roleUpdated": "成员角色已更新。",
+			"removeTitle": "移除成员？",
+			"removeDesc": "{{name}} 将失去该团队访问权限，其团队范围密钥会被停用。",
+			"removed": "成员已移除。",
+			"removedWithKeys": "已移除成员，同时停用了 {{count}} 个密钥。",
+			"confirmRemove": "移除"
 		},
 		"sharedKeys": {
 			"title": "团队共享密钥",

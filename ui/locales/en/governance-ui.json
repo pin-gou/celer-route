@@ -26,7 +26,13 @@
 		"addVirtualKey": "Add Virtual Key",
 		"exportCSV": "Export CSV",
 		"rotateSelected": "Rotate selected ({{count}})",
-		"failedToLoad": "Failed to load virtual keys: {{error}}"
+		"failedToLoad": "Failed to load virtual keys: {{error}}",
+		"unsafeTeamKeys": {
+			"title": "{{count}} team key(s) allow all provider keys",
+			"description": "These keys were created before team-governed keys were required to name their provider keys. Their traffic may fall back to the gateway's global key pool and cross team boundaries. Open a key to select its provider keys explicitly.",
+			"open": "Open key",
+			"more": "…and {{count}} more"
+		}
 	},
 	"table": {
 		"name": "Name",
@@ -605,6 +611,50 @@
 			"saveSuccess": "Member quota saved.",
 			"deleteSuccess": "Member quota removed.",
 			"inferenceOnly": "Member quotas apply to LLM inference requests only; MCP tool calls are not metered by this quota."
+		},
+		"budget": {
+			"title": "Team budget & rate limit",
+			"description": "Team-wide spend caps and token/request rate limits. Member keys inherit them unless overridden.",
+			"edit": "Configure",
+			"empty": "No team budget configured.",
+			"emptyHint": "Add a budget to cap this team's total spend, or a rate limit to cap tokens and requests.",
+			"sheetTitle": "Team budget & rate limit",
+			"sheetDesc": "Applies to {{name}}. Saving replaces the whole set: removed lines delete the underlying budget.",
+			"save": "Save",
+			"saveSuccess": "Team budget saved.",
+			"periodLabel": "{{period}} budget",
+			"quarterStart": "fiscal year starts in month {{month}}",
+			"rateLimitTitle": "Rate limiting",
+			"maxTokens": "Maximum tokens",
+			"maxRequests": "Maximum requests",
+			"calendarAligned": "Align to calendar cycle",
+			"calendarAlignedDesc": "Reset budgets and rate limits at the start of each period instead of rolling from creation date. Applies to durations of a day or longer.",
+			"invalidBudget": "Every budget line needs a limit of zero or more."
+		},
+		"memberUsage": {
+			"title": "Member usage (this month)",
+			"description": "Requests, tokens and spend per member for the current calendar month.",
+			"colMember": "Member",
+			"colRequests": "Requests",
+			"colTokens": "Tokens",
+			"colCost": "Spend",
+			"colShare": "Share",
+			"empty": "No member usage recorded this month.",
+			"unavailable": "Usage data is temporarily unavailable.",
+			"formerTitle": "Former members",
+			"formerHint": "These users have spend this month but are no longer on the roster.",
+			"formerRole": "Left"
+		},
+		"memberAction": {
+			"promote": "Make admin",
+			"demote": "Make member",
+			"remove": "Remove member",
+			"roleUpdated": "Member role updated.",
+			"removeTitle": "Remove member?",
+			"removeDesc": "{{name}} will lose access to this team. Their team-scoped API keys will be deactivated.",
+			"removed": "Member removed.",
+			"removedWithKeys": "Member removed; {{count}} API key(s) deactivated.",
+			"confirmRemove": "Remove"
 		},
 		"sharedKeys": {
 			"title": "Team shared keys",
