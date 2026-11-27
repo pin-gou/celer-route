@@ -417,3 +417,82 @@ func TestScopeTeamBuildScopeChain(t *testing.T) {
 			"the extra id must not override the preloaded relation")
 	})
 }
+
+// TestScopeTeamMemberVKEndToEndGovernanceAndAttribution is the full-pipeline
+// counterpart to the unit invariants above: a member-owned VK (UserID +
+// ScopeTeamID) must be blocked by the inherited team budget, publish both
+// identities on the context (the exact keys the logging plugin persists into
+// logs.user_id / logs.team_id), and be metered by the member's user-scoped
+// model config.
+func TestScopeTeamMemberVKEndToEndGovernanceAndAttribution(t *testing.T) {
+	t.Run("inherited team budget blocks and both identities are stamped", func(t *testing.T) {
+		teamBudget := buildBudgetWithUsage("team-budget", 100.0, 100.0, "1d") // exhausted
+		team := buildTeam("team1", "Team 1", teamBudget)
+		vk := newScopeTeamMemberVK("vk-member", "sk-bf-member", team.ID)
+
+		logger := NewMockLogger()
+		store, err := NewLocalGovernanceStore(context.Background(), logger, nil, &configstore.GovernanceConfig{
+			VirtualKeys: []configstoreTables.TableVirtualKey{*vk},
+			Teams:       []configstoreTables.TableTeam{*team},
+			Budgets:     []configstoreTables.TableBudget{*teamBudget},
+		}, nil)
+		require.NoError(t, err)
+
+		plugin := &GovernancePlugin{logger: logger, store: store, resolver: NewBudgetResolver(store, nil, logger, nil)}
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		result, bifrostErr := plugin.EvaluateGovernanceRequest(ctx, &EvaluationRequest{
+			VirtualKey: "sk-bf-member",
+			Provider:   schemas.OpenAI,
+			Model:      "gpt-4o",
+		}, schemas.ChatCompletionRequest)
+
+		require.NotNil(t, bifrostErr, "an exhausted inherited team budget must block")
+		require.NotNil(t, result)
+		assert.Equal(t, DecisionBudgetExceeded, result.Decision)
+		assert.Contains(t, bifrostErr.Error.Message, "Team")
+
+		// These are the exact context keys plugins/logging reads when it writes
+		// logs.user_id and logs.team_id.
+		assert.Equal(t, "member-1", bifrost.GetStringFromContext(ctx, schemas.BifrostContextKeyGovernanceUserID),
+			"logs.user_id attribution")
+		assert.Equal(t, "team1", bifrost.GetStringFromContext(ctx, schemas.BifrostContextKeyGovernanceTeamID),
+			"logs.team_id attribution")
+	})
+
+	t.Run("user-scoped model config quota blocks the member VK", func(t *testing.T) {
+		teamBudget := buildBudgetWithUsage("team-budget", 1000.0, 0.0, "1d")
+		team := buildTeam("team1", "Team 1", teamBudget)
+		vk := newScopeTeamMemberVK("vk-member", "sk-bf-member", team.ID)
+
+		// P2 member quota: a user-scoped model config with the member's own budget.
+		userBudget := buildBudgetWithUsage("user-budget", 10.0, 10.0, "1d") // exhausted
+		userConfig := buildModelConfig("mc-user", "gpt-4o", nil, userBudget, nil)
+		userConfig.Scope = configstoreTables.ModelConfigScopeUser
+		userConfig.ScopeID = vk.UserID
+
+		logger := NewMockLogger()
+		store, err := NewLocalGovernanceStore(context.Background(), logger, nil, &configstore.GovernanceConfig{
+			VirtualKeys:  []configstoreTables.TableVirtualKey{*vk},
+			Teams:        []configstoreTables.TableTeam{*team},
+			Budgets:      []configstoreTables.TableBudget{*teamBudget, *userBudget},
+			ModelConfigs: []configstoreTables.TableModelConfig{*userConfig},
+		}, nil)
+		require.NoError(t, err)
+
+		plugin := &GovernancePlugin{logger: logger, store: store, resolver: NewBudgetResolver(store, nil, logger, nil)}
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		result, bifrostErr := plugin.EvaluateGovernanceRequest(ctx, &EvaluationRequest{
+			VirtualKey: "sk-bf-member",
+			Provider:   schemas.OpenAI,
+			Model:      "gpt-4o",
+		}, schemas.ChatCompletionRequest)
+
+		require.NotNil(t, bifrostErr, "the exhausted member quota must block")
+		require.NotNil(t, result)
+		assert.Equal(t, DecisionBudgetExceeded, result.Decision)
+		assert.Contains(t, bifrostErr.Error.Message, "User")
+
+		assert.Equal(t, "member-1", bifrost.GetStringFromContext(ctx, schemas.BifrostContextKeyGovernanceUserID))
+		assert.Equal(t, "team1", bifrost.GetStringFromContext(ctx, schemas.BifrostContextKeyGovernanceTeamID))
+	})
+}
