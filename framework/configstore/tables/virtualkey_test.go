@@ -110,3 +110,106 @@ func ptr(s string) *string { return &s }
 
 // Sanity check: ensure errors.Is is the contract we rely on.
 var _ = errors.Is
+
+// TestTableVirtualKeyBeforeSaveAllowsUserWithScopeTeam covers the scope_team_id
+// capability: a member-owned key (UserID) may declare the team whose governance
+// it inherits. ScopeTeamID is a governance relation, not an extra owner, so the
+// ternary mutual exclusion does not apply to it.
+func TestTableVirtualKeyBeforeSaveAllowsUserWithScopeTeam(t *testing.T) {
+	vk := &TableVirtualKey{
+		ID:          "vk",
+		Name:        "vk",
+		Value:       *schemas.NewSecretVar("v"),
+		UserID:      ptr("member-1"),
+		ScopeTeamID: ptr("team-1"),
+	}
+	require.NoError(t, vk.BeforeSave(nil))
+}
+
+// TestTableVirtualKeyBeforeSaveTeamWithMatchingScopeTeam allows a team-owned key
+// to spell out the same team as its scope — redundant, but not contradictory.
+func TestTableVirtualKeyBeforeSaveTeamWithMatchingScopeTeam(t *testing.T) {
+	vk := &TableVirtualKey{
+		ID:          "vk",
+		Name:        "vk",
+		Value:       *schemas.NewSecretVar("v"),
+		TeamID:      ptr("team-1"),
+		ScopeTeamID: ptr("team-1"),
+	}
+	require.NoError(t, vk.BeforeSave(nil))
+}
+
+// TestTableVirtualKeyBeforeSaveRejectsConflictingScopeTeam pins the guard against
+// a row that claims to be owned by one team but governed by another.
+func TestTableVirtualKeyBeforeSaveRejectsConflictingScopeTeam(t *testing.T) {
+	vk := &TableVirtualKey{
+		ID:          "vk",
+		Name:        "vk",
+		Value:       *schemas.NewSecretVar("v"),
+		TeamID:      ptr("team-owner"),
+		ScopeTeamID: ptr("team-scope"),
+	}
+	err := vk.BeforeSave(nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "team-owner")
+	assert.Contains(t, err.Error(), "team-scope")
+}
+
+// TestTableVirtualKeyBeforeSaveUserAndTeamStillRejected guards owner uniqueness:
+// adding ScopeTeamID must not weaken the existing ternary exclusion.
+func TestTableVirtualKeyBeforeSaveUserAndTeamStillRejected(t *testing.T) {
+	vk := &TableVirtualKey{
+		ID:          "vk",
+		Name:        "vk",
+		Value:       *schemas.NewSecretVar("v"),
+		UserID:      ptr("member-1"),
+		TeamID:      ptr("team-1"),
+		ScopeTeamID: ptr("team-1"),
+	}
+	err := vk.BeforeSave(nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "user and team")
+}
+
+// TestTableVirtualKeyEffectiveTeamID pins the owner-before-scope precedence that
+// keeps every pre-scope_team_id row (TeamID only) behaving exactly as before.
+func TestTableVirtualKeyEffectiveTeamID(t *testing.T) {
+	t.Run("owned team only", func(t *testing.T) {
+		vk := &TableVirtualKey{TeamID: ptr("team-owner")}
+		require.NotNil(t, vk.EffectiveTeamID())
+		assert.Equal(t, "team-owner", *vk.EffectiveTeamID())
+	})
+
+	t.Run("scope team only", func(t *testing.T) {
+		vk := &TableVirtualKey{UserID: ptr("member-1"), ScopeTeamID: ptr("team-scope")}
+		require.NotNil(t, vk.EffectiveTeamID())
+		assert.Equal(t, "team-scope", *vk.EffectiveTeamID())
+	})
+
+	t.Run("owned team wins over a matching scope team", func(t *testing.T) {
+		vk := &TableVirtualKey{TeamID: ptr("team-1"), ScopeTeamID: ptr("team-1")}
+		require.NotNil(t, vk.EffectiveTeamID())
+		assert.Equal(t, "team-1", *vk.EffectiveTeamID())
+	})
+
+	t.Run("loaded relation stands in for a nil TeamID", func(t *testing.T) {
+		vk := &TableVirtualKey{Team: &TableTeam{ID: "team-joined"}}
+		require.NotNil(t, vk.EffectiveTeamID())
+		assert.Equal(t, "team-joined", *vk.EffectiveTeamID())
+	})
+
+	t.Run("neither set", func(t *testing.T) {
+		vk := &TableVirtualKey{}
+		assert.Nil(t, vk.EffectiveTeamID())
+	})
+
+	t.Run("empty strings are treated as unset", func(t *testing.T) {
+		vk := &TableVirtualKey{TeamID: ptr(""), ScopeTeamID: ptr("")}
+		assert.Nil(t, vk.EffectiveTeamID())
+	})
+
+	t.Run("nil receiver", func(t *testing.T) {
+		var vk *TableVirtualKey
+		assert.Nil(t, vk.EffectiveTeamID())
+	})
+}
