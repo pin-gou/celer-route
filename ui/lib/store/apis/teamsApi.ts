@@ -90,8 +90,39 @@ export const teamsApi = baseApi.injectEndpoints({
 			}),
 			invalidatesTags: (_r, _e, { teamID }) => [{ type: "TeamInvitations", id: teamID }],
 		}),
+
+		// PUT .../members/{user_id}. The backend rejects `owner` with 400, so the
+		// type narrows to the two accepted roles.
+		updateTeamMemberRole: builder.mutation<
+			{ message: string; member: TeamMember },
+			{ teamID: string; userID: string; role_in_team: "admin" | "member" }
+		>({
+			query: ({ teamID, userID, role_in_team }) => ({
+				url: `/governance/teams/${encodeURIComponent(teamID)}/members/${encodeURIComponent(userID)}`,
+				method: "PUT",
+				body: { role_in_team },
+			}),
+			invalidatesTags: (_r, _e, { teamID }) => [{ type: "TeamMembers", id: teamID }],
+		}),
+
+		// DELETE .../members/{user_id}. Offboarding is a soft delete and also
+		// deactivates the member's team-scoped API keys, so the key list must be
+		// invalidated alongside the roster.
+		removeTeamMember: builder.mutation<{ message: string; disabled_virtual_keys: string[] }, { teamID: string; userID: string }>({
+			query: ({ teamID, userID }) => ({
+				url: `/governance/teams/${encodeURIComponent(teamID)}/members/${encodeURIComponent(userID)}`,
+				method: "DELETE",
+			}),
+			invalidatesTags: (_r, _e, { teamID }) => [{ type: "TeamMembers", id: teamID }, { type: "VirtualKeys" }],
+		}),
 	}),
 });
 
-export const { useListTeamMembersQuery, useListTeamInvitationsQuery, useCreateTeamInvitationMutation, useRevokeTeamInvitationMutation } =
-	teamsApi;
+export const {
+	useListTeamMembersQuery,
+	useListTeamInvitationsQuery,
+	useCreateTeamInvitationMutation,
+	useRevokeTeamInvitationMutation,
+	useUpdateTeamMemberRoleMutation,
+	useRemoveTeamMemberMutation,
+} = teamsApi;

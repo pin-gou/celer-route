@@ -1,6 +1,23 @@
 import { Badge } from "@/components/ui/badge";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "@/components/ui/alertDialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuSeparator,
+	DropdownMenuTrigger,
+} from "@/components/ui/dropdownMenu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -13,12 +30,27 @@ import {
 	useGetVirtualKeysQuery,
 	useListTeamInvitationsQuery,
 	useListTeamMembersQuery,
+	useRemoveTeamMemberMutation,
 	useRevokeTeamInvitationMutation,
+	useUpdateTeamMemberRoleMutation,
 } from "@/lib/store";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import type { TeamMember } from "@/lib/store/apis/teamsApi";
 import { Link, useParams } from "@tanstack/react-router";
-import { AlertTriangle, ArrowLeft, Copy as CopyGlyph, Gauge, Loader2, Plus, Trash2, UserPlus, Users } from "lucide-react";
+import {
+	AlertTriangle,
+	ArrowLeft,
+	Copy as CopyGlyph,
+	Gauge,
+	Loader2,
+	MoreHorizontal,
+	Plus,
+	Shield,
+	Trash2,
+	UserMinus,
+	UserPlus,
+	Users,
+} from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -180,7 +212,7 @@ export default function TeamMembersView() {
 									</TableCell>
 								</TableRow>
 							) : (
-								members.map((m) => <MemberRow key={m.id} member={m} onConfigureQuota={() => setQuotaMember(m)} />)
+								members.map((m) => <MemberRow key={m.id} teamID={teamId} member={m} onConfigureQuota={() => setQuotaMember(m)} />)
 							)}
 						</TableBody>
 					</Table>
@@ -300,14 +332,46 @@ export default function TeamMembersView() {
 	);
 }
 
-function MemberRow({ member, onConfigureQuota }: { member: TeamMember; onConfigureQuota: () => void }) {
+function MemberRow({ teamID, member, onConfigureQuota }: { teamID: string; member: TeamMember; onConfigureQuota: () => void }) {
 	const { t } = useTranslation("governance-ui");
+	const [updateRole, { isLoading: isUpdatingRole }] = useUpdateTeamMemberRoleMutation();
+	const [removeMember, { isLoading: isRemoving }] = useRemoveTeamMemberMutation();
+	const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
+
+	const memberLabel = member.display_name || member.email || member.user_id;
+	// The backend rejects `owner` on the role endpoint, so a row already holding
+	// it must not offer either role action — there is no valid target role.
+	const canChangeRole = member.role_in_team === "admin" || member.role_in_team === "member";
+	const nextRole: "admin" | "member" = member.role_in_team === "admin" ? "member" : "admin";
+
+	const onRoleChange = async () => {
+		try {
+			await updateRole({ teamID, userID: member.user_id, role_in_team: nextRole }).unwrap();
+			toast.success(t("teams.memberAction.roleUpdated"));
+		} catch (e) {
+			toast.error(getErrorMessage(e));
+		}
+	};
+
+	const onRemove = async () => {
+		try {
+			const res = await removeMember({ teamID, userID: member.user_id }).unwrap();
+			const disabledCount = res.disabled_virtual_keys?.length ?? 0;
+			toast.success(
+				disabledCount > 0 ? t("teams.memberAction.removedWithKeys", { count: disabledCount }) : t("teams.memberAction.removed"),
+			);
+			setConfirmRemoveOpen(false);
+		} catch (e) {
+			toast.error(getErrorMessage(e));
+		}
+	};
+
 	return (
 		<TableRow data-testid={`team-member-${member.id}`}>
 			<TableCell className="font-mono text-xs">{member.email ?? <span className="text-muted-foreground">—</span>}</TableCell>
 			<TableCell>{member.display_name ?? <span className="text-muted-foreground">—</span>}</TableCell>
 			<TableCell>
-				<Badge variant="outline">{member.role_in_team}</Badge>
+				<Badge variant="outline">{t(`teams.role_${member.role_in_team}`, { defaultValue: member.role_in_team })}</Badge>
 			</TableCell>
 			<TableCell>
 				<Badge variant={member.status === "active" ? "default" : "secondary"}>{t(`teams.memberStatus_${member.status}`)}</Badge>
@@ -317,10 +381,56 @@ function MemberRow({ member, onConfigureQuota }: { member: TeamMember; onConfigu
 			</TableCell>
 			<TableCell className="text-muted-foreground text-xs">{new Date(member.joined_at).toLocaleDateString()}</TableCell>
 			<TableCell className="text-right">
-				<Button variant="ghost" size="sm" onClick={onConfigureQuota} data-testid={`team-member-quota-${member.user_id}`}>
-					<Gauge className="mr-1 h-4 w-4" />
-					{t("teams.memberQuota.configure")}
-				</Button>
+				<div className="flex items-center justify-end gap-1">
+					<Button variant="ghost" size="sm" onClick={onConfigureQuota} data-testid={`team-member-quota-${member.user_id}`}>
+						<Gauge className="mr-1 h-4 w-4" />
+						{t("teams.memberQuota.configure")}
+					</Button>
+					<DropdownMenu>
+						<DropdownMenuTrigger asChild>
+							<Button
+								variant="ghost"
+								size="icon"
+								disabled={isUpdatingRole || isRemoving}
+								data-testid={`team-member-actions-${member.user_id}`}
+							>
+								<MoreHorizontal className="h-4 w-4" />
+							</Button>
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="end">
+							{canChangeRole && (
+								<DropdownMenuItem onClick={onRoleChange} data-testid={`team-member-role-${member.user_id}`}>
+									<Shield className="mr-2 h-4 w-4" />
+									{nextRole === "admin" ? t("teams.memberAction.promote") : t("teams.memberAction.demote")}
+								</DropdownMenuItem>
+							)}
+							<DropdownMenuSeparator />
+							<DropdownMenuItem
+								onClick={() => setConfirmRemoveOpen(true)}
+								className="text-destructive focus:text-destructive"
+								data-testid={`team-member-remove-${member.user_id}`}
+							>
+								<UserMinus className="mr-2 h-4 w-4" />
+								{t("teams.memberAction.remove")}
+							</DropdownMenuItem>
+						</DropdownMenuContent>
+					</DropdownMenu>
+				</div>
+
+				<AlertDialog open={confirmRemoveOpen} onOpenChange={setConfirmRemoveOpen}>
+					<AlertDialogContent>
+						<AlertDialogHeader>
+							<AlertDialogTitle>{t("teams.memberAction.removeTitle")}</AlertDialogTitle>
+							<AlertDialogDescription>{t("teams.memberAction.removeDesc", { name: memberLabel })}</AlertDialogDescription>
+						</AlertDialogHeader>
+						<AlertDialogFooter>
+							<AlertDialogCancel>{t("teams.cancel")}</AlertDialogCancel>
+							<AlertDialogAction onClick={onRemove} disabled={isRemoving} data-testid="team-member-remove-confirm">
+								{t("teams.memberAction.confirmRemove")}
+							</AlertDialogAction>
+						</AlertDialogFooter>
+					</AlertDialogContent>
+				</AlertDialog>
 			</TableCell>
 		</TableRow>
 	);
