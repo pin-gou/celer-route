@@ -104,7 +104,9 @@
 	},
 	"dimensions": {
 		"virtualKey": "API Keys",
-		"app": "应用"
+		"app": "应用",
+		"team": "团队",
+		"user": "成员"
 	},
 	"tokenUnits": {
 		"si": "千兆吉",

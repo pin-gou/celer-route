@@ -33,17 +33,16 @@ export default function DashboardPage() {
 	const { t } = useTranslation("dashboard");
 
 	const tabLabel = (tab: DashboardTab): string => {
-		const key =
-			tab === "overview"
-				? "overview"
-				: tab === "provider-usage"
-					? "providerUsage"
-					: tab === "rankings"
-						? "modelRankings"
-						: tab === "virtual-key-rankings"
-							? "virtualKeyRankings"
-							: "appRankings";
-		return t("tabs." + key);
+		const keys: Record<DashboardTab, string> = {
+			overview: "overview",
+			"provider-usage": "providerUsage",
+			rankings: "modelRankings",
+			"virtual-key-rankings": "virtualKeyRankings",
+			"app-rankings": "appRankings",
+			"team-rankings": "teamRankings",
+			"member-rankings": "userRankings",
+		};
+		return t("tabs." + keys[tab]);
 	};
 
 	const defaultTimeRange = useMemo(() => dateUtils.getDefaultTimeRange(), []);
@@ -180,8 +179,10 @@ export default function DashboardPage() {
 	const modelRankingsRef = useRef<ModelRankingsTabViewHandle>(null);
 	const virtualKeyRankingsRef = useRef<DimensionRankingsTabViewHandle>(null);
 	const appRankingsRef = useRef<DimensionRankingsTabViewHandle>(null);
+	const teamRankingsRef = useRef<DimensionRankingsTabViewHandle>(null);
+	const memberRankingsRef = useRef<DimensionRankingsTabViewHandle>(null);
 
-	const allRefs = [overviewRef, providerRef, modelRankingsRef, virtualKeyRankingsRef, appRankingsRef];
+	const allRefs = [overviewRef, providerRef, modelRankingsRef, virtualKeyRankingsRef, appRankingsRef, teamRankingsRef, memberRankingsRef];
 
 	const getDashboardData = useCallback((): DashboardData => {
 		const merged: Partial<DashboardData> = {};
@@ -200,6 +201,8 @@ export default function DashboardPage() {
 			rankingsData: null,
 			virtualKeyRankingsData: null,
 			appRankingsData: null,
+			teamRankingsData: null,
+			memberRankingsData: null,
 			...merged,
 		};
 	}, []);
@@ -226,6 +229,8 @@ export default function DashboardPage() {
 			rankings: modelRankingsRef,
 			"virtual-key-rankings": virtualKeyRankingsRef,
 			"app-rankings": appRankingsRef,
+			"team-rankings": teamRankingsRef,
+			"member-rankings": memberRankingsRef,
 		};
 
 		const refs = scope === "all" ? allRefs : [refsByTab[scope]];
@@ -463,6 +468,12 @@ export default function DashboardPage() {
 								<TabsTrigger value="app-rankings" data-testid="dashboard-tab-app-rankings">
 									{t("tabs.appRankings")}
 								</TabsTrigger>
+								<TabsTrigger className="shrink-0" value="team-rankings" data-testid="dashboard-tab-team-rankings">
+									{t("tabs.teamRankings")}
+								</TabsTrigger>
+								<TabsTrigger className="shrink-0" value="member-rankings" data-testid="dashboard-tab-member-rankings">
+									{t("tabs.userRankings")}
+								</TabsTrigger>
 							</TabsList>
 						</div>
 						{/* Overview Tab */}
@@ -557,6 +568,36 @@ export default function DashboardPage() {
 									testIdPrefix="dashboard-app-rankings"
 									dataKey="appRankingsData"
 									pdfMode={isExportingTab("app-rankings")}
+								/>
+							</div>
+						</TabsContent>
+						{/* Team Rankings Tab */}
+						<TabsContent value="team-rankings" {...(isExportingTab("team-rankings") && { forceMount: true })}>
+							<div id="dashboard-section-team-rankings">
+								<DimensionRankingsTabView
+									ref={teamRankingsRef}
+									filters={filters}
+									active={activeTab === "team-rankings" || isExportingTab("team-rankings")}
+									dimension="team"
+									dimensionLabel={t("dimensions.team")}
+									testIdPrefix="dashboard-team-rankings"
+									dataKey="teamRankingsData"
+									pdfMode={isExportingTab("team-rankings")}
+								/>
+							</div>
+						</TabsContent>
+						{/* Member Rankings Tab */}
+						<TabsContent value="member-rankings" {...(isExportingTab("member-rankings") && { forceMount: true })}>
+							<div id="dashboard-section-member-rankings">
+								<DimensionRankingsTabView
+									ref={memberRankingsRef}
+									filters={filters}
+									active={activeTab === "member-rankings" || isExportingTab("member-rankings")}
+									dimension="user"
+									dimensionLabel={t("dimensions.user")}
+									testIdPrefix="dashboard-member-rankings"
+									dataKey="memberRankingsData"
+									pdfMode={isExportingTab("member-rankings")}
 								/>
 							</div>
 						</TabsContent>

@@ -104,7 +104,9 @@
 	},
 	"dimensions": {
 		"virtualKey": "API Key",
-		"app": "App"
+		"app": "App",
+		"team": "Team",
+		"user": "Member"
 	},
 	"tokenUnits": {
 		"si": "K/M/G",
