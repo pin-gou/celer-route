@@ -1034,7 +1034,12 @@ func (p *GovernancePlugin) EvaluateGovernanceRequest(ctx *schemas.BifrostContext
 	// Short-circuits with VirtualKeyBlocked / ProviderBlocked / ModelBlocked before
 	// we touch Customer / Team / User.
 	if result.Decision == DecisionAllow && evaluationRequest.VirtualKey != "" {
-		skipVKBudgetLimit := evaluationRequest.UserID != "" || skipBudgetsAndRateLimits
+		// User attribution is NOT a reason to skip the VK-level budget/rate limits.
+		// This step owns the ProviderConfig → VK budget hierarchy and the VK-scoped
+		// model config budget/rate limits, none of which the Customer (Step 2) or
+		// Team (Step 3) evaluations cover. Skipping them for an attributed request
+		// hands it an unmetered pass through the quota configured on its own VK.
+		skipVKBudgetLimit := skipBudgetsAndRateLimits
 		result = mergeBudgetInfo(result, p.resolver.EvaluateVirtualKeyRequest(ctx, evaluationRequest.VirtualKey, evaluationRequest.Provider, evaluationRequest.Model, requestType, skipVKBudgetLimit))
 	}
 

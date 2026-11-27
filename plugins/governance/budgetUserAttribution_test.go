@@ -1,29 +1,26 @@
-//go:build budgetguard
-
-// This file is a deliberately RED test: it pins an invariant that the current
-// production code violates, so it is isolated behind the `budgetguard` build
-// tag and never runs in the default suite.
+// These tests pin the invariant that a request must be budget-checked no matter
+// who it is attributed to.
 //
-// The invariant: a request must be budget-checked no matter who it is
-// attributed to. plugins/governance/main.go:1026 computes
+// The defect they were written against: plugins/governance/main.go computed
 //
 //	skipVKBudgetLimit := evaluationRequest.UserID != "" || skipBudgetsAndRateLimits
 //
-// so as soon as EvaluationRequest.UserID is non-empty, Step 1 — the VK
-// evaluation that owns the ProviderConfig → VK → Team → Customer budget
-// hierarchy via checkBudgetHierarchy — skips rate limits and budgets entirely.
-// In OSS today PreLLMHook hard-codes UserID: "" so nothing trips it, but the
-// team-shared-quota work (P1) starts flowing a VK's user_id into
-// EvaluationRequest, which would silently turn that skip on.
+// so as soon as EvaluationRequest.UserID was non-empty, Step 1 — the VK
+// evaluation — skipped its budget/rate-limit work. What that actually disabled:
 //
-// P1-4 fixes main.go:1026 (an attributed user must not disable the VK/hierarchy
-// budget check). When it lands, delete the `//go:build budgetguard` line above
-// and this test must pass in the default suite — that is the whole point of
-// the tag: today's failure is the guard, tomorrow's pass is the fix.
+//  1. the VK's own budget (the quota an admin sets on a member's key),
+//  2. ProviderConfig-level budgets,
+//  3. VK / ProviderConfig-level rate limits,
+//  4. VK-scoped model config budgets and rate limits.
 //
-// Run it with:
+// Team- and Customer-level budgets were never affected: main.go's Step 2
+// (EvaluateCustomerRequest) and Step 3 (EvaluateTeamRequest) re-check them
+// independently of UserID. The skip was still a real hole, because member
+// quotas are typically configured at the VK level.
 //
-//	go test -tags budgetguard -run TestBudgetGuard ./plugins/governance/...
+// The original version of this file was isolated behind a `budgetguard` build
+// tag so the default suite stayed green while the defect existed. The tag is
+// gone and the fix has landed.
 package governance
 
 import (
@@ -67,16 +64,13 @@ func newBudgetGuardPlugin(t *testing.T) *GovernancePlugin {
 	}
 }
 
-// TestBudgetGuard_AttributedUserCannotBypassVKBudget is the red guard.
+// TestBudgetGuard_AttributedUserCannotBypassVKBudget is the regression guard.
 //
 // The two subtests send byte-identical requests except for UserID. The
-// anonymous baseline must be rejected today (it is what the OSS request path
-// does), and the attributed variant must be rejected too — otherwise pulling
-// user attribution into the gateway hands every attributed request an
-// unmetered pass through the VK's budget.
-//
-// Today the attributed subtest fails with Decision = allow, which is exactly
-// the regression this file exists to catch.
+// anonymous baseline is what the OSS request path used to do, and the
+// attributed variant must behave identically — otherwise pulling user
+// attribution into the gateway hands every attributed request an unmetered
+// pass through the VK's budget.
 func TestBudgetGuard_AttributedUserCannotBypassVKBudget(t *testing.T) {
 	plugin := newBudgetGuardPlugin(t)
 
@@ -104,9 +98,10 @@ func TestBudgetGuard_AttributedUserCannotBypassVKBudget(t *testing.T) {
 		result, bifrostErr := evaluate("user-1")
 		require.NotNil(t, result)
 		assert.Equal(t, DecisionBudgetExceeded, result.Decision,
-			"user attribution must not disable the VK/hierarchy budget check: "+
-				"main.go's skipVKBudgetLimit currently turns UserID != \"\" into a full skip of "+
-				"the ProviderConfig → VK → Team → Customer budget hierarchy")
+			"user attribution must not disable the VK-level budget check: "+
+				"skipVKBudgetLimit must not be derived from EvaluationRequest.UserID, because "+
+				"that skip drops the VK's own budget, ProviderConfig budgets, VK/ProviderConfig "+
+				"rate limits, and VK-scoped model config budgets/rate limits")
 		require.NotNil(t, bifrostErr,
 			"expected the request to be rejected with budget exceeded, but it was allowed — "+
 				"user-1 got an unmetered pass because EvaluationRequest.UserID was non-empty")
@@ -114,4 +109,39 @@ func TestBudgetGuard_AttributedUserCannotBypassVKBudget(t *testing.T) {
 		assert.Equal(t, 402, *bifrostErr.StatusCode)
 		assert.Contains(t, bifrostErr.Error.Message, "budget exceeded")
 	})
+}
+
+// TestBudgetGuard_AnonymousAndAttributedRequestsAreEquivalent asserts the two
+// request shapes are indistinguishable to enforcement: same decision, same
+// status code, same reason. This is the contract the fix establishes — user
+// attribution changes who gets billed, never whether the quota applies.
+func TestBudgetGuard_AnonymousAndAttributedRequestsAreEquivalent(t *testing.T) {
+	plugin := newBudgetGuardPlugin(t)
+
+	evaluate := func(userID string) (*EvaluationResult, *schemas.BifrostError) {
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		return plugin.EvaluateGovernanceRequest(ctx, &EvaluationRequest{
+			VirtualKey: "sk-bf-guard",
+			Provider:   schemas.OpenAI,
+			Model:      "gpt-4o",
+			UserID:     userID,
+		}, schemas.ChatCompletionRequest)
+	}
+
+	anonymousResult, anonymousErr := evaluate("")
+	attributedResult, attributedErr := evaluate("user-1")
+
+	require.NotNil(t, anonymousResult)
+	require.NotNil(t, attributedResult)
+	require.NotNil(t, anonymousErr)
+	require.NotNil(t, attributedErr)
+
+	assert.Equal(t, anonymousResult.Decision, attributedResult.Decision,
+		"attribution must not change the enforcement decision")
+	assert.Equal(t, anonymousResult.Reason, attributedResult.Reason,
+		"attribution must not change the rejection reason")
+	require.NotNil(t, anonymousErr.StatusCode)
+	require.NotNil(t, attributedErr.StatusCode)
+	assert.Equal(t, *anonymousErr.StatusCode, *attributedErr.StatusCode,
+		"attribution must not change the HTTP status")
 }
