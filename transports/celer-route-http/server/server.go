@@ -2655,7 +2655,14 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 		invitationHandler := handlers.NewInvitationHandler(s.Config.ConfigStore)
 		invitationHandler.RegisterRoutes(s.Router, middlewares...)
 
-		keyRequestHandler := handlers.NewKeyRequestHandler(s.Config.ConfigStore)
+		// Pass the governance manager (when the plugin is enabled) so an
+		// approved quota grant is reloaded into the in-memory store instead
+		// of waiting for the next boot.
+		var keyRequestGovernanceManager handlers.GovernanceManager
+		if governanceHandler != nil {
+			keyRequestGovernanceManager = callbacks
+		}
+		keyRequestHandler := handlers.NewKeyRequestHandler(s.Config.ConfigStore, keyRequestGovernanceManager)
 		keyRequestHandler.RegisterRoutes(s.Router, middlewares, s.MemberAuthMiddleware.APIMiddleware())
 
 		userManagementHandler := handlers.NewUserManagementHandler(s.Config.ConfigStore)

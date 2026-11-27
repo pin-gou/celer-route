@@ -12,6 +12,7 @@ import (
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/valyala/fasthttp"
+	"gorm.io/gorm"
 )
 
 // fakeKeyRequestStore is a hermetic in-memory store for the key-request
@@ -21,19 +22,23 @@ import (
 type fakeKeyRequestStore struct {
 	configstore.ConfigStore
 
-	mu          sync.Mutex
-	memberships map[string]*tables.TableTeamMember // keyed by team_id+":"+user_id
-	keyReqs     map[string]*tables.TableKeyRequest
-	usersByID   map[string]*tables.TableUser
-	usersByMail map[string]*tables.TableUser
+	mu           sync.Mutex
+	memberships  map[string]*tables.TableTeamMember // keyed by team_id+":"+user_id
+	keyReqs      map[string]*tables.TableKeyRequest
+	usersByID    map[string]*tables.TableUser
+	usersByMail  map[string]*tables.TableUser
+	modelConfigs map[string]*tables.TableModelConfig
+	budgets      map[string]*tables.TableBudget
 }
 
 func newFakeKeyRequestStore() *fakeKeyRequestStore {
 	return &fakeKeyRequestStore{
-		memberships: map[string]*tables.TableTeamMember{},
-		keyReqs:     map[string]*tables.TableKeyRequest{},
-		usersByID:   map[string]*tables.TableUser{},
-		usersByMail: map[string]*tables.TableUser{},
+		memberships:  map[string]*tables.TableTeamMember{},
+		keyReqs:      map[string]*tables.TableKeyRequest{},
+		usersByID:    map[string]*tables.TableUser{},
+		usersByMail:  map[string]*tables.TableUser{},
+		modelConfigs: map[string]*tables.TableModelConfig{},
+		budgets:      map[string]*tables.TableBudget{},
 	}
 }
 
@@ -129,6 +134,108 @@ func (f *fakeKeyRequestStore) UpdateTeamMember(_ context.Context, m *tables.Tabl
 	defer f.mu.Unlock()
 	cp := *m
 	f.memberships[m.TeamID+"|"+m.UserID] = &cp
+	return nil
+}
+
+// ── ModelConfig / Budget surface (member-quota approval) ────────────
+
+func (f *fakeKeyRequestStore) GetModelConfig(_ context.Context, scope string, scopeID *string, modelName string, provider *string) (*tables.TableModelConfig, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, mc := range f.modelConfigs {
+		if mc.Scope != scope || mc.ModelName != modelName {
+			continue
+		}
+		if (mc.ScopeID == nil) != (scopeID == nil) || (scopeID != nil && *mc.ScopeID != *scopeID) {
+			continue
+		}
+		if (mc.Provider == nil) != (provider == nil) || (provider != nil && *mc.Provider != *provider) {
+			continue
+		}
+		return f.hydrateModelConfigLocked(mc), nil
+	}
+	return nil, configstore.ErrNotFound
+}
+
+func (f *fakeKeyRequestStore) CreateModelConfig(_ context.Context, mc *tables.TableModelConfig, _ ...*gorm.DB) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.modelConfigs[mc.ID]; ok {
+		return errors.New("duplicate model config")
+	}
+	cp := *mc
+	cp.Budgets = nil
+	f.modelConfigs[mc.ID] = &cp
+	return nil
+}
+
+func (f *fakeKeyRequestStore) UpdateModelConfig(_ context.Context, mc *tables.TableModelConfig, _ ...*gorm.DB) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.modelConfigs[mc.ID]; !ok {
+		return configstore.ErrNotFound
+	}
+	cp := *mc
+	cp.Budgets = nil
+	f.modelConfigs[mc.ID] = &cp
+	return nil
+}
+
+func (f *fakeKeyRequestStore) CreateBudget(_ context.Context, b *tables.TableBudget, _ ...*gorm.DB) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.budgets[b.ID]; ok {
+		return errors.New("duplicate budget")
+	}
+	cp := *b
+	f.budgets[b.ID] = &cp
+	return nil
+}
+
+func (f *fakeKeyRequestStore) UpdateBudget(_ context.Context, b *tables.TableBudget, _ ...*gorm.DB) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.budgets[b.ID]; !ok {
+		return configstore.ErrNotFound
+	}
+	cp := *b
+	f.budgets[b.ID] = &cp
+	return nil
+}
+
+func (f *fakeKeyRequestStore) DeleteBudget(_ context.Context, id string, _ ...*gorm.DB) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.budgets, id)
+	return nil
+}
+
+func (f *fakeKeyRequestStore) ExecuteTransaction(_ context.Context, fn func(tx *gorm.DB) error) error {
+	return fn(nil)
+}
+
+// hydrateModelConfigLocked attaches the budgets owned by mc via ModelConfigID.
+// Callers must hold f.mu.
+func (f *fakeKeyRequestStore) hydrateModelConfigLocked(mc *tables.TableModelConfig) *tables.TableModelConfig {
+	cp := *mc
+	cp.Budgets = nil
+	for _, b := range f.budgets {
+		if b.ModelConfigID != nil && *b.ModelConfigID == mc.ID {
+			cp.Budgets = append(cp.Budgets, *b)
+		}
+	}
+	return &cp
+}
+
+// memberQuotaConfig returns the wildcard user-scoped config for userID, or nil.
+func (f *fakeKeyRequestStore) memberQuotaConfig(userID string) *tables.TableModelConfig {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, mc := range f.modelConfigs {
+		if mc.Scope == tables.ModelConfigScopeUser && mc.ScopeID != nil && *mc.ScopeID == userID && mc.ModelName == tables.ModelConfigAllModels {
+			return f.hydrateModelConfigLocked(mc)
+		}
+	}
 	return nil
 }
 
@@ -288,5 +395,175 @@ func TestKeyRequestSubmitJoinTeamRefusesPendingMembership(t *testing.T) {
 
 	if ctx.Response.StatusCode() != fasthttp.StatusConflict {
 		t.Fatalf("want 409, got %d", ctx.Response.StatusCode())
+	}
+}
+
+// approveCtx builds an admin-side approve request with the :req_id path
+// value and optional JSON body.
+func approveCtx(reqID string, body any) *fasthttp.RequestCtx {
+	ctx := &fasthttp.RequestCtx{}
+	ctx.SetUserValue("req_id", reqID)
+	if body != nil {
+		data, _ := json.Marshal(body)
+		ctx.Request.SetBody(data)
+		ctx.Request.Header.SetContentType("application/json")
+	}
+	return ctx
+}
+
+// newExtendQuotaRequest seeds a pending extend_quota request for u-1.
+func newExtendQuotaRequest(store *fakeKeyRequestStore, id, userID string) {
+	now := time.Now().UTC()
+	store.keyReqs[id] = &tables.TableKeyRequest{
+		ID:        id,
+		UserID:    userID,
+		TeamID:    "team-7",
+		Kind:      tables.KeyRequestKindExtendQuota,
+		Purpose:   "raise my quota",
+		Status:    tables.KeyRequestStatusPending,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+}
+
+// TestApproveExtendQuotaCreatesMemberQuota pins the automatic-grant path:
+// approving an extend_quota request with a complete grant must materialize the
+// user-scoped wildcard model config + budget, so the admin no longer has to
+// hand-create a ModelConfig for the approval to mean anything.
+func TestApproveExtendQuotaCreatesMemberQuota(t *testing.T) {
+	store := newFakeKeyRequestStore()
+	store.seedUser(&tables.TableUser{ID: "u-1", Email: "a@x.com", Role: tables.UserRoleMember, Status: tables.UserStatusActive})
+	newExtendQuotaRequest(store, "kr-1", "u-1")
+	h := &KeyRequestHandler{store: store}
+
+	ctx := approveCtx("kr-1", map[string]any{
+		"budget_limit":   10.0,
+		"reset_duration": "1M",
+	})
+	h.approve(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	mc := store.memberQuotaConfig("u-1")
+	if mc == nil {
+		t.Fatal("expected a user-scoped model config to be created")
+	}
+	if mc.Scope != tables.ModelConfigScopeUser || mc.ModelName != tables.ModelConfigAllModels || mc.Provider != nil {
+		t.Fatalf("unexpected model config identity: scope=%s model=%s provider=%v", mc.Scope, mc.ModelName, mc.Provider)
+	}
+	if len(mc.Budgets) != 1 {
+		t.Fatalf("want exactly one budget, got %d", len(mc.Budgets))
+	}
+	if mc.Budgets[0].MaxLimit != 10.0 || mc.Budgets[0].ResetDuration != "1M" {
+		t.Fatalf("unexpected grant: max=%v reset=%s", mc.Budgets[0].MaxLimit, mc.Budgets[0].ResetDuration)
+	}
+}
+
+// TestApproveExtendQuotaRejectsHalfGrant pins the both-or-neither rule: a
+// limit without a window cannot be interpreted, so it must be a 400 and must
+// not create any config.
+func TestApproveExtendQuotaRejectsHalfGrant(t *testing.T) {
+	store := newFakeKeyRequestStore()
+	store.seedUser(&tables.TableUser{ID: "u-1", Email: "a@x.com", Role: tables.UserRoleMember, Status: tables.UserStatusActive})
+	newExtendQuotaRequest(store, "kr-1", "u-1")
+	h := &KeyRequestHandler{store: store}
+
+	ctx := approveCtx("kr-1", map[string]any{"budget_limit": 10.0})
+	h.approve(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
+		t.Fatalf("want 400, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if mc := store.memberQuotaConfig("u-1"); mc != nil {
+		t.Fatal("half grant must not create a model config")
+	}
+}
+
+// TestApproveExtendQuotaRejectsMissingUser pins the orphan guard: a request
+// whose user no longer exists must 400 instead of creating a scope_id that
+// points at nothing (user-scoped configs carry no FK to catch it).
+func TestApproveExtendQuotaRejectsMissingUser(t *testing.T) {
+	store := newFakeKeyRequestStore()
+	newExtendQuotaRequest(store, "kr-1", "ghost")
+	h := &KeyRequestHandler{store: store}
+
+	ctx := approveCtx("kr-1", map[string]any{
+		"budget_limit":   10.0,
+		"reset_duration": "1M",
+	})
+	h.approve(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
+		t.Fatalf("want 400, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if mc := store.memberQuotaConfig("ghost"); mc != nil {
+		t.Fatal("missing user must not get an orphan model config")
+	}
+}
+
+// TestApproveExtendQuotaIsIdempotent pins that a repeated approve is rejected
+// as already-decided and does not stack a second budget on the grant.
+func TestApproveExtendQuotaIsIdempotent(t *testing.T) {
+	store := newFakeKeyRequestStore()
+	store.seedUser(&tables.TableUser{ID: "u-1", Email: "a@x.com", Role: tables.UserRoleMember, Status: tables.UserStatusActive})
+	newExtendQuotaRequest(store, "kr-1", "u-1")
+	h := &KeyRequestHandler{store: store}
+
+	first := approveCtx("kr-1", map[string]any{"budget_limit": 10.0, "reset_duration": "1M"})
+	h.approve(first)
+	if first.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("first approve: want 200, got %d (body=%s)", first.Response.StatusCode(), first.Response.Body())
+	}
+
+	second := approveCtx("kr-1", map[string]any{"budget_limit": 25.0, "reset_duration": "1M"})
+	h.approve(second)
+	if second.Response.StatusCode() != fasthttp.StatusConflict {
+		t.Fatalf("second approve: want 409, got %d (body=%s)", second.Response.StatusCode(), second.Response.Body())
+	}
+
+	mc := store.memberQuotaConfig("u-1")
+	if mc == nil {
+		t.Fatal("expected the first approve's model config to remain")
+	}
+	if len(mc.Budgets) != 1 {
+		t.Fatalf("repeat approve must not add budgets, got %d", len(mc.Budgets))
+	}
+	if mc.Budgets[0].MaxLimit != 10.0 {
+		t.Fatalf("repeat approve must not overwrite the grant, got %v", mc.Budgets[0].MaxLimit)
+	}
+}
+
+// TestApproveExtendQuotaUpdatesExistingGrant pins the update path: a second
+// approved request for the same member replaces the limit rather than creating
+// a duplicate config, and still keeps exactly one budget.
+func TestApproveExtendQuotaUpdatesExistingGrant(t *testing.T) {
+	store := newFakeKeyRequestStore()
+	store.seedUser(&tables.TableUser{ID: "u-1", Email: "a@x.com", Role: tables.UserRoleMember, Status: tables.UserStatusActive})
+	newExtendQuotaRequest(store, "kr-1", "u-1")
+	newExtendQuotaRequest(store, "kr-2", "u-1")
+	h := &KeyRequestHandler{store: store}
+
+	if ctx := approveCtx("kr-1", map[string]any{"budget_limit": 10.0, "reset_duration": "1M"}); true {
+		h.approve(ctx)
+		if ctx.Response.StatusCode() != fasthttp.StatusOK {
+			t.Fatalf("first approve: want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+		}
+	}
+	ctx := approveCtx("kr-2", map[string]any{"budget_limit": 25.0, "reset_duration": "1M"})
+	h.approve(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("second approve: want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+
+	mc := store.memberQuotaConfig("u-1")
+	if mc == nil {
+		t.Fatal("expected a model config")
+	}
+	if len(mc.Budgets) != 1 {
+		t.Fatalf("want a single budget after top-up, got %d", len(mc.Budgets))
+	}
+	if mc.Budgets[0].MaxLimit != 25.0 {
+		t.Fatalf("want updated limit 25, got %v", mc.Budgets[0].MaxLimit)
 	}
 }
