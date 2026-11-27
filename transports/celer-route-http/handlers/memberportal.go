@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/fasthttp/router"
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/configstore"
+	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/pin-gou/celer-route/framework/logstore"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
@@ -32,7 +34,7 @@ func NewMemberPortalHandler(store configstore.ConfigStore, logStore logstore.Log
 	return &MemberPortalHandler{store: store, logStore: logStore}
 }
 
-// RegisterRoutes wires the four member-only endpoints. The setup-guide
+// RegisterRoutes wires the member-only endpoints. The setup-guide
 // endpoint deliberately does NOT call out to a real provider — it just
 // renders the openai-compatible base URL so the SDK can talk to the
 // gateway.
@@ -41,6 +43,7 @@ func (h *MemberPortalHandler) RegisterRoutes(r *router.Router, memberMW ...schem
 	r.GET("/api/member/virtual-keys/{vk_id}/quota", lib.ChainMiddlewares(h.virtualKeyQuota, memberMW...))
 	r.GET("/api/member/usage", lib.ChainMiddlewares(h.usage, memberMW...))
 	r.GET("/api/member/setup-guide", lib.ChainMiddlewares(h.setupGuide, memberMW...))
+	r.GET("/api/member/quota", lib.ChainMiddlewares(h.quota, memberMW...))
 }
 
 // listVirtualKeys handles GET /api/member/virtual-keys. Returns the
@@ -219,6 +222,83 @@ func (h *MemberPortalHandler) usage(ctx *fasthttp.RequestCtx) {
 		"email":         user.Email,
 		"last_login_at": timeOrNil(user.LastLoginAt),
 		"usage":         usage,
+	})
+}
+
+// memberQuotaNote is shipped with the /api/member/quota response and echoed by
+// both UIs. Member quotas are user-scoped model configs, which the governance
+// resolver only enforces when request.Model != "" (EvaluateUserRequest). MCP
+// tool calls carry no model, so they are deliberately not metered by this
+// quota — admins must not read "quota set" as "everything is capped".
+const memberQuotaNote = "member quotas apply to LLM inference requests only; MCP tool calls are not metered by this quota"
+
+// memberQuotaScope is one user-scoped model config (normally the wildcard
+// model_name="*" / provider=null row that expresses the member's total quota),
+// with each budget's live usage breakdown attached.
+type memberQuotaScope struct {
+	ModelConfigID string                 `json:"model_config_id"`
+	ModelName     string                 `json:"model_name"`
+	Provider      *string                `json:"provider"`
+	Budgets       []quotaBudget          `json:"budgets"`
+	RateLimit     *tables.TableRateLimit `json:"rate_limit,omitempty"`
+}
+
+// quota handles GET /api/member/quota. It returns the current member's own
+// user-scoped model configs and their budget waterline, sourced from the same
+// request logs the admin quota endpoint uses. Identity comes exclusively from
+// the member session (BifrostContextKeyMemberUserID) — a user_id in the query
+// string or body is ignored, so a member cannot read another member's quota.
+//
+// When the log store is absent the budgets still render from their persisted
+// current_usage instead of failing; a log query error degrades the same way
+// rather than turning the whole endpoint into a 500.
+func (h *MemberPortalHandler) quota(ctx *fasthttp.RequestCtx) {
+	userID, ok := ctx.UserValue(schemas.BifrostContextKeyMemberUserID).(string)
+	if !ok || userID == "" {
+		SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")
+		return
+	}
+	modelConfigs, err := h.store.GetModelConfigsByScopeAndScopeIDs(ctx, tables.ModelConfigScopeUser, []string{userID})
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load member quota: %v", err))
+		return
+	}
+
+	var load modelRankingsLoader
+	if h.logStore != nil {
+		logStore := h.logStore
+		load = func(ctx context.Context, filters *logstore.SearchFilters) (*logstore.ModelRankingResult, error) {
+			return logStore.GetModelRankings(ctx, *filters)
+		}
+	}
+
+	now := time.Now().UTC()
+	scopes := make([]memberQuotaScope, 0, len(modelConfigs))
+	for i := range modelConfigs {
+		mc := &modelConfigs[i]
+		budgets, err := buildQuotaBudgetsWithUsage(ctx, load, "", userID, mc.Budgets, now)
+		if err != nil {
+			// Degrade to persisted usage rather than failing the entire view: the
+			// member still needs to see the configured limit even if the log
+			// aggregate is temporarily unavailable.
+			budgets = make([]quotaBudget, 0, len(mc.Budgets))
+			for _, b := range mc.Budgets {
+				budgets = append(budgets, quotaBudget{TableBudget: b, Models: []quotaModelSpend{}})
+			}
+		}
+		scopes = append(scopes, memberQuotaScope{
+			ModelConfigID: mc.ID,
+			ModelName:     mc.ModelName,
+			Provider:      mc.Provider,
+			Budgets:       budgets,
+			RateLimit:     mc.RateLimit,
+		})
+	}
+
+	SendJSON(ctx, map[string]any{
+		"user_id": userID,
+		"scopes":  scopes,
+		"note":    memberQuotaNote,
 	})
 }
 

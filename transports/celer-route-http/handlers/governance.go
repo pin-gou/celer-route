@@ -5380,14 +5380,34 @@ type quotaBudget struct {
 	Models []quotaModelSpend `json:"per_model_usage"`
 }
 
+// modelRankingsLoader loads per-model usage for a time window. logging.LogManager
+// and logstore.LogStore expose GetModelRankings with different filter shapes
+// (*SearchFilters vs SearchFilters), so callers hand in a closure instead of
+// sharing a narrow interface. A nil loader means "logging is disabled" and the
+// budget is returned without a per-model breakdown.
+type modelRankingsLoader func(ctx context.Context, filters *logstore.SearchFilters) (*logstore.ModelRankingResult, error)
+
 // buildBudgetsWithUsage wraps each budget with its per-model actual usage, queried from
 // request logs over that budget's current cycle
 func (h *GovernanceHandler) buildBudgetsWithUsage(ctx context.Context, vkID, usageUserID string, budgets []configstoreTables.TableBudget, now time.Time) ([]quotaBudget, error) {
+	var load modelRankingsLoader
+	if h.logManager != nil {
+		load = h.logManager.GetModelRankings
+	}
+	return buildQuotaBudgetsWithUsage(ctx, load, vkID, usageUserID, budgets, now)
+}
+
+// buildQuotaBudgetsWithUsage is the shared implementation behind the admin VK
+// quota endpoint and the member-portal self-service quota endpoint. When
+// usageUserID is set the usage window is filtered by user id (member quota);
+// otherwise it is filtered by vkID (VK quota). A nil loader leaves Models empty
+// so callers running without log persistence degrade to current_usage.
+func buildQuotaBudgetsWithUsage(ctx context.Context, load modelRankingsLoader, vkID, usageUserID string, budgets []configstoreTables.TableBudget, now time.Time) ([]quotaBudget, error) {
 	out := make([]quotaBudget, 0, len(budgets))
 	for i := range budgets {
 		b := &budgets[i]
 		entry := quotaBudget{TableBudget: *b, Models: []quotaModelSpend{}}
-		if h.logManager != nil {
+		if load != nil {
 			start := b.LastReset
 			if b.CreatedAt.After(start) {
 				start = b.CreatedAt
@@ -5401,9 +5421,9 @@ func (h *GovernanceHandler) buildBudgetsWithUsage(ctx context.Context, vkID, usa
 			} else {
 				filters.VirtualKeyIDs = []string{vkID}
 			}
-			ranking, err := h.logManager.GetModelRankings(ctx, filters)
+			ranking, err := load(ctx, filters)
 			if err != nil {
-				logger.Error("failed to load per-model usage for VK quota (budget %s): %v", b.ID, err)
+				logger.Error("failed to load per-model usage for quota budget %s: %v", b.ID, err)
 				return nil, err
 			}
 			if ranking != nil {
