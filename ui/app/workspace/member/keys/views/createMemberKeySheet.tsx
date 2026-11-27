@@ -76,16 +76,18 @@ export function CreateMemberKeySheet({ open, onOpenChange, onCreated }: CreateMe
 	const [created, setCreated] = useState<MemberVirtualKeyCreated | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
-	// Opening the sheet always starts a fresh request; a previously revealed
-	// secret must never linger in state after it has been shown once.
+	// State is reset when the sheet closes, not when it opens: creating a key
+	// invalidates the member tag, which refetches /member/me and hands back a
+	// new `teams` identity. Resetting on open would then wipe the one-time
+	// reveal the moment the secret arrives.
 	useEffect(() => {
-		if (!open) return;
+		if (open) return;
 		setName("");
 		setExpiresAt("");
 		setError(null);
 		setCreated(null);
-		setTeamId(teams.length === 1 ? teams[0].id : "");
-	}, [open, teams]);
+		setTeamId("");
+	}, [open]);
 
 	const noTeam = !me.isLoading && teams.length === 0;
 	const needsTeamChoice = teams.length > 1;
@@ -95,10 +97,13 @@ export function CreateMemberKeySheet({ open, onOpenChange, onCreated }: CreateMe
 		event.preventDefault();
 		if (!canSubmit || isLoading) return;
 		setError(null);
+		// A single membership needs no picker; name it explicitly so the
+		// request is unambiguous even if the member joins another team later.
+		const effectiveTeamId = teams.length === 1 ? teams[0].id : teamId;
 		try {
 			const res = await createKey({
 				name: name.trim() || undefined,
-				team_id: teamId || undefined,
+				team_id: effectiveTeamId || undefined,
 				expires_at: expiresAt ? new Date(expiresAt).toISOString() : undefined,
 			}).unwrap();
 			setCreated(res.virtual_key);
