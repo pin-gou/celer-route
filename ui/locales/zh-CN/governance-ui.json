@@ -412,7 +412,32 @@
 			"openUsage": "查看用量",
 			"usageHintTitle": "需要用量明细？",
 			"usageHintDesc": "打开用量页面，查看您本月消耗的拆分。",
-			"noTeamHint": "您尚未加入任何团队——虚拟密钥随团队下发。"
+			"noTeamHint": "您尚未加入任何团队——虚拟密钥随团队下发。",
+			"create": {
+				"open": "创建密钥",
+				"title": "创建虚拟密钥",
+				"description": "该密钥会继承您所属团队的共享提供商配置。您只需填写名称，必要时再选择团队。",
+				"nameLabel": "名称（可选）",
+				"namePlaceholder": "例如 laptop-cli",
+				"teamLabel": "团队",
+				"teamPlaceholder": "请选择团队",
+				"teamHint": "您属于多个团队，请选择该密钥应继承哪个团队的提供商配置。",
+				"expiryLabel": "过期时间（可选）",
+				"expiryHint": "留空表示密钥永不过期。",
+				"submit": "创建密钥",
+				"cancel": "取消",
+				"successTitle": "密钥已创建",
+				"successDesc": "请立即复制密钥值，之后将不再显示。",
+				"shownOnce": "此密钥只显示一次，请立即保存。一旦丢失只能重新创建。",
+				"valueLabel": "密钥值",
+				"copy": "复制",
+				"done": "我已保存",
+				"nameHint": "密钥名称：{{name}}",
+				"errorNoTeam": "您当前不是任何团队的有效成员，暂时无法创建密钥。请联系管理员将您加入团队。",
+				"errorMultipleTeams": "您属于多个团队，请选择该密钥应继承的团队。",
+				"errorNotMember": "您不是该团队的有效成员。",
+				"errorNoTeamConfig": "该团队尚未配置共享密钥。请联系团队管理员先为该团队挂载提供商密钥。"
+			}
 		},
 		"memberUsage": {
 			"title": "我的用量",

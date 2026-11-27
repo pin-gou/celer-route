@@ -4,8 +4,10 @@ import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import { getErrorMessage, useMemberMeQuery, useMemberVirtualKeysQuery } from "@/lib/store";
 import type { MemberVirtualKey } from "@/lib/store/apis/sessionApi";
 import { Link } from "@tanstack/react-router";
-import { Calendar, ExternalLink, KeyRound, RefreshCw, Settings2, Users } from "lucide-react";
+import { Calendar, ExternalLink, KeyRound, Plus, RefreshCw, Settings2, Users } from "lucide-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CreateMemberKeySheet } from "./createMemberKeySheet";
 
 const dateFormatter = new Intl.DateTimeFormat(undefined, {
 	year: "numeric",
@@ -32,8 +34,21 @@ export default function MyKeysView() {
 	const { copy } = useCopyToClipboard({ toastOnSuccess: false });
 	const { data, isLoading, isError, error, refetch, isFetching } = useMemberVirtualKeysQuery();
 	const me = useMemberMeQuery();
+	const [createOpen, setCreateOpen] = useState(false);
 
 	const vks = data?.virtual_keys ?? [];
+	const teams = me.data?.teams ?? [];
+
+	// GET /api/member/virtual-keys only reports team_id (legacy team-owned
+	// assignment), while self-service keys carry scope_team_id server-side.
+	// Resolve a display name from the membership list; when the endpoint
+	// returns no team for the key and the member has exactly one team, that
+	// team is the only possible owner, so fall back to it.
+	const teamLabelFor = (vk: MemberVirtualKey): string | null => {
+		const teamID = vk.team_id ?? vk.scope_team_id ?? (teams.length === 1 ? teams[0].id : undefined);
+		if (!teamID) return null;
+		return teams.find((team) => team.id === teamID)?.name ?? teamID;
+	};
 
 	const onCopyID = (vk: MemberVirtualKey) => {
 		copy(vk.id);
@@ -50,6 +65,10 @@ export default function MyKeysView() {
 					<p className="text-muted-foreground mt-1 text-sm">{t("users.memberKeys.subtitle")}</p>
 				</div>
 				<div className="flex items-center gap-2">
+					<Button onClick={() => setCreateOpen(true)} data-testid="member-key-create-open">
+						<Plus className="mr-2 h-4 w-4" />
+						{t("users.memberKeys.create.open")}
+					</Button>
 					<Button asChild variant="outline" data-testid="member-keys-setup-link">
 						<Link to="/workspace/member/setup-guide">
 							<Settings2 className="mr-2 h-4 w-4" />
@@ -83,6 +102,10 @@ export default function MyKeysView() {
 							<p className="text-sm">{t("users.memberKeys.empty")}</p>
 							<p className="text-muted-foreground text-xs">{t("users.memberKeys.emptyHint")}</p>
 							<div className="flex justify-center gap-2 pt-2">
+								<Button variant="outline" onClick={() => setCreateOpen(true)} data-testid="member-keys-empty-create">
+									<Plus className="mr-2 h-4 w-4" />
+									{t("users.memberKeys.create.open")}
+								</Button>
 								<Button asChild variant="outline">
 									<Link to="/workspace/member/setup-guide" data-testid="member-keys-empty-setup">
 										{t("users.memberKeys.openSetupGuide")}
@@ -103,7 +126,11 @@ export default function MyKeysView() {
 										</div>
 										<div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs">
 											<span data-testid={`member-keys-id-${vk.id}`}>{vk.id}</span>
-											{vk.team_id && <span>· {t("users.memberKeys.teamLabel", { team: vk.team_id })}</span>}
+											{teamLabelFor(vk) && (
+												<span data-testid={`member-keys-team-${vk.id}`}>
+													· {t("users.memberKeys.teamLabel", { team: teamLabelFor(vk) })}
+												</span>
+											)}
 											<span className="flex items-center gap-1">
 												<Calendar className="h-3 w-3" />
 												{t("users.memberKeys.expiresLabel", { when: formatExpiry(vk.expires_at) })}
@@ -145,6 +172,8 @@ export default function MyKeysView() {
 			{me.data && me.data.teams.length === 0 && vks.length === 0 ? (
 				<p className="text-muted-foreground text-xs">{t("users.memberKeys.noTeamHint")}</p>
 			) : null}
+
+			<CreateMemberKeySheet open={createOpen} onOpenChange={setCreateOpen} onCreated={() => refetch()} />
 		</div>
 	);
 }

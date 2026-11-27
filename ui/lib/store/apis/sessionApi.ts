@@ -72,6 +72,10 @@ export interface MemberVirtualKey {
 	id: string;
 	name: string;
 	team_id: string | null;
+	// Present on self-service keys: the team whose governance the key
+	// inherits. The member list endpoint does not send it yet, so treat it
+	// as optional and fall back to the member's own memberships.
+	scope_team_id?: string | null;
 	is_active: boolean;
 	expires_at: string | null;
 	updated_at: string;
@@ -80,6 +84,31 @@ export interface MemberVirtualKey {
 export interface MemberVirtualKeysResponse {
 	virtual_keys: MemberVirtualKey[];
 	count: number;
+}
+
+// POST /api/member/virtual-keys — self-service creation from the team's
+// shared provider configuration. Identity comes from the member session;
+// only routing hints are accepted. `value` is plaintext in the 201
+// response and is never returned again, so the UI must show it once.
+export interface CreateMemberVirtualKeyRequest {
+	name?: string;
+	team_id?: string;
+	/** RFC3339 timestamp; omitted means the key never expires. */
+	expires_at?: string;
+}
+
+export interface MemberVirtualKeyCreated {
+	id: string;
+	name: string;
+	value: string;
+	team_id: string | null;
+	scope_team_id?: string | null;
+	expires_at: string | null;
+}
+
+export interface CreateMemberVirtualKeyResponse {
+	message: string;
+	virtual_key: MemberVirtualKeyCreated;
 }
 
 export interface MemberVirtualKeyQuotaResponse {
@@ -249,6 +278,14 @@ export const sessionApi = baseApi.injectEndpoints({
 			query: () => ({ url: "/member/virtual-keys", method: "GET" }),
 			providesTags: ["MemberSession"],
 		}),
+		// POST /api/member/virtual-keys — create a VK that inherits the
+		// chosen team's shared provider configuration. The member tag is
+		// invalidated so /member/me-derived state and the key list refresh
+		// together (the list query is tagged with MemberSession).
+		createMemberVirtualKey: builder.mutation<CreateMemberVirtualKeyResponse, CreateMemberVirtualKeyRequest>({
+			query: (body) => ({ url: "/member/virtual-keys", method: "POST", body }),
+			invalidatesTags: ["MemberSession"],
+		}),
 		// GET /api/member/virtual-keys/{vk_id}/quota — single-VK
 		// ownership + lifetime. The handler collapses 404 for both
 		// "missing" and "not yours" so this client treats anything
@@ -290,6 +327,7 @@ export const {
 	useMemberLogoutMutation,
 	useMemberMeQuery,
 	useMemberVirtualKeysQuery,
+	useCreateMemberVirtualKeyMutation,
 	useMemberVirtualKeyQuotaQuery,
 	useMemberUsageQuery,
 	useMemberQuotaQuery,

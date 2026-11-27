@@ -412,7 +412,32 @@
 			"openUsage": "View usage",
 			"usageHintTitle": "Need usage breakdown?",
 			"usageHintDesc": "Open the usage page for a monthly view of your consumption.",
-			"noTeamHint": "You are not on any team yet — virtual keys come from a team assignment."
+			"noTeamHint": "You are not on any team yet — virtual keys come from a team assignment.",
+			"create": {
+				"open": "Create key",
+				"title": "Create a virtual key",
+				"description": "The key inherits your team's shared provider configuration. You only pick the name and, if needed, the team.",
+				"nameLabel": "Name (optional)",
+				"namePlaceholder": "e.g. laptop-cli",
+				"teamLabel": "Team",
+				"teamPlaceholder": "Select a team",
+				"teamHint": "You belong to more than one team — pick whose provider configuration this key should inherit.",
+				"expiryLabel": "Expires at (optional)",
+				"expiryHint": "Leave empty for a key that never expires.",
+				"submit": "Create key",
+				"cancel": "Cancel",
+				"successTitle": "Key created",
+				"successDesc": "Copy the key value now. It will not be shown again.",
+				"shownOnce": "This key is shown only once. Save it now — if you lose it you will have to create a new one.",
+				"valueLabel": "Key value",
+				"copy": "Copy",
+				"done": "I saved it",
+				"nameHint": "Key name: {{name}}",
+				"errorNoTeam": "You are not an active member of any team, so no key can be issued yet. Ask an administrator to add you to a team.",
+				"errorMultipleTeams": "You belong to more than one team — select which team this key should inherit.",
+				"errorNotMember": "You are not an active member of that team.",
+				"errorNoTeamConfig": "This team has no shared key configuration yet. Ask your team administrator to attach the team's provider keys first."
+			}
 		},
 		"memberUsage": {
 			"title": "My usage",
