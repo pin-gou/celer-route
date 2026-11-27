@@ -1268,6 +1268,10 @@ func (h *GovernanceHandler) RegisterRoutesWithOverrides(r *router.Router, overri
 	r.GET("/api/governance/virtual-keys", lib.ChainMiddlewares(h.getVirtualKeys, middlewares...))
 	r.POST("/api/governance/virtual-keys", lib.ChainMiddlewares(h.createVirtualKey, middlewares...))
 	r.POST("/api/governance/virtual-keys/rotate", lib.ChainMiddlewares(h.rotateVirtualKeys, middlewares...))
+	// Read-only audit of pre-P3b team-scoped keys that still fall back to the
+	// global provider key pool. Registered as a static segment so it wins over
+	// the {vk_id} route below.
+	r.GET("/api/governance/virtual-keys/unsafe-team-keys", lib.ChainMiddlewares(h.getUnsafeTeamVirtualKeys, middlewares...))
 	r.GET("/api/governance/virtual-keys/{vk_id}", lib.ChainMiddlewares(h.getVirtualKey, middlewares...))
 	r.PUT("/api/governance/virtual-keys/{vk_id}", lib.ChainMiddlewares(h.updateVirtualKey, middlewares...))
 	r.POST("/api/governance/virtual-keys/{vk_id}/rotate", lib.ChainMiddlewares(h.rotateVirtualKey, middlewares...))
@@ -1602,6 +1606,127 @@ func (h *GovernanceHandler) getVirtualKeys(ctx *fasthttp.RequestCtx) {
 		"total_count":  len(virtualKeys),
 		"limit":        len(virtualKeys),
 		"offset":       0,
+	})
+}
+
+// unsafeTeamVirtualKey is one row of the unsafe-team-keys audit. It names the
+// key, who owns it and which providers it can reach through allow_all_keys.
+type unsafeTeamVirtualKey struct {
+	VirtualKeyID      string   `json:"virtual_key_id"`
+	Name              string   `json:"name"`
+	Owner             string   `json:"owner"`
+	TeamID            string   `json:"team_id"`
+	TeamName          string   `json:"team_name"`
+	AffectedProviders []string `json:"affected_providers"`
+	CreatedAt         string   `json:"created_at"`
+	UpdatedAt         string   `json:"updated_at"`
+}
+
+// unsafeTeamKeysNote explains the remediation without offering a bulk write.
+// A blanket "fix all" endpoint would have to invent per-key key selections; a
+// wrong guess silently disables a working key, so remediation stays a deliberate
+// per-key edit.
+const unsafeTeamKeysNote = "These team-governed virtual keys have at least one provider config with allow_all_keys=true, so their traffic may fall back to the gateway's global provider key pool and cross team boundaries. To fix, submit PUT /api/governance/virtual-keys/{id} with explicit provider_configs that name the provider keys the key may use (key_ids), or use POST /api/member/virtual-keys to issue member keys from the team's shared configuration. This endpoint is read-only: bulk remediation is intentionally not offered."
+
+// getUnsafeTeamVirtualKeys handles
+// GET /api/governance/virtual-keys/unsafe-team-keys.
+//
+// P3b made allow_all_keys forbidden for team-governed VKs on create/update, but
+// keys created before that rule can still carry it. This endpoint finds them:
+// every VK whose EffectiveTeamID() is set and whose provider configs include at
+// least one allow_all_keys=true entry.
+//
+// It reuses GetVirtualKeys (already internally paged, with Team / ScopeTeam /
+// ProviderConfigs preloaded) and filters in memory rather than issuing new SQL:
+// the filter needs EffectiveTeamID()'s owner-before-scope precedence and the
+// "any provider config" predicate, both of which would have to be re-expressed
+// as a subquery that drifts from the struct helper. Pagination is applied after
+// filtering so total_count reflects unsafe keys, not all keys.
+func (h *GovernanceHandler) getUnsafeTeamVirtualKeys(ctx *fasthttp.RequestCtx) {
+	limit, offset := ClampPaginationParams(intFromQuery(ctx, "limit", 0), intFromQuery(ctx, "offset", 0))
+	teamID := string(ctx.QueryArgs().Peek("team_id"))
+
+	virtualKeys, err := h.configStore.GetVirtualKeys(ctx)
+	if err != nil {
+		logger.Error("failed to retrieve virtual keys for unsafe-team-keys audit: %v", err)
+		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to retrieve virtual keys")
+		return
+	}
+
+	unsafe := make([]unsafeTeamVirtualKey, 0)
+	for i := range virtualKeys {
+		vk := &virtualKeys[i]
+		effectiveTeamID := vk.EffectiveTeamID()
+		if effectiveTeamID == nil || *effectiveTeamID == "" {
+			continue
+		}
+		if teamID != "" && *effectiveTeamID != teamID {
+			continue
+		}
+
+		affected := make([]string, 0, len(vk.ProviderConfigs))
+		seenProviders := make(map[string]bool, len(vk.ProviderConfigs))
+		for _, pc := range vk.ProviderConfigs {
+			if !pc.AllowAllKeys || seenProviders[pc.Provider] {
+				continue
+			}
+			seenProviders[pc.Provider] = true
+			affected = append(affected, pc.Provider)
+		}
+		if len(affected) == 0 {
+			continue
+		}
+		sort.Strings(affected)
+
+		owner := "none"
+		switch {
+		case vk.TeamID != nil && *vk.TeamID != "":
+			owner = "team"
+		case vk.UserID != nil && *vk.UserID != "":
+			owner = "user"
+		case vk.CustomerID != nil && *vk.CustomerID != "":
+			owner = "customer"
+		}
+
+		// EffectiveTeamID gives TeamID precedence, so resolve the display name
+		// from the same relation that produced it.
+		teamName := ""
+		if vk.TeamID == nil || *vk.TeamID == "" {
+			if vk.ScopeTeam != nil {
+				teamName = vk.ScopeTeam.Name
+			}
+		} else if vk.Team != nil {
+			teamName = vk.Team.Name
+		}
+
+		unsafe = append(unsafe, unsafeTeamVirtualKey{
+			VirtualKeyID:      vk.ID,
+			Name:              vk.Name,
+			Owner:             owner,
+			TeamID:            *effectiveTeamID,
+			TeamName:          teamName,
+			AffectedProviders: affected,
+			CreatedAt:         vk.CreatedAt.UTC().Format(time.RFC3339),
+			UpdatedAt:         vk.UpdatedAt.UTC().Format(time.RFC3339),
+		})
+	}
+
+	totalCount := len(unsafe)
+	page := []unsafeTeamVirtualKey{}
+	if offset < totalCount {
+		page = unsafe[offset:]
+		if len(page) > limit {
+			page = page[:limit]
+		}
+	}
+
+	SendJSON(ctx, map[string]any{
+		"virtual_keys": page,
+		"count":        len(page),
+		"total_count":  totalCount,
+		"limit":        limit,
+		"offset":       offset,
+		"note":         unsafeTeamKeysNote,
 	})
 }
 
