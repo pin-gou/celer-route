@@ -1055,7 +1055,10 @@ func (p *GovernancePlugin) EvaluateGovernanceRequest(ctx *schemas.BifrostContext
 
 	// Step 2: Customer-level budget (customer attached directly to VK, or via the VK's team).
 	// Fall back to the loaded relation IDs so VKs populated via joins without FK
-	// pointer columns still participate in customer-level enforcement.
+	// pointer columns still participate in customer-level enforcement. A member-owned
+	// VK inherits its team's customer through EffectiveTeamID; that team row comes
+	// from the in-memory cache (no DB read), and an unresolvable team simply skips
+	// this level.
 	if !skipBudgetsAndRateLimits && result.Decision == DecisionAllow && hierarchyVK != nil {
 		var customerID string
 		switch {
@@ -1063,28 +1066,20 @@ func (p *GovernancePlugin) EvaluateGovernanceRequest(ctx *schemas.BifrostContext
 			customerID = *hierarchyVK.CustomerID
 		case hierarchyVK.Customer != nil:
 			customerID = hierarchyVK.Customer.ID
-		case hierarchyVK.Team != nil && hierarchyVK.Team.CustomerID != nil:
-			customerID = *hierarchyVK.Team.CustomerID
-		case hierarchyVK.Team != nil && hierarchyVK.Team.Customer != nil:
-			customerID = hierarchyVK.Team.Customer.ID
+		default:
+			customerID = effectiveTeamCustomerID(p.store, hierarchyVK)
 		}
 		if customerID != "" {
 			result = mergeBudgetInfo(result, p.resolver.EvaluateCustomerRequest(ctx, customerID, evaluationRequest))
 		}
 	}
 
-	// Step 3: Team-level budget. Fall back to vk.Team.ID when the FK pointer is nil
-	// but the relation is populated.
+	// Step 3: Team-level budget. EffectiveTeamID returns the owned TeamID when
+	// present and the inherited ScopeTeamID otherwise, so a member-owned VK is
+	// charged against its team's budget exactly like a team-owned one.
 	if !skipBudgetsAndRateLimits && result.Decision == DecisionAllow && hierarchyVK != nil {
-		var teamID string
-		switch {
-		case hierarchyVK.TeamID != nil:
-			teamID = *hierarchyVK.TeamID
-		case hierarchyVK.Team != nil:
-			teamID = hierarchyVK.Team.ID
-		}
-		if teamID != "" {
-			result = mergeBudgetInfo(result, p.resolver.EvaluateTeamRequest(ctx, teamID, evaluationRequest))
+		if teamID := hierarchyVK.EffectiveTeamID(); teamID != nil {
+			result = mergeBudgetInfo(result, p.resolver.EvaluateTeamRequest(ctx, *teamID, evaluationRequest))
 		}
 	}
 
@@ -1295,7 +1290,7 @@ func (p *GovernancePlugin) PreRequestHook(ctx *schemas.BifrostContext, req *sche
 		}
 	}
 
-	stampGovernanceCtxFromVK(ctx, virtualKey)
+	stampGovernanceCtxFromVK(ctx, p.store, virtualKey)
 
 	if hasRoutingRules {
 		if _, err := p.applyRoutingRules(ctx, req, virtualKey); err != nil {
@@ -1674,6 +1669,10 @@ func (p *GovernancePlugin) PreMCPConnectionHook(ctx *schemas.BifrostContext, req
 			ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerID, vk.Team.Customer.ID)
 			ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerName, vk.Team.Customer.Name)
 		}
+	} else if team := effectiveTeamForVK(p.store, vk); team != nil {
+		// Member-owned VK inheriting a team through ScopeTeamID: no gorm Team
+		// relation exists, so fan out from the in-memory team row.
+		stampTeamScopeCtx(ctx, p.store, team)
 	}
 	if vk.Customer != nil {
 		ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerID, vk.Customer.ID)
