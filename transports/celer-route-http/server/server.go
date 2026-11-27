@@ -2670,6 +2670,16 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 
 		memberPortalHandler := handlers.NewMemberPortalHandler(s.Config.ConfigStore, s.Config.LogsStore)
 		memberPortalHandler.RegisterRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
+
+		// Member self-service VK creation. Needs the governance manager to push
+		// the new key into the in-memory store immediately; when the plugin is
+		// absent the handler still creates the row and skips the reload.
+		var memberVKGovernanceManager handlers.GovernanceManager
+		if governanceHandler != nil {
+			memberVKGovernanceManager = callbacks
+		}
+		memberVKHandler := handlers.NewMemberVirtualKeyHandler(s.Config.ConfigStore, memberVKGovernanceManager)
+		memberVKHandler.RegisterRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
 	}
 	if promptsHandler != nil {
 		promptsHandler.RegisterRoutes(s.Router, middlewares...)
