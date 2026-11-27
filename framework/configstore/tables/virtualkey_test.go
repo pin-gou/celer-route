@@ -213,3 +213,57 @@ func TestTableVirtualKeyEffectiveTeamID(t *testing.T) {
 		assert.Nil(t, vk.EffectiveTeamID())
 	})
 }
+
+// TestTableVirtualKeyBeforeSaveRejectsAllowAllKeysForTeamKeys pins decision 7 at
+// the table layer: a virtual key that belongs to a team (owned TeamID or
+// governance ScopeTeamID) may not allow all provider keys, because that would
+// fall back to the global key pool. Both the nested-association shape and the
+// member-owned scope shape are covered.
+func TestTableVirtualKeyBeforeSaveRejectsAllowAllKeysForTeamKeys(t *testing.T) {
+	cases := []struct {
+		name string
+		vk   *TableVirtualKey
+	}{
+		{
+			name: "team-owned key",
+			vk: &TableVirtualKey{
+				ID: "vk", Name: "vk", Value: *schemas.NewSecretVar("v"), TeamID: ptr("team-1"),
+				ProviderConfigs: []TableVirtualKeyProviderConfig{{Provider: "openai", AllowedModels: []string{"*"}, AllowAllKeys: true}},
+			},
+		},
+		{
+			name: "member key scoped to a team",
+			vk: &TableVirtualKey{
+				ID: "vk", Name: "vk", Value: *schemas.NewSecretVar("v"), UserID: ptr("member-1"), ScopeTeamID: ptr("team-1"),
+				ProviderConfigs: []TableVirtualKeyProviderConfig{{Provider: "openai", AllowedModels: []string{"*"}, AllowAllKeys: true}},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.vk.BeforeSave(nil)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "cannot allow all provider keys")
+		})
+	}
+}
+
+// TestTableVirtualKeyBeforeSaveAllowsAllowAllKeysWithoutTeam keeps the existing
+// behaviour for keys with no team relation: allow_all_keys remains valid there.
+func TestTableVirtualKeyBeforeSaveAllowsAllowAllKeysWithoutTeam(t *testing.T) {
+	vk := &TableVirtualKey{
+		ID: "vk", Name: "vk", Value: *schemas.NewSecretVar("v"),
+		ProviderConfigs: []TableVirtualKeyProviderConfig{{Provider: "openai", AllowedModels: []string{"*"}, AllowAllKeys: true}},
+	}
+	require.NoError(t, vk.BeforeSave(nil))
+}
+
+// TestTableVirtualKeyBeforeSaveAllowsExplicitKeysOnTeamKeys confirms the rejection
+// is specific to allow_all_keys: an explicit key list on a team key is valid.
+func TestTableVirtualKeyBeforeSaveAllowsExplicitKeysOnTeamKeys(t *testing.T) {
+	vk := &TableVirtualKey{
+		ID: "vk", Name: "vk", Value: *schemas.NewSecretVar("v"), TeamID: ptr("team-1"),
+		ProviderConfigs: []TableVirtualKeyProviderConfig{{Provider: "openai", AllowedModels: []string{"*"}, AllowAllKeys: false}},
+	}
+	require.NoError(t, vk.BeforeSave(nil))
+}

@@ -1119,12 +1119,8 @@ func TestUpdateRateLimitPreservesRuntimeCounters(t *testing.T) {
 // user filters compose. A virtual key is assigned to at most one of the three, so
 // supplying several ORs them rather than narrowing to nothing.
 //
-// UserID is unresolvable in the OSS build — the VK↔user link lives in an
-// enterprise-only table — so it contributes a never-true disjunct here: a
-// user-only filter matches nothing instead of silently returning every key. It
-// deliberately does NOT suppress a customer/team disjunct supplied alongside it;
-// those are still resolvable, and dropping them would diverge from the enterprise
-// store, which returns exactly that union.
+// user_id filters the VK's own ownership column (member-owned VKs added in P3b),
+// so it is a real disjunct alongside customer/team rather than a never-true one.
 func TestGetVirtualKeysPaginated_AssignmentFilters(t *testing.T) {
 	store := setupRDBTestStore(t)
 	ctx := context.Background()
@@ -1132,10 +1128,11 @@ func TestGetVirtualKeysPaginated_AssignmentFilters(t *testing.T) {
 	require.NoError(t, store.CreateCustomer(ctx, &tables.TableCustomer{ID: "cust-1", Name: "Customer One"}))
 	require.NoError(t, store.CreateTeam(ctx, &tables.TableTeam{ID: "team-1", Name: "Team One"}))
 
-	custID, teamID := "cust-1", "team-1"
+	custID, teamID, userID := "cust-1", "team-1", "user-1"
 	seed := []*tables.TableVirtualKey{
 		{ID: "vk-cust", Name: "Customer Key", Value: *schemas.NewSecretVar("vk-cust-val"), IsActive: schemas.Ptr(true), CustomerID: &custID},
 		{ID: "vk-team", Name: "Team Key", Value: *schemas.NewSecretVar("vk-team-val"), IsActive: schemas.Ptr(true), TeamID: &teamID},
+		{ID: "vk-user", Name: "User Key", Value: *schemas.NewSecretVar("vk-user-val"), IsActive: schemas.Ptr(true), UserID: &userID},
 		{ID: "vk-none", Name: "Unassigned Key", Value: *schemas.NewSecretVar("vk-none-val"), IsActive: schemas.Ptr(true)},
 	}
 	for _, vk := range seed {
@@ -1150,7 +1147,7 @@ func TestGetVirtualKeysPaginated_AssignmentFilters(t *testing.T) {
 		{
 			name:    "no filters returns every key",
 			params:  VirtualKeyQueryParams{},
-			wantIDs: []string{"vk-cust", "vk-none", "vk-team"},
+			wantIDs: []string{"vk-cust", "vk-none", "vk-team", "vk-user"},
 		},
 		{
 			name:    "customer only",
@@ -1168,26 +1165,29 @@ func TestGetVirtualKeysPaginated_AssignmentFilters(t *testing.T) {
 			wantIDs: []string{"vk-cust", "vk-team"},
 		},
 		{
-			// Fail closed: OSS cannot resolve the assignment, so it matches nothing
-			// rather than falling through to an unfiltered list.
-			name:    "user only matches nothing in OSS",
+			name:    "user only",
 			params:  VirtualKeyQueryParams{UserID: "user-1"},
-			wantIDs: nil,
+			wantIDs: []string{"vk-user"},
 		},
 		{
-			name:    "user plus customer keeps the resolvable customer disjunct",
+			name:    "user plus customer unions both owners",
 			params:  VirtualKeyQueryParams{UserID: "user-1", CustomerID: "cust-1"},
-			wantIDs: []string{"vk-cust"},
+			wantIDs: []string{"vk-cust", "vk-user"},
 		},
 		{
-			name:    "user plus team keeps the resolvable team disjunct",
+			name:    "user plus team unions both owners",
 			params:  VirtualKeyQueryParams{UserID: "user-1", TeamID: "team-1"},
-			wantIDs: []string{"vk-team"},
+			wantIDs: []string{"vk-team", "vk-user"},
 		},
 		{
-			name:    "user plus customer and team keeps both resolvable disjuncts",
+			name:    "user plus customer and team keeps all three disjuncts",
 			params:  VirtualKeyQueryParams{UserID: "user-1", CustomerID: "cust-1", TeamID: "team-1"},
-			wantIDs: []string{"vk-cust", "vk-team"},
+			wantIDs: []string{"vk-cust", "vk-team", "vk-user"},
+		},
+		{
+			name:    "unknown user matches nothing",
+			params:  VirtualKeyQueryParams{UserID: "user-absent"},
+			wantIDs: nil,
 		},
 		{
 			name:    "user filter never widens a non-matching search",

@@ -3524,6 +3524,8 @@ func preloadVirtualKeyBaseRelations(db *gorm.DB) *gorm.DB {
 	return db.
 		Preload("Team").
 		Preload("Team.Customer").
+		Preload("ScopeTeam").
+		Preload("ScopeTeam.Customer").
 		Preload("Customer").
 		Preload("Budgets").
 		Preload("RateLimit").
@@ -3667,10 +3669,10 @@ func (s *RDBConfigStore) GetVirtualKeysPaginated(ctx context.Context, params Vir
 	baseQuery := s.ScopedDB(ctx).Model(&tables.TableVirtualKey{})
 
 	// A virtual key is assigned to at most one of customer / team / user, so
-	// combining assignment filters ORs them rather than narrowing to nothing.
-	// UserID has no meaning in the OSS build (the VK↔user link lives in an
-	// enterprise table), so it fails closed instead of silently widening the
-	// result set; the enterprise store overrides this method to honour it.
+	// combining the ownership filters ORs them rather than narrowing to nothing.
+	// scope_team_id is a governance relation, not ownership, so it is applied as
+	// an additional AND clause: "member VKs governed by team X" composes the two
+	// naturally (user_id = <member> AND scope_team_id = <team>).
 	var assignmentClauses []string
 	var assignmentArgs []interface{}
 	if params.CustomerID != "" {
@@ -3682,10 +3684,14 @@ func (s *RDBConfigStore) GetVirtualKeysPaginated(ctx context.Context, params Vir
 		assignmentArgs = append(assignmentArgs, params.TeamID)
 	}
 	if params.UserID != "" {
-		assignmentClauses = append(assignmentClauses, "1 = 0")
+		assignmentClauses = append(assignmentClauses, "user_id = ?")
+		assignmentArgs = append(assignmentArgs, params.UserID)
 	}
 	if len(assignmentClauses) > 0 {
 		baseQuery = baseQuery.Where("("+strings.Join(assignmentClauses, " OR ")+")", assignmentArgs...)
+	}
+	if params.ScopeTeamID != "" {
+		baseQuery = baseQuery.Where("scope_team_id = ?", params.ScopeTeamID)
 	}
 	if params.Search != "" {
 		search := "%" + strings.ToLower(params.Search) + "%"
@@ -3879,7 +3885,7 @@ func (s *RDBConfigStore) UpdateVirtualKey(ctx context.Context, virtualKey *table
 	} else {
 		virtualKey.ID = existing.ID
 		if err := txDB.WithContext(ctx).
-			Select("name", "description", "value", "is_active", "expires_at", "team_id", "customer_id", "rate_limit_id", "calendar_aligned", "config_hash", "updated_at", "encryption_status", "value_hash").
+			Select("name", "description", "value", "is_active", "expires_at", "user_id", "team_id", "customer_id", "scope_team_id", "rate_limit_id", "calendar_aligned", "config_hash", "updated_at", "encryption_status", "value_hash").
 			Updates(virtualKey).Error; err != nil {
 			return s.parseGormError(err)
 		}

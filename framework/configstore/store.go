@@ -21,7 +21,8 @@ type VirtualKeyQueryParams struct {
 	Search                             string
 	CustomerID                         string
 	TeamID                             string
-	UserID                             string // Enterprise-only: filters to VKs assigned to this user; matches nothing in OSS
+	UserID                             string // Filters to VKs owned by this user (user_id column)
+	ScopeTeamID                        string // Filters to VKs governed by this team (scope_team_id column)
 	SortBy                             string // name, budget_spent, created_at, status (default: created_at)
 	Order                              string // asc, desc (default: asc)
 	Export                             bool   // When true, skip default pagination limits (caller controls limit)
