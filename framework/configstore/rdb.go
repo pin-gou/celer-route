@@ -6608,6 +6608,82 @@ func (s *RDBConfigStore) DeleteTeamMember(ctx context.Context, teamID, userID st
 	return s.DB().WithContext(ctx).Where("team_id = ? AND user_id = ?", teamID, userID).Delete(&tables.TableTeamMember{}).Error
 }
 
+// teamMemberDB picks the supplied transaction when one is passed and falls back
+// to the store's own connection otherwise. Team-member mutations are single-row
+// updates, so the same helper serves both the standalone and in-transaction
+// call shapes.
+func (s *RDBConfigStore) teamMemberDB(tx []*gorm.DB) *gorm.DB {
+	if len(tx) > 0 && tx[0] != nil {
+		return tx[0]
+	}
+	return s.DB()
+}
+
+// UpdateTeamMemberRole rewrites role_in_team on one membership row. The caller
+// validates the enum: a targeted column update skips TableTeamMember.BeforeSave,
+// which is where owner/admin/member is normally checked.
+func (s *RDBConfigStore) UpdateTeamMemberRole(ctx context.Context, teamID, userID, role string, tx ...*gorm.DB) error {
+	// UpdateColumns skips TableTeamMember.BeforeSave, which reads the row's
+	// required fields and would reject a bare Model(&TableTeamMember{}) as an
+	// empty team/user. We write updated_at explicitly because skipping hooks
+	// also skips GORM's automatic timestamp.
+	res := s.teamMemberDB(tx).WithContext(ctx).Model(&tables.TableTeamMember{}).
+		Where("team_id = ? AND user_id = ?", teamID, userID).
+		UpdateColumns(map[string]any{"role_in_team": role, "updated_at": time.Now().UTC()})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateTeamMemberStatus rewrites the lifecycle status on one membership row.
+// "removed" is the soft-delete state; callers must not hard-delete a member to
+// offboard them because usage attribution relies on the surviving row.
+func (s *RDBConfigStore) UpdateTeamMemberStatus(ctx context.Context, teamID, userID, status string, tx ...*gorm.DB) error {
+	res := s.teamMemberDB(tx).WithContext(ctx).Model(&tables.TableTeamMember{}).
+		Where("team_id = ? AND user_id = ?", teamID, userID).
+		UpdateColumns(map[string]any{"status": status, "updated_at": time.Now().UTC()})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeactivateTeamMemberScopedVirtualKeys disables the keys a member holds under
+// one team. The filter is the P3b member-key shape (user_id = member,
+// scope_team_id = team), so team-owned keys (team_id set) and keys scoped to
+// other teams are left alone. Only is_active is written; the VK row, its
+// provider configs and its value survive so an admin can re-enable it when the
+// member rejoins.
+func (s *RDBConfigStore) DeactivateTeamMemberScopedVirtualKeys(ctx context.Context, teamID, userID string, tx ...*gorm.DB) ([]string, error) {
+	db := s.teamMemberDB(tx).WithContext(ctx)
+
+	var ids []string
+	if err := db.Model(&tables.TableVirtualKey{}).
+		Where("user_id = ? AND scope_team_id = ?", userID, teamID).
+		Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return []string{}, nil
+	}
+	// UpdateColumns avoids TableVirtualKey.BeforeSave: a flags-only write must
+	// not re-hash / re-encrypt the VK value from a partially populated model.
+	if err := db.Model(&tables.TableVirtualKey{}).
+		Where("id IN ?", ids).
+		UpdateColumns(map[string]any{"is_active": false, "updated_at": time.Now().UTC()}).Error; err != nil {
+		return nil, err
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
 // CreateInvitation inserts a new invitations row. The BeforeSave hook
 // normalizes the email and enforces role/status enums, so callers just
 // populate the read/write fields and pass the struct in.

@@ -2652,12 +2652,18 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 		// service). All four share the same config store but land on
 		// different middleware chains so a member cookie cannot satisfy
 		// an admin route.
-		invitationHandler := handlers.NewInvitationHandler(s.Config.ConfigStore)
+		// Pass the governance manager (when the plugin is enabled) so
+		// offboarding evicts a removed member's deactivated VKs from the
+		// in-memory governance snapshot immediately.
+		var memberGovernanceManager handlers.GovernanceManager
+		if governanceHandler != nil {
+			memberGovernanceManager = callbacks
+		}
+		invitationHandler := handlers.NewInvitationHandler(s.Config.ConfigStore, memberGovernanceManager)
 		invitationHandler.RegisterRoutes(s.Router, middlewares...)
 
-		// Pass the governance manager (when the plugin is enabled) so an
-		// approved quota grant is reloaded into the in-memory store instead
-		// of waiting for the next boot.
+		// The same manager lets an approved quota grant be reloaded into the
+		// in-memory store instead of waiting for the next boot.
 		var keyRequestGovernanceManager handlers.GovernanceManager
 		if governanceHandler != nil {
 			keyRequestGovernanceManager = callbacks

@@ -1303,6 +1303,18 @@ func (m *MockConfigStore) UpdateTeamMember(ctx context.Context, member *tables.T
 	return nil
 }
 
+func (m *MockConfigStore) UpdateTeamMemberRole(ctx context.Context, teamID, userID, role string, tx ...*gorm.DB) error {
+	return nil
+}
+
+func (m *MockConfigStore) UpdateTeamMemberStatus(ctx context.Context, teamID, userID, status string, tx ...*gorm.DB) error {
+	return nil
+}
+
+func (m *MockConfigStore) DeactivateTeamMemberScopedVirtualKeys(ctx context.Context, teamID, userID string, tx ...*gorm.DB) ([]string, error) {
+	return nil, nil
+}
+
 func (m *MockConfigStore) DeleteTeamMember(ctx context.Context, teamID, userID string) error {
 	return nil
 }
