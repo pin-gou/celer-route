@@ -122,6 +122,46 @@ export interface MemberUsageResponse {
 	};
 }
 
+// Member quota wire shapes mirror GET /api/member/quota. The budget embeds
+// TableBudget fields flat; per_model_usage is only populated when the gateway
+// has log persistence.
+export interface MemberQuotaModelSpend {
+	model: string;
+	provider?: string;
+	total_requests: number;
+	total_tokens: number;
+	total_cost: number;
+}
+
+export interface MemberQuotaBudget {
+	id: string;
+	max_limit: number;
+	reset_duration: string;
+	current_usage: number;
+	last_reset?: string;
+	per_model_usage?: MemberQuotaModelSpend[];
+}
+
+export interface MemberQuotaScope {
+	model_config_id: string;
+	model_name: string;
+	provider: string | null;
+	budgets: MemberQuotaBudget[];
+	rate_limit?: {
+		id: string;
+		token_max_limit?: number;
+		token_reset_duration?: string;
+		request_max_limit?: number;
+		request_reset_duration?: string;
+	} | null;
+}
+
+export interface MemberQuotaResponse {
+	user_id: string;
+	scopes: MemberQuotaScope[];
+	note: string;
+}
+
 export interface MemberSetupGuideResponse {
 	base_url: string;
 	compatible_with: "openai";
@@ -224,6 +264,13 @@ export const sessionApi = baseApi.injectEndpoints({
 			query: () => ({ url: "/member/usage", method: "GET" }),
 			providesTags: ["MemberSession"],
 		}),
+		// GET /api/member/quota — the current member's user-scoped model
+		// configs and their budget waterline. Identity is the member
+		// session; no user id is accepted from the client.
+		memberQuota: builder.query<MemberQuotaResponse, void>({
+			query: () => ({ url: "/member/quota", method: "GET" }),
+			providesTags: ["MemberSession"],
+		}),
 		// GET /api/member/setup-guide — base URL + available VKs +
 		// a curl example. Always public-from-the-member's-perspective
 		// (still behind memberMiddleware); no provider credentials.
@@ -245,5 +292,6 @@ export const {
 	useMemberVirtualKeysQuery,
 	useMemberVirtualKeyQuotaQuery,
 	useMemberUsageQuery,
+	useMemberQuotaQuery,
 	useMemberSetupGuideQuery,
 } = sessionApi;
