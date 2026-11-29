@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
 	ApiStructureFormFragment,
 	BetaHeadersFormFragment,
+	CapacityGateFormFragment,
 	CooldownPolicyFormFragment,
 	DefaultParametersFormFragment,
 	GovernanceFormFragment,
@@ -76,6 +77,13 @@ const availableTabs = (
 	tabs.push({
 		id: "cooldown-policy",
 		label: "Cooldown Policy",
+	});
+	// The two halves of `cooldown_policy` are edited by two separate forms;
+	// each form owns its own `<form>` element, so they must live in separate
+	// tabs (nesting two forms is invalid HTML and would submit both).
+	tabs.push({
+		id: "capacity-gate",
+		label: "Capacity Gate",
 	});
 	if (hasDefaultParamDefinitions) {
 		tabs.push({
@@ -151,6 +159,9 @@ export default function ProviderConfigSheet({ show, onCancel, provider }: Props)
 							</TabsContent>
 							<TabsContent value="cooldown-policy">
 								<CooldownPolicyFormFragment provider={provider} />
+							</TabsContent>
+							<TabsContent value="capacity-gate">
+								<CapacityGateFormFragment provider={provider} />
 							</TabsContent>
 							<TabsContent value="default-parameters">
 								<DefaultParametersFormFragment provider={provider} />

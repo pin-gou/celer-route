@@ -1,12 +1,13 @@
 import FullPageLoader from "@/components/fullPageLoader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ProviderIconType, RenderProviderIcon } from "@/lib/constants/icons";
 import { ProviderLabels, ProviderName } from "@/lib/constants/logs";
 import { ProviderApiKeyUrls, ProviderWebsites } from "@/lib/constants/config";
 import { isKeyRequiredByProvider } from "@/lib/constants/config";
-import { getErrorMessage, useDeleteProviderMutation } from "@/lib/store";
+import { getErrorMessage, setProviderFormDirtyState, useAppDispatch, useAppSelector, useDeleteProviderMutation } from "@/lib/store";
 import { useGetProviderQuery } from "@/lib/store/apis/providersApi";
 import { useRbac, RbacOperation, RbacResource } from "@/lib/rbac";
 import { useNavigate, useParams } from "@tanstack/react-router";
@@ -17,13 +18,17 @@ import { toast } from "sonner";
 import { useEffect, useState } from "react";
 import ConfirmDeleteProviderDialog from "@/app/workspace/providers/dialogs/confirmDeleteProviderDialog";
 import { AdvancedTab } from "./views/AdvancedTab";
+import { CapacityGateTab } from "./views/CapacityGateTab";
 import { CooldownTab } from "./views/CooldownTab";
 import { KeysTab } from "./views/KeysTab";
 import { ModelsTab } from "./views/ModelsTab";
 import { NetworkTab } from "./views/NetworkTab";
 import { OverviewTab } from "./views/OverviewTab";
 
-const TAB_IDS = ["overview", "keys", "models", "cooldown", "network", "advanced"] as const;
+// "capacity" sits BEFORE "cooldown" on purpose: the gate runs before a request
+// is sent and is the preventive half of self-healing, while the cooldown rules
+// only react after upstream already returned a 429.
+const TAB_IDS = ["overview", "keys", "models", "capacity", "cooldown", "network", "advanced"] as const;
 type TabId = (typeof TAB_IDS)[number];
 
 // Map legacy `?editing=<section>` values emitted by the previous OverviewTab
@@ -38,6 +43,7 @@ const LEGACY_EDITING_TO_TAB: Record<string, TabId> = {
 	"openai-config": "advanced",
 	debugging: "advanced",
 	"cooldown-policy": "cooldown",
+	"capacity-gate": "capacity",
 	"api-structure": "advanced",
 };
 
@@ -59,11 +65,17 @@ export default function ProviderDetailPage() {
 	const [showDeleteDialog, setShowDeleteDialog] = useState(false);
 	const hasDeleteAccess = useRbac(RbacResource.ModelProvider, RbacOperation.Delete);
 	const [deleteProvider] = useDeleteProviderMutation();
+	// The cooldown form mirrors its dirty state here; without this guard a tab
+	// switch silently discarded unsaved edits (the value reverted on return).
+	const dispatch = useAppDispatch();
+	const providerFormDirty = useAppSelector((state) => state.provider.isDirty);
+	const [pendingTab, setPendingTab] = useState<TabId | null>(null);
 
 	const tabs: { id: TabId; label: string }[] = [
 		{ id: "overview", label: t("providers2.tabs.overview") },
 		{ id: "keys", label: t("providers2.tabs.keys") },
 		{ id: "models", label: t("providers2.tabs.models") },
+		{ id: "capacity", label: t("providers2.tabs.capacity") },
 		{ id: "cooldown", label: t("providers2.tabs.cooldown") },
 		{ id: "network", label: t("providers2.tabs.network") },
 		{ id: "advanced", label: t("providers2.tabs.advanced") },
@@ -107,9 +119,25 @@ export default function ProviderDetailPage() {
 	const showApiKeyLink = !!apiKeyUrl && provider.is_key_less !== true && isKeyRequiredByProvider[linkProvider as ProviderName] !== false;
 
 	const handleTabChange = (value: string) => {
-		if (isTabId(value)) {
-			setTab(value);
+		if (!isTabId(value)) return;
+		// Switching away unmounts the editor, so a dirty form would lose its
+		// edits with no way back. Ask first.
+		if (providerFormDirty && value !== activeTab) {
+			setPendingTab(value);
+			return;
 		}
+		setTab(value);
+	};
+
+	/** Leaves the current tab, dropping the edits (explicitly confirmed). */
+	const discardAndSwitchTab = (value: TabId) => {
+		dispatch(setProviderFormDirtyState(false));
+		setPendingTab(null);
+		setTab(value);
+	};
+
+	const stayOnCurrentTab = () => {
+		setPendingTab(null);
 	};
 
 	const handleDelete = () => {
@@ -239,8 +267,11 @@ export default function ProviderDetailPage() {
 				<TabsContent value="models" className="mt-4" data-testid="providers2-tab-content-models">
 					<ModelsTab provider={provider} />
 				</TabsContent>
+				<TabsContent value="capacity" className="mt-4" data-testid="providers2-tab-content-capacity">
+					<CapacityGateTab provider={provider} onNavigateTab={navigateToTab} />
+				</TabsContent>
 				<TabsContent value="cooldown" className="mt-4" data-testid="providers2-tab-content-cooldown">
-					<CooldownTab provider={provider} />
+					<CooldownTab provider={provider} onNavigateTab={navigateToTab} />
 				</TabsContent>
 				<TabsContent value="network" className="mt-4" data-testid="providers2-tab-content-network">
 					<NetworkTab provider={provider} />
@@ -256,6 +287,29 @@ export default function ProviderDetailPage() {
 				onDelete={handleDelete}
 				provider={provider}
 			/>
+
+			<Dialog open={pendingTab !== null} onOpenChange={(open) => !open && stayOnCurrentTab()}>
+				<DialogContent data-testid="providers2-unsaved-dialog">
+					<DialogHeader>
+						<DialogTitle>{t("providers2.unsavedChanges.title")}</DialogTitle>
+						<DialogDescription>{t("providers2.unsavedChanges.description")}</DialogDescription>
+					</DialogHeader>
+					<DialogFooter>
+						<Button type="button" variant="outline" size="sm" onClick={stayOnCurrentTab} data-testid="providers2-unsaved-dialog-stay">
+							{t("providers2.unsavedChanges.stay")}
+						</Button>
+						<Button
+							type="button"
+							variant="destructive"
+							size="sm"
+							onClick={() => pendingTab && discardAndSwitchTab(pendingTab)}
+							data-testid="providers2-unsaved-dialog-discard"
+						>
+							{t("providers2.unsavedChanges.discard")}
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
 		</div>
 	);
 }

@@ -48,25 +48,24 @@ test.describe("i18n Language Switching", () => {
     });
     await expect(dashboardLink).toBeVisible({ timeout: 10000 });
 
-    // "模型提供商" is a sub-item of the collapsible "模型" (Models) section;
-    // expand the section so the sub-item becomes visible.
-    // Use the role-based locator; in zh-CN there is only one match.
-    const modelsSection = sidebarPage.page.getByRole("button", {
-      name: /^模型$/,
-    });
-    await expect(modelsSection).toBeVisible({ timeout: 5000 });
-    await modelsSection.click();
+    // Sections are now split into two controls: the label is a <Link> to the
+    // section's first page, and only the trailing chevron is the expand/collapse
+    // <button> (its accessible name carries the localized section title).
+    // Locale-independent selector: the test ids are slugged from the localized
+    // label, so a zh-CN run needs the Chinese slug. The toggle instead carries
+    // the section's own url, which is the same in every locale.
+    const setupSection = sidebarPage.page.locator('button[data-nav-url="/workspace/providers"]');
+    await expect(setupSection).toBeVisible({ timeout: 5000 });
+    // Expansion state is persisted in localStorage and survives page loads, so
+    // only click when the section is actually collapsed.
+    if ((await setupSection.getAttribute("aria-expanded")) !== "true") {
+      await setupSection.click();
+    }
 
     const providersLink = sidebarPage.page.getByRole("link", {
-      name: /提供商/i,
+      name: /模型提供商/,
     });
     await expect(providersLink).toBeVisible({ timeout: 5000 });
-
-    // "治理" renders as a collapsible section toggle button (not a link)
-    const governanceSection = sidebarPage.page.getByRole("button", {
-      name: /^治理$/,
-    });
-    await expect(governanceSection).toBeVisible({ timeout: 5000 });
 
     // Check that the dashboard page title is in Chinese
     await expect(
@@ -92,7 +91,11 @@ test.describe("i18n Language Switching", () => {
 
     await sidebarPage.page.waitForTimeout(500);
 
-    // Now switch back to en
+    // Clear the persisted sidebar expansion state so this test does not leak it
+    // into the rest of the suite, then switch back to en.
+    await sidebarPage.page.evaluate(() => {
+      localStorage.removeItem("bifrost.sidebar.expanded");
+    });
     await languageTrigger.click();
     await sidebarPage.page.waitForTimeout(300);
 
@@ -111,16 +114,17 @@ test.describe("i18n Language Switching", () => {
     });
     await expect(dashboardLink).toBeVisible({ timeout: 10000 });
 
-    // Expand the "Models" section so "Model Providers" sub-item becomes visible.
-    // Use .first() because the dashboard page also has a "Models" filter button.
-    const modelsSection = sidebarPage.page.getByRole("button", {
-      name: "Models",
-    }).first();
-    await expect(modelsSection).toBeVisible({ timeout: 5000 });
-    await modelsSection.click();
+    // Expand the "Setup" section so "Model Providers" sub-item becomes visible.
+    // The toggle is located by the section's url, not by its label: labels are
+    // translated, urls are not.
+    const setupSection = sidebarPage.page.locator('button[data-nav-url="/workspace/providers"]');
+    await expect(setupSection).toBeVisible({ timeout: 5000 });
+    if ((await setupSection.getAttribute("aria-expanded")) !== "true") {
+      await setupSection.click();
+    }
 
     const providersLink = sidebarPage.page.getByRole("link", {
-      name: /providers/i,
+      name: /model providers/i,
     });
     await expect(providersLink).toBeVisible({ timeout: 5000 });
 
@@ -257,8 +261,9 @@ test.describe("i18n Language Switching", () => {
     },
     {
       path: "/workspace/config",
-      zhTitle: /配置/i,
-      enTitle: /config/i,
+      // /workspace/config redirects to its default tab (client settings).
+      zhTitle: /客户端设置|配置/i,
+      enTitle: /client.?settings|config/i,
     },
     {
       path: "/workspace/model-catalog",
@@ -267,8 +272,10 @@ test.describe("i18n Language Switching", () => {
     },
     {
       path: "/workspace/virtual-keys",
+      // The two locales name the same page differently: the heading is
+      // "API Keys" in zh-CN and "Virtual Keys" in English.
       zhTitle: /api.?keys/i,
-      enTitle: /api.?keys/i,
+      enTitle: /virtual.?keys/i,
     },
     {
       path: "/workspace/docs",
@@ -286,9 +293,11 @@ test.describe("i18n Language Switching", () => {
     test(`should switch to zh-CN and back to en on ${route.path}`, async ({
       sidebarPage,
     }) => {
-      // Navigate to the route
+      // Navigate to the route. `networkidle` never settles on pages that keep
+      // an SSE connection open (e.g. the logs live stream), so wait for the
+      // document instead — this test only asserts translated labels.
       await sidebarPage.page.goto(route.path);
-      await sidebarPage.waitForPageLoad();
+      await sidebarPage.page.waitForLoadState("domcontentloaded");
 
       // Switch to zh-CN
       const languageTrigger = sidebarPage.page.getByTestId(

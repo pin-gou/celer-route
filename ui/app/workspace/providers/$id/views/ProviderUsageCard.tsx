@@ -3,11 +3,11 @@ import type { ProviderUsageEntry } from "@/lib/store/apis/providerUsageApi";
 import { cn } from "@/lib/utils";
 
 /**
- * The usage snapshot the cooldown tab collected for the selected window.
+ * The usage snapshot the surrounding tab collected for the selected window.
  *
- * The query itself lives in CooldownTab: the window is a tab-level control
- * and the same snapshot feeds the summary strip, the empty state and this
- * table, so fetching it once at the tab level avoids three components
+ * The query itself lives in the embedding tab (CapacityGateTab), because the
+ * window is a tab-level control and the same snapshot feeds the summary strip
+ * and this table, so fetching it once at the tab level avoids components
  * disagreeing about which window they are describing.
  */
 export interface ProviderUsageSnapshot {
@@ -36,6 +36,33 @@ function formatErrorRate(errors: number | undefined, requests: number | undefine
 }
 
 /**
+ * How to name the credential cell of one row.
+ *
+ * `selected_key_id` is only recorded when a request SUCCEEDS, so an errored
+ * attempt is aggregated without a key. On a provider whose traffic is mostly
+ * failures that puts nearly every error into one keyless bucket — the table's
+ * whole purpose ("which key is misbehaving") then reads "no key", which
+ * suggests no credential was involved rather than "we did not record one".
+ * Those rows are therefore labelled "unattributed" with a hint saying where
+ * the per-error detail does live. Rows with no errors keep the plain
+ * "(no key)" wording, which is accurate there.
+ */
+function useKeyCellLabel() {
+	const { t } = useTranslation("providers");
+	return (entry: ProviderUsageEntry): { label: string; hint?: string; testId?: string } => {
+		if (entry.key_name || entry.key_id) return { label: entry.key_name || entry.key_id };
+		if ((entry.errors ?? 0) > 0) {
+			return {
+				label: t("fragments.providerUsage.unattributedKey"),
+				hint: t("fragments.providerUsage.unattributedKeyHint"),
+				testId: "providers2-usage-key-unattributed",
+			};
+		}
+		return { label: t("fragments.providerUsage.noKey") };
+	};
+}
+
+/**
  * Per-model × key consumption detail for one provider.
  *
  * The headline numbers (requests, error rate, tokens) live in the tab's
@@ -46,7 +73,11 @@ function formatErrorRate(errors: number | undefined, requests: number | undefine
  */
 export function ProviderUsageCard({ usage }: { usage: ProviderUsageSnapshot }) {
 	const { t } = useTranslation("providers");
+	const keyCellLabel = useKeyCellLabel();
 	const rows = usage.entries;
+	// Surface the attribution gap once, under the count, instead of only in
+	// per-cell tooltips nobody hovers.
+	const unattributedErrors = rows.filter((entry) => !entry.key_id && !entry.key_name && (entry.errors ?? 0) > 0).length;
 
 	return (
 		<div data-testid="providers2-usage-card" className="rounded-lg border p-4">
@@ -78,6 +109,11 @@ export function ProviderUsageCard({ usage }: { usage: ProviderUsageSnapshot }) {
 					<p data-testid="providers2-usage-count" className="text-muted-foreground mb-1 text-xs">
 						{t("fragments.providerUsage.groupCount", { count: rows.length })}
 					</p>
+					{unattributedErrors > 0 && (
+						<p data-testid="providers2-usage-unattributed-note" className="text-muted-foreground mb-1 text-xs">
+							{t("fragments.providerUsage.unattributedKeyHint")}
+						</p>
+					)}
 
 					<div
 						data-testid="providers2-usage-table"
@@ -96,7 +132,7 @@ export function ProviderUsageCard({ usage }: { usage: ProviderUsageSnapshot }) {
 							</thead>
 							<tbody>
 								{rows.map((entry) => {
-									const keyLabel = entry.key_name || entry.key_id || t("fragments.providerUsage.noKey");
+									const keyCell = keyCellLabel(entry);
 									const hasErrors = (entry.errors ?? 0) > 0;
 									return (
 										<tr
@@ -105,13 +141,20 @@ export function ProviderUsageCard({ usage }: { usage: ProviderUsageSnapshot }) {
 											className="hover:bg-muted/40 border-b last:border-0"
 										>
 											<td className="max-w-56 px-3 py-1.5">
-												<span className="block truncate font-mono" title={entry.model}>
-													{entry.model || "-"}
+												<span
+													className={cn("block truncate font-mono", !entry.model && "text-muted-foreground italic")}
+													title={entry.model}
+												>
+													{entry.model || t("fragments.providerUsage.unknownModel")}
 												</span>
 											</td>
 											<td className="max-w-40 px-3 py-1.5">
-												<span className="text-muted-foreground block truncate" title={entry.key_id || entry.key_name}>
-													{keyLabel}
+												<span
+													className="text-muted-foreground block truncate"
+													title={keyCell.hint ?? (entry.key_id || entry.key_name || undefined)}
+													data-testid={keyCell.testId}
+												>
+													{keyCell.label}
 												</span>
 											</td>
 											<td className="px-3 py-1.5 text-right font-mono">

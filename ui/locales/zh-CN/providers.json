@@ -118,7 +118,8 @@
 			"advanced": "高级",
 			"usage": "用量",
 			"governance": "治理",
-			"logs": "日志"
+			"logs": "日志",
+			"capacity": "容量闸门"
 		},
 		"overview": {
 			"network": "网络",
@@ -164,7 +165,23 @@
 			"modelsCount": "模型",
 			"retryPolicy": "重试策略",
 			"maxRetries": "最大重试次数",
-			"retryBackoff": "退避（初始 / 最大）"
+			"retryBackoff": "退避（初始 / 最大）",
+			"capacity": "容量闸门",
+			"cooldownActiveLabel": "当前冷却中",
+			"capacityEnabledLabel": "闸门",
+			"capacityUsingDefault": "继承插件默认",
+			"capacityEnabled": "已启用",
+			"capacityDisabled": "未启用",
+			"capacityScopeLabel": "预算单位",
+			"capacityWindowLabel": "窗口",
+			"capacityBudgetsLabel": "在用预算份数",
+			"capacityEngagedLabel": "当前超阈值",
+			"healthTitle": "健康度",
+			"healthGate": "闸门",
+			"healthGateEngaged": "{{count}} 份超阈值",
+			"healthCooling": "冷却",
+			"healthCoolingCount": "{{count}} 把 key",
+			"healthErrorRate": "24h 错误率"
 		},
 		"networkTab": {
 			"endpoint": "接入点",
@@ -208,6 +225,12 @@
 			"cancel": "取消",
 			"confirm": "删除",
 			"deleting": "正在删除..."
+		},
+		"unsavedChanges": {
+			"title": "放弃未保存的改动？",
+			"description": "该提供商有未保存的改动，切换标签页将丢弃它们。",
+			"stay": "继续编辑",
+			"discard": "放弃并切换"
 		},
 		"toast": {
 			"failedToDeleteProvider": "删除提供商失败"
@@ -573,7 +596,7 @@
 			}
 		},
 		"cooldownPolicy": {
-			"description": "按提供商配置冷却规则。配额耗尽优先于速率限制匹配，每个 key 独立进入冷却状态。留空或关闭全部开关即使用内置默认值。",
+			"description": "按提供商配置的冷却规则，在上游拒绝请求之后生效。配额耗尽优先于速率限制匹配，每个 key 独立进入冷却。用于在事前避免这些拒绝的容量闸门，位于「容量闸门」标签页。",
 			"rate_limit": {
 				"label": "速率限制规则"
 			},
@@ -630,9 +653,32 @@
 			},
 			"clear": "清除自定义策略",
 			"restoreDefault": "恢复全局默认",
-			"restoreDefaultHint": "将清除该提供商的全部冷却策略覆盖，包括三项高级能力。",
+			"restoreDefaultHint": "仅清除该提供商的冷却规则与时长升级；容量闸门（另一个标签页）保持不变。",
+			"restoreDialog": {
+				"title": "恢复全局默认策略？",
+				"description": "只删除本配置区自己的覆盖项，另一个稳定性标签页的配置会保留。请确认以下内容一并消失：",
+				"ruleDisabled": "未启用",
+				"rateLimit": "速率限制规则：{{state}} · {{count}} 条匹配项 · 冷却 {{ttl}} 秒",
+				"quota": "配额耗尽规则：{{state}} · {{count}} 条匹配项",
+				"escalation": "冷却时长升级：最大 {{multiplier}} 倍",
+				"escalationOff": "冷却时长升级：未启用",
+				"capacity": "容量闸门：预算单位 {{scope}} · 窗口 {{window}} 秒",
+				"capacityOff": "容量闸门：未启用",
+				"capacityKeyLimits": "按密钥预算：{{keys}} 把密钥设置了覆盖，其中 {{models}} 条为按模型覆盖",
+				"capacityScope": {
+					"provider": "整个提供商",
+					"provider_model": "按模型",
+					"key": "按密钥 × 模型"
+				},
+				"learning": "限额学习：窗口 {{window}} 秒 · 最多 {{max}} 个样本",
+				"learningOff": "限额学习：未启用",
+				"nothing": "该提供商没有自定义策略，恢复默认不会改变任何内容。",
+				"confirm": "恢复默认",
+				"cancel": "取消"
+			},
 			"cancel": "取消",
 			"save": "保存冷却策略",
+			"saveCapacity": "保存容量闸门",
 			"errorSample": {
 				"title": "从错误生成规则",
 				"loading": "正在加载错误样本...",
@@ -641,6 +687,11 @@
 				"tryChangingWindow": "可切换到 24 小时窗口查看。",
 				"totalErrors": "共 {{count}} 条错误",
 				"apply": "应用",
+				"covered": "已覆盖",
+				"coveredDetail": "已被{{rule}}的第 {{index}} 条匹配覆盖",
+				"coveredHint": "{{detail}}。再次添加会产生重复的匹配项，因此「应用」已禁用。",
+				"notApplicable": "不适用",
+				"notApplicableHint": "客户端参数错误：冷却密钥无法修复它，因此不应写成冷却规则。",
 				"windowOptions": {
 					"1h": "最近 1 小时",
 					"24h": "最近 24 小时"
@@ -649,10 +700,16 @@
 				"applyDialogDescription": "选择要将该错误样本作为新匹配项添加到的限制规则：",
 				"toast": {
 					"applied": "已将错误样本作为新匹配项添加",
+					"alreadyCovered": "该形态已被{{rule}}的第 {{index}} 条匹配覆盖，未重复添加",
+					"notApplicable": "客户端参数错误，未添加为冷却匹配项",
 					"skippedInvalidStatusCode": "已忽略错误样本中无效的 HTTP 状态码（仅接受 100–599），本次匹配项已通过错误类型 / 代码 / 消息添加。"
 				},
 				"description": "列出该提供商当前的错误形态。点击「应用」可把一条错误直接写成冷却规则的匹配项。",
-				"updatedAt": "更新于 {{time}}"
+				"updatedAt": "更新于 {{time}}",
+				"lastSeen": "最后发生 {{time}}前",
+				"viewLogs": "查看日志",
+				"viewLogsHint": "在新标签页打开请求 {{requestId}} 的日志详情。",
+				"viewLogsFilteredHint": "该形态没有示例请求 ID —— 将打开按本提供商过滤的日志列表。"
 			},
 			"typeSelect": {
 				"selectPlaceholder": "选择已知值…",
@@ -663,6 +720,8 @@
 			"toast": {
 				"updated": "冷却策略更新成功",
 				"cleared": "已恢复为内置默认冷却策略",
+				"restored": "已恢复为之前的冷却策略",
+				"undo": "撤销",
 				"failedToUpdate": "冷却策略更新失败"
 			}
 		},
@@ -678,6 +737,9 @@
 			"empty": "此时间窗内暂无请求。",
 			"groupCount": "共 {{count}} 组模型 × Key",
 			"noKey": "（无 Key）",
+			"unattributedKey": "（未归因）",
+			"unattributedKeyHint": "上游失败时日志不携带 Key，因此这些错误无法归因到具体密钥。可在上方「从错误生成规则」中按日志下钻。",
+			"unknownModel": "（未知模型）",
 			"summary": {
 				"requests": "上游请求",
 				"errors": "错误",
@@ -1083,6 +1145,88 @@
 				"sessionNameDescription": "AssumeRole 会话名称（默认为 bifrost-session）。",
 				"sessionNamePlaceholder": "bifrost-session 或 env.AWS_SESSION_NAME"
 			}
+		},
+		"capacityGate": {
+			"title": "容量闸门配置",
+			"description": "在请求发出之前按滚动窗口预算进行判定。会超出窗口预算的请求在这里被拦下 —— 这就是本标签页关注“不产生 429”，而不是事后补救的原因。",
+			"restoreDefaultHint": "仅清除该提供商的容量闸门与限额学习覆盖；冷却规则（另一个标签页）保持不变。",
+			"learning": {
+				"adopted": "已把学习建议写入草稿",
+				"adoptedAt": {
+					"provider": "已写入提供商级预算。",
+					"key": "已写入密钥 {{key}}（全部模型）。",
+					"keyModel": "已写入密钥 {{key}} · 模型 {{model}}。"
+				}
+			}
+		}
+	},
+	"stability": {
+		"activeCooling": "把 key 冷却中",
+		"activeCoolingPending": "冷却中",
+		"activeCapacity": "份预算超阈值",
+		"activeCapacityPending": "超阈值预算",
+		"lifecycle": {
+			"request": "请求",
+			"capacity": "①容量闸门",
+			"capacityHint": "请求发出前按预算/窗口判定",
+			"upstream": "上游",
+			"cooldown": "②冷却规则",
+			"cooldownHint": "上游返回 429 后按匹配/TTL 冷却"
+		},
+		"coolingTitle": "正在冷却",
+		"coolingCount": "{{count}} 个 key/模型",
+		"coolingLoading": "正在加载冷却状态…",
+		"coolingError": "加载冷却状态失败",
+		"coolingEmpty": "当前该提供商没有 key 处于冷却。",
+		"coolingRemaining": "约 {{seconds}} 秒后放行",
+		"coolingNoKey": "（无密钥）",
+		"coolingAllModels": "全部模型",
+		"metrics": {
+			"capacity": {
+				"title": "闸门的成功是不产生 429。",
+				"blocked": "累计拦截",
+				"blockedScope": "进程内累计 · 本提供商",
+				"blockedHint": "词元预算拦截 {{tokens}} 次 · 请求预算拦截 {{requests}} 次（同时超两个预算的请求两边各计一次）。共放行 {{allowed}} 次闸门判定。",
+				"overThreshold": "已达/超阈值",
+				"overThresholdScope": "当前快照 · 本提供商",
+				"overThresholdHint": "其中 {{engaged}} 份预算此刻正在拦截请求。",
+				"median": "预算利用率中位数",
+				"medianScope": "当前快照 · {{count}} 份有上限的预算",
+				"medianScopeEmpty": "当前快照 · 没有预算声明上限",
+				"medianHint": "在声明了上限的预算中取 用量/阈值 的中位数。没有上限的预算不计入——把它们当作 0% 会低估真正有上限的预算。",
+				"budgets": "生效预算份数",
+				"budgetsScope": "当前快照 · 本提供商"
+			},
+			"cooldown": {
+				"title": "拿到 429 的 key 应该能恢复。",
+				"hits": "规则命中",
+				"hitsScope": "进程内累计 · 本提供商 · 速率限制 + 配额",
+				"suppressed": "抑制次数",
+				"suppressedScope": "进程内累计 · 本提供商",
+				"cooling": "当前冷却中",
+				"coolingScope": "当前快照 · 本提供商",
+				"recovery": "恢复率",
+				"recoveryScope": "{{marked}} 把被标记过的 key 中 {{recovered}} 把在最近一次标记后成功过",
+				"recoveryHint": "按 key 统计：被标记过至少一次的 key 中，有多少把在最近一次标记之后完成过请求。网关不保留窗口化的事件历史，因此不声称「采纳前后对比」。"
+			}
+		},
+		"adoptions": {
+			"title": "最近采纳",
+			"subtitle": "本浏览器将学习建议采纳进该闸门的记录。采纳只预填表单——保存后才生效。",
+			"clear": "清空",
+			"noLimit": "无上限",
+			"level": {
+				"provider": "提供商级预算",
+				"key": "密钥级预算",
+				"keyModel": "密钥 · 模型预算"
+			},
+			"target": {
+				"provider": "全部密钥",
+				"key": "{{key}} · 全部模型",
+				"keyModel": "{{key}} · {{model}}"
+			},
+			"tokens": "词元",
+			"requests": "请求"
 		}
 	}
 }

@@ -1,14 +1,24 @@
 #!/usr/bin/env bash
 # local environment prepare_env hook: 启动 celer-route 实例，用 fixture 数据初始化，然后关闭
 set -uo pipefail
-SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+# .pg/hooks/local → ../../skills = .pg/skills（hook-helpers.sh 就在 src/runtime/lib 下）
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../skills" && pwd)"
 export PG_SKILLS_PATH="${PG_SKILLS_PATH:-$SELF_DIR}"
+# 手工执行（未经 pg-invoke-hook.py 注入 PG_SKILLS_PATH）时，路径错会让下面所有
+# pg_* 助手变成 "command not found"，脚本却继续跑完并「看起来成功」，最后的症状
+# 就是 provider/key 全空。这里直接 fail-fast。
+if [[ ! -f "$PG_SKILLS_PATH/src/runtime/lib/hook-helpers.sh" ]]; then
+    echo "ERROR: hook-helpers.sh not found under PG_SKILLS_PATH=$PG_SKILLS_PATH" >&2
+    echo "       请通过 .pg/skills/src/runtime/bin/pg-invoke-hook.py 调用本 hook" >&2
+    exit 1
+fi
 source "$PG_SKILLS_PATH/src/runtime/lib/hook-helpers.sh"
 trap 'pg_fail_on_error $? $LINENO' ERR
 
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"       # .pg/hooks/local/
 PARENT_HOOK_DIR="$(cd "$HOOK_DIR/.." && pwd)"                 # .pg/hooks/
 PROJECT_ROOT="$(cd "$HOOK_DIR/../../.." && pwd)"               # 项目根
+START_TIME=$(date +%s)
 if [[ -f "$PARENT_HOOK_DIR/lib/common.sh" ]]; then
     source "$PARENT_HOOK_DIR/lib/common.sh"
     pg_resolve_paths
@@ -123,8 +133,14 @@ echo "种子化环境数据..."
 SEED_RESULT=0
 python3 "$LOCAL_DIR/seed.py" "$FIXTURE_DIR" "$PORT" "$HOST" || SEED_RESULT=$?
 
+# 种子化失败必须 fail-fast：历史上这里只打 WARN，导致 provider/key 全空的
+# 环境被 prepare_env 判定为 pass，直到启动服务才发现数据缺失。
 if [ "$SEED_RESULT" -ne 0 ]; then
-    echo "WARN: seed 过程有错误（$SEED_RESULT），但已有数据已持久化"
+    pg_stop_bg "$PID_DIR/bifrost-prepare.pid" "bifrost-prepare" 2>&1 || true
+    pg_fail --category=dependency_not_ready --code=PG-E-0900 \
+        --message="fixture 种子化失败（exit $SEED_RESULT），环境数据不完整" \
+        --hint="查看上方 seed.py 输出（✗/ERROR 行）；确认 $FIXTURE_DIR 下的 fixture 与 seed.py 的 API 路由一致" \
+        --agent-recoverable=true
 fi
 
 # 关闭 celer-route
@@ -136,8 +152,8 @@ sleep 1
 
 echo "=== prepare_env 完成 ==="
 echo "  数据目录: $DATA_DIR 已就绪（config.db + logs.db）"
-echo "  fixture:  $FIXTURE_DIR 中的配置已写入"
+echo "  fixture:  $FIXTURE_DIR 中的配置已写入（provider / key / routing rule / model config）"
 echo "  仪表盘:   http://localhost:$PORT （密码保护已启用，管理员 $ADMIN_USERNAME / $ADMIN_PASSWORD）"
 
-pg_exit --status=pass --duration=$(( $(date +%s) - $(date +%s) )) \
+pg_exit --status=pass --duration=$(( $(date +%s) - START_TIME )) \
         --metadata="data_dir=\"$DATA_DIR\" port=\"$PORT\" admin_user=\"$ADMIN_USERNAME\""

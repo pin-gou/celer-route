@@ -19,7 +19,13 @@ const mocks = vi.hoisted(() => ({
 			quota: { markCount: 5, suppressedCount: 3 },
 		},
 	} as any,
+	navigate: vi.fn(),
 }));
+
+vi.mock("@tanstack/react-router", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@tanstack/react-router")>();
+	return { ...actual, useNavigate: () => mocks.navigate };
+});
 
 vi.mock("@/lib/store/apis/pluginsApi", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@/lib/store/apis/pluginsApi")>();
@@ -122,9 +128,9 @@ describe("MonitoringPanel — empty state", () => {
 		mocks.statsData = { markCount: 0, suppressedCount: 0, activeCount: 0 } as any;
 	});
 
-	it("renders an empty state message when no keys are cooling down", () => {
+	it("renders an empty state message when nothing is blocked", () => {
 		render(<MonitoringPanel />);
-		expect(screen.getByText(/no .*cooldown/i)).toBeTruthy();
+		expect(screen.getByTestId("providercooldown-incident-empty")).toBeTruthy();
 	});
 
 	it("renders zero stats cards when no cooldown activity has occurred", () => {
@@ -134,5 +140,82 @@ describe("MonitoringPanel — empty state", () => {
 		expect(screen.getByTestId("providercooldown-stats-quota-mark").textContent).toContain("0");
 		expect(screen.getByTestId("providercooldown-stats-quota-suppressed").textContent).toContain("0");
 		expect(screen.getByTestId("providercooldown-stats-active").textContent).toContain("0");
+	});
+});
+
+// ---------------------------------------------------------------------------
+// The page's central idea: gate refusals and cooling keys are two ends of one
+// incident, so they share one table ordered by time-to-lift.
+// ---------------------------------------------------------------------------
+
+const gateEntry = (overrides: Record<string, unknown> = {}) => ({
+	provider: "sensenova",
+	model: "deepseek-flash",
+	scope: "provider_model",
+	windowSeconds: 40,
+	usedTokens: 285_472,
+	usedRequests: 0,
+	tokenLimit: 270_000,
+	requestLimit: 0,
+	headroom: 0.9,
+	thresholdTokens: 216_000,
+	thresholdRequests: 0,
+	retryAfterSeconds: 28,
+	source: "provider",
+	...overrides,
+});
+
+describe("MonitoringPanel — merged incident table", () => {
+	beforeEach(() => {
+		mocks.unfreeze.mockReset();
+		mocks.navigate.mockReset();
+		mocks.stateData = [{ provider: "openai", keyId: "key-slow", keyName: "prod", expireAt: "2999-01-01T00:00:00Z", reason: "rate_limit" }];
+	});
+
+	it("lists an engaged gate and a cooling key in the same table, soonest first", () => {
+		render(<MonitoringPanel capacityUsage={[gateEntry() as never]} />);
+
+		const table = screen.getByTestId("providercooldown-incident-table");
+		// The gate lifts in 28s, the cooldown in the distant future → gate first.
+		expect(table.textContent?.indexOf("Capacity gate")).toBeLessThan(table.textContent?.indexOf("key-slow") ?? Infinity);
+		// Both mechanisms are visible as rows of one table.
+		expect(screen.getByTestId("providercooldown-incident-gate-row-sensenova-deepseek-flash")).toBeTruthy();
+		expect(screen.getByTestId("providercooldown-state-row-key-slow")).toBeTruthy();
+	});
+
+	it("leaves a gate budget that is merely near its limit out of the incident list", () => {
+		mocks.stateData = [];
+		render(<MonitoringPanel capacityUsage={[gateEntry({ retryAfterSeconds: 0 }) as never]} />);
+		// No cooldown either → nothing is blocked.
+		expect(screen.queryByTestId("providercooldown-incident-table")).toBeNull();
+		expect(screen.getByTestId("providercooldown-incident-empty")).toBeTruthy();
+	});
+
+	it("jumps to the provider's capacity tab from a gate row", () => {
+		render(<MonitoringPanel capacityUsage={[gateEntry() as never]} />);
+		fireEvent.click(screen.getByTestId("providercooldown-incident-gate-open-sensenova"));
+		expect(mocks.navigate).toHaveBeenCalledWith({
+			to: "/workspace/providers/$id",
+			params: { id: "sensenova" },
+			search: { tab: "capacity" },
+		});
+	});
+
+	it("labels every unfreeze button with the key it unfreezes", () => {
+		render(<MonitoringPanel />);
+		expect(screen.getByTestId("providercooldown-state-row-key-slow-unfreeze").getAttribute("aria-label")).toContain("prod");
+	});
+
+	it("explains the triggered → intercepted relation instead of leaving the colours unlabelled", () => {
+		render(<MonitoringPanel />);
+		const legend = screen.getByTestId("providercooldown-counter-legend").textContent ?? "";
+		expect(legend).toMatch(/refuses a request before it leaves/);
+		// The gate counter is labelled as never "triggered", because it acts first.
+		expect(screen.getByTestId("providercooldown-stats-gate-mark").closest("div")?.textContent).toContain("never");
+	});
+
+	it("shows — for the gate counter when the backend does not report it", () => {
+		render(<MonitoringPanel />);
+		expect(screen.getByTestId("providercooldown-stats-gate-mark").textContent).toBe("—");
 	});
 });

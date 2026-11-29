@@ -111,3 +111,107 @@ describe("ErrorSampleBrowser", () => {
 		expect(screen.queryByTestId("error-sample-dimension-1")).toBeNull();
 	});
 });
+/**
+ * Row-level applicability. The browser is shared with the provider config
+ * sheet, so both props are optional and the default (no props) must keep every
+ * row applicable — but a client-side 4xx is never a cooldown candidate.
+ */
+describe("ErrorSampleBrowser row applicability", () => {
+	beforeEach(() => {
+		mocks.args = [];
+		mocks.patterns = [];
+	});
+
+	it("turns a covered shape into an inert badge instead of an apply button", () => {
+		mocks.patterns = [pattern];
+		const onApply = vi.fn();
+		render(
+			<ErrorSampleBrowser
+				provider="openai"
+				onApply={onApply}
+				window="1h"
+				isApplied={(rank) => (rank === 1 ? "Rate-limit rule #1" : undefined)}
+			/>,
+		);
+
+		const badge = screen.getByTestId("error-sample-covered-1");
+		expect(badge.textContent).toBe("fragments.cooldownPolicy.errorSample.covered");
+		expect(badge.getAttribute("title")).toContain("Rate-limit rule #1");
+		expect(screen.queryByTestId("error-sample-apply-1")).toBeNull();
+	});
+
+	it("offers apply on an uncovered shape", () => {
+		mocks.patterns = [pattern];
+		render(<ErrorSampleBrowser provider="openai" onApply={() => {}} window="1h" isApplied={() => undefined} />);
+
+		expect(screen.getByTestId("error-sample-apply-1")).toBeTruthy();
+		expect(screen.queryByTestId("error-sample-covered-1")).toBeNull();
+	});
+
+	it("blocks apply on a client-side 4xx shape", () => {
+		mocks.patterns = [{ rank: 2, count: 3, status_code: 400, error_type: "invalid_request_error" }];
+		const onApply = vi.fn();
+		render(<ErrorSampleBrowser provider="openai" onApply={onApply} window="1h" />);
+
+		const badge = screen.getByTestId("error-sample-not-applicable-2");
+		expect(badge.getAttribute("title")).toContain("errorSample.notApplicableHint");
+		expect(screen.queryByTestId("error-sample-apply-2")).toBeNull();
+	});
+
+	it("keeps a status-less (message-matched) shape applicable", () => {
+		mocks.patterns = [{ rank: 3, count: 1, sample_message: "upstream overloaded" }];
+		render(<ErrorSampleBrowser provider="openai" onApply={() => {}} window="1h" />);
+
+		expect(screen.getByTestId("error-sample-apply-3")).toBeTruthy();
+	});
+
+	it("prefers the covered badge over the not-applicable one", () => {
+		mocks.patterns = [{ rank: 4, count: 1, status_code: 400, error_type: "invalid_request_error" }];
+		render(<ErrorSampleBrowser provider="openai" onApply={() => {}} window="1h" isApplied={() => "Quota-exhausted rule #1"} />);
+
+		expect(screen.getByTestId("error-sample-covered-4")).toBeTruthy();
+		expect(screen.queryByTestId("error-sample-not-applicable-4")).toBeNull();
+	});
+});
+
+/**
+ * Recency + drill-down. The API has always returned `last_seen` and
+ * `example_request_id`; the row showed neither, so "we still hit this 3 minutes
+ * ago" and "we hit this once, two days ago" looked identical — and there was no
+ * way to reach the log row behind the number.
+ */
+describe("ErrorSampleBrowser evidence drill-down", () => {
+	beforeEach(() => {
+		mocks.args = [];
+		mocks.patterns = [];
+	});
+
+	it("states when the shape last happened, relative to now", () => {
+		mocks.patterns = [{ ...pattern, last_seen: new Date(Date.now() - 5 * 60_000).toISOString() }];
+		render(<ErrorSampleBrowser provider="openai" onApply={() => {}} window="1h" />);
+
+		const lastSeen = screen.getByTestId("error-sample-last-seen-1");
+		expect(lastSeen.textContent).toContain("errorSample.lastSeen");
+		expect(lastSeen.textContent).toContain("5");
+	});
+
+	it("deep-links to the log row behind the shape", () => {
+		mocks.patterns = [{ ...pattern, example_request_id: "req-abc-123" }];
+		render(<ErrorSampleBrowser provider="openai" onApply={() => {}} window="1h" />);
+
+		const link = screen.getByTestId("error-sample-view-logs-1") as HTMLAnchorElement;
+		expect(link.getAttribute("href")).toBe("/workspace/logs/req-abc-123");
+		expect(link.textContent).toContain("errorSample.viewLogs");
+		// The request id is also in the tooltip so it survives a rotated log.
+		expect(link.getAttribute("title")).toContain("req-abc-123");
+	});
+
+	it("falls back to the provider-filtered log list when no example id exists", () => {
+		mocks.patterns = [pattern];
+		render(<ErrorSampleBrowser provider="openai" onApply={() => {}} window="1h" />);
+
+		const link = screen.getByTestId("error-sample-view-logs-1") as HTMLAnchorElement;
+		expect(link.getAttribute("href")).toBe("/workspace/logs?providers=openai");
+		expect(link.getAttribute("title")).toContain("errorSample.viewLogsFilteredHint");
+	});
+});

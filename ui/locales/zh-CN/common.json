@@ -28,15 +28,15 @@
 		"connectClientCta": "接入 AI 客户端"
 	},
 	"nav": {
-		"home": "首页",
-		"observability": "日志与监控",
-		"models": "模型",
+		"overview": "概览",
+		"observability": "可观测性",
+		"setup": "接入",
 		"mcpGateway": "MCP 网关",
 		"plugins": "插件",
-		"governance": "治理",
+		"accessControl": "访问控制",
 		"webhooks": "Webhooks",
 		"evals": "评估",
-		"settings": "设置",
+		"system": "系统",
 		"dashboard": "仪表板",
 		"llmLogs": "LLM 日志",
 		"timeline": "时间线",
@@ -48,10 +48,8 @@
 		"budgetsAndLimits": "预算与限制",
 		"routingRules": "路由规则",
 		"complexityRouter": "复杂度路由",
-		"pricingOverrides": "定价覆盖",
-		"modelSettings": "模型设置",
 		"agentSetup": "接入 AI 客户端",
-		"routing": "路由",
+		"governance": "治理",
 		"mcpCatalog": "MCP 目录",
 		"mcpLibrary": "MCP 库",
 		"authSessions": "认证会话",
@@ -60,7 +58,6 @@
 		"virtualKeys": "API Keys",
 		"clientSettings": "客户端设置",
 		"compatibility": "兼容性",
-		"caching": "缓存",
 		"security": "安全",
 		"performanceTuning": "性能调优",
 		"featureFlags": "功能开关",
@@ -71,7 +68,8 @@
 		"alerting": "告警",
 		"reports": "报表",
 		"reportsStandardPrices": "标准价格",
-		"reportsGatewayDelta": "网关偏差"
+		"reportsGatewayDelta": "网关偏差",
+		"extensions": "扩展"
 	},
 	"action": {
 		"save": "保存",
@@ -341,7 +339,22 @@
 				"low": "置信度低",
 				"medium": "置信度中",
 				"high": "置信度高"
-			}
+			},
+			"intervalOnly": "仅区间，无点估计",
+			"rangeLabel": "观测区间：{{range}} 词元",
+			"rangeBoth": "[{{lower}} – {{upper}}]",
+			"rangeUpperOnly": "至多 {{upper}}",
+			"rangeLowerOnly": "至少 {{lower}}",
+			"windowConverted": "窗口换算：{{value}}/{{from}}s ≈ {{converted}}/{{to}}s",
+			"adoptScopeLabel": "写入层级",
+			"adoptScopeModel": "仅本模型（{{model}}）",
+			"adoptScopeAll": "该密钥的全部模型",
+			"targetProvider": "写入目标：提供商级预算",
+			"targetKey": "写入目标：密钥 {{key}}（全部模型）",
+			"targetKeyModel": "写入目标：密钥 {{key}} · 模型 {{model}}",
+			"diff": "{{from}} → {{to}}",
+			"diffUnset": "无上限",
+			"dropsModelOverride": "会同时删除 {{model}} 的按模型覆盖，使密钥级上限对它生效。"
 		},
 		"capacityUsage": {
 			"title": "闸门实时水位",
@@ -353,12 +366,12 @@
 			"allModels": "全部模型",
 			"tokens": "词元",
 			"requests": "请求",
+			"noLimit": "无上限",
 			"window": "窗口 {{seconds}} 秒",
 			"sourceDefault": "默认值",
 			"sourceProvider": "本提供商",
 			"summary": "{{count}} 份预算 · {{engaged}} 份已达阈值",
 			"groupKey": "密钥 {{name}}",
-			"groupNoKey": "未绑定密钥（按提供商 / 模型）",
 			"retryAfter": "约 {{seconds}} 秒后放行",
 			"key": "密钥",
 			"limitSource": {
@@ -366,7 +379,26 @@
 				"key": "密钥覆盖",
 				"key_model": "密钥 × 模型覆盖"
 			},
-			"updatedAt": "更新于 {{time}}"
+			"updatedAt": "更新于 {{time}}",
+			"column": {
+				"key": "密钥",
+				"model": "模型",
+				"usage": "用量 / 阈值",
+				"percent": "真实 %",
+				"status": "状态",
+				"limitSource": "上限来源",
+				"remaining": "剩余"
+			},
+			"statusNormal": "正常",
+			"remainingOver": "超出 {{amount}}",
+			"dimensionTokens": "词元",
+			"dimensionRequests": "请求",
+			"filterAboveOnly": "只看超阈值",
+			"filterAboveEmpty": "当前没有达到或超过阈值的预算。",
+			"groupByKey": "按密钥分组",
+			"legend": "上限来源：默认上限 = 提供商级预算；密钥覆盖 = capacity.key_limits[key]；密钥 × 模型覆盖 = capacity.key_limits[key].models[model]。生效时取已配置的最具体一层。",
+			"summaryUnlimited": "{{count}} 份预算没有上限",
+			"statusEngaged": "拦截中"
 		},
 		"window": {
 			"label": "统计窗口",
@@ -445,7 +477,20 @@
 		"setupIncomplete": "设置清单未完成",
 		"setupStepsLeft": "还剩 {{n}} 步设置未完成。不完成这些步骤将使您的 celer-route 设置存在风险。",
 		"resumeSetup": "继续设置",
-		"releaseAvailable": "{{name}} 现已可用。"
+		"releaseAvailable": "{{name}} 现已可用。",
+		"collapseSection": "折叠「{{name}}」",
+		"expandSection": "展开「{{name}}」",
+		"expandAll": "全部展开",
+		"collapseAll": "全部折叠",
+		"noResults": "没有找到「{{query}}」",
+		"noResultsHint": "可以试试功能名、页面名或英文关键词。",
+		"settingsGroups": {
+			"access": "访问与安全",
+			"model": "模型与定价",
+			"runtime": "运行时",
+			"client": "客户端"
+		},
+		"permissionRequired": "你没有访问此页面的权限"
 	},
 	"table": {
 		"toggleColumns": "切换列",
@@ -526,6 +571,29 @@
 		"firstRunGate": {
 			"loading": "正在检查设置状态…",
 			"redirecting": "正在跳转到首次设置…"
+		}
+	},
+	"commandPalette": {
+		"title": "命令面板",
+		"description": "搜索页面、模型提供商、密钥和最近请求",
+		"open": "打开命令面板",
+		"placeholder": "搜索页面、模型提供商、密钥、请求…",
+		"empty": "没有匹配的页面、模型提供商或请求",
+		"hint": "你没有权限访问的项目不会出现在这里。",
+		"groups": {
+			"navigation": "导航",
+			"providers": "模型提供商",
+			"keys": "API 密钥",
+			"virtualKeys": "虚拟密钥",
+			"routingRules": "路由规则",
+			"plugins": "插件",
+			"logs": "最近请求"
+		},
+		"hints": {
+			"enabled": "已启用",
+			"disabled": "已停用",
+			"models_other": "{{count}} 个模型",
+			"models_one": "{{count}} 个模型"
 		}
 	}
 }

@@ -118,7 +118,8 @@
 			"advanced": "Advanced",
 			"usage": "Usage",
 			"governance": "Governance",
-			"logs": "Logs"
+			"logs": "Logs",
+			"capacity": "Capacity gate"
 		},
 		"overview": {
 			"network": "Network",
@@ -164,7 +165,23 @@
 			"modelsCount": "Models",
 			"retryPolicy": "Retry Policy",
 			"maxRetries": "Max retries",
-			"retryBackoff": "Backoff (initial / max)"
+			"retryBackoff": "Backoff (initial / max)",
+			"capacity": "Capacity gate",
+			"cooldownActiveLabel": "Cooling down now",
+			"capacityEnabledLabel": "Gate",
+			"capacityUsingDefault": "Using the plugin default",
+			"capacityEnabled": "Enabled",
+			"capacityDisabled": "Turned off",
+			"capacityScopeLabel": "Budget unit",
+			"capacityWindowLabel": "Window",
+			"capacityBudgetsLabel": "Budgets in use",
+			"capacityEngagedLabel": "Over threshold now",
+			"healthTitle": "Health",
+			"healthGate": "Gate",
+			"healthGateEngaged": "{{count}} over threshold",
+			"healthCooling": "Cooling",
+			"healthCoolingCount": "{{count}} key(s)",
+			"healthErrorRate": "24h error rate"
 		},
 		"networkTab": {
 			"endpoint": "Endpoint & Provider",
@@ -208,6 +225,12 @@
 			"cancel": "Cancel",
 			"confirm": "Delete",
 			"deleting": "Deleting..."
+		},
+		"unsavedChanges": {
+			"title": "Discard unsaved changes?",
+			"description": "This provider has unsaved edits. Switching will discard them.",
+			"stay": "Keep editing",
+			"discard": "Discard and switch"
 		},
 		"toast": {
 			"failedToDeleteProvider": "Failed to delete provider"
@@ -573,7 +596,7 @@
 			}
 		},
 		"cooldownPolicy": {
-			"description": "Per-provider cooldown rules. Quota matches take precedence over rate-limit matches; each key is cooled independently. Leave empty or disable all rules to fall back to the built-in default.",
+			"description": "Per-provider cooldown rules, applied after upstream rejects a request. Quota matches take precedence over rate-limit matches; each key is cooled independently. The space budget gate that prevents those rejections in the first place lives on the Capacity gate tab.",
 			"rate_limit": {
 				"label": "Rate-limit rule"
 			},
@@ -630,9 +653,32 @@
 			},
 			"clear": "Clear custom policy",
 			"restoreDefault": "Restore global default",
-			"restoreDefaultHint": "Clears this provider's cooldown policy, including the escalation, capacity and learning overrides.",
+			"restoreDefaultHint": "Clears this provider’s cooldown rules and TTL escalation. The capacity gate on the other tab is left untouched.",
+			"restoreDialog": {
+				"title": "Restore the global default policy?",
+				"description": "Only the overrides edited in this section are deleted; the other stability tab keeps its configuration. Review what disappears:",
+				"ruleDisabled": "turned off",
+				"rateLimit": "Rate-limit rule: {{state}} · {{count}} match(es) · TTL {{ttl}}s",
+				"quota": "Quota-exhausted rule: {{state}} · {{count}} match(es)",
+				"escalation": "Adaptive cooldown escalation: up to {{multiplier}}× the base TTL",
+				"escalationOff": "Adaptive cooldown escalation: turned off",
+				"capacity": "Capacity gate: budget unit {{scope}} · window {{window}}s",
+				"capacityOff": "Capacity gate: turned off",
+				"capacityKeyLimits": "Per-key budgets: {{keys}} key(s) carry an override, {{models}} of them per model",
+				"capacityScope": {
+					"provider": "whole provider",
+					"provider_model": "per model",
+					"key": "per key × model"
+				},
+				"learning": "Limit learning: window {{window}}s · up to {{max}} samples",
+				"learningOff": "Limit learning: turned off",
+				"nothing": "This provider has no custom policy — restoring the default changes nothing.",
+				"confirm": "Restore default",
+				"cancel": "Cancel"
+			},
 			"cancel": "Cancel",
 			"save": "Save cooldown policy",
+			"saveCapacity": "Save capacity gate",
 			"errorSample": {
 				"title": "Turn errors into rules",
 				"loading": "Loading error samples...",
@@ -641,6 +687,11 @@
 				"tryChangingWindow": "Switch to the 24-hour window to look further back.",
 				"totalErrors": "{{count}} total errors",
 				"apply": "Apply",
+				"covered": "Already covered",
+				"coveredDetail": "Already covered by {{rule}} match #{{index}}",
+				"coveredHint": "{{detail}}. Adding it again would insert a duplicate match, so the apply button is disabled.",
+				"notApplicable": "Not applicable",
+				"notApplicableHint": "Client-side parameter error — cooling a key down cannot fix it, so it should not become a cooldown rule.",
 				"windowOptions": {
 					"1h": "Last 1 hour",
 					"24h": "Last 24 hours"
@@ -649,10 +700,16 @@
 				"applyDialogDescription": "Choose which limit rule to add this error sample to as a new match:",
 				"toast": {
 					"applied": "Added error sample as a new match",
+					"alreadyCovered": "Already covered by {{rule}} match #{{index}} — no duplicate added",
+					"notApplicable": "Client-side parameter error — not added as a cooldown match",
 					"skippedInvalidStatusCode": "Skipped invalid HTTP status code from error sample (only 100–599 are accepted); the match was added by error type / code / message instead."
 				},
 				"description": "Lists the provider's current error shapes. Click “Apply” to turn one of them into a cooldown match.",
-				"updatedAt": "Updated at {{time}}"
+				"updatedAt": "Updated at {{time}}",
+				"lastSeen": "Last seen {{time}} ago",
+				"viewLogs": "View logs",
+				"viewLogsHint": "Open the log row for request {{requestId}} in a new tab.",
+				"viewLogsFilteredHint": "No example request id for this shape — opens the log list filtered to this provider."
 			},
 			"typeSelect": {
 				"selectPlaceholder": "Select a known value…",
@@ -663,6 +720,8 @@
 			"toast": {
 				"updated": "Cooldown policy updated successfully",
 				"cleared": "Reverted to the built-in default cooldown policy",
+				"restored": "Restored the previous cooldown policy",
+				"undo": "Undo",
 				"failedToUpdate": "Failed to update cooldown policy"
 			}
 		},
@@ -678,6 +737,9 @@
 			"empty": "No requests in this window.",
 			"groupCount": "{{count}} model × key groups",
 			"noKey": "(no key)",
+			"unattributedKey": "(unattributed)",
+			"unattributedKeyHint": "Failed attempts are logged without a key, so these errors cannot be attributed to one. Use “Turn errors into rules” above to drill into them by log.",
+			"unknownModel": "(unknown model)",
 			"summary": {
 				"requests": "Upstream requests",
 				"errors": "Errors",
@@ -1083,6 +1145,88 @@
 				"sessionNameDescription": "AssumeRole session name (defaults to bifrost-session).",
 				"sessionNamePlaceholder": "bifrost-session or env.AWS_SESSION_NAME"
 			}
+		},
+		"capacityGate": {
+			"title": "Capacity gate configuration",
+			"description": "Budgets checked BEFORE a request is sent. A request that would exceed the rolling window is stopped here, which is why this tab is about preventing 429s rather than reacting to them.",
+			"restoreDefaultHint": "Clears this provider’s capacity gate and limit-learning overrides. The cooldown rules on the other tab are left untouched.",
+			"learning": {
+				"adopted": "Learned limit applied to the draft",
+				"adoptedAt": {
+					"provider": "Written to the provider-level budget.",
+					"key": "Written to key {{key}} (all models).",
+					"keyModel": "Written to key {{key}} · model {{model}}."
+				}
+			}
+		}
+	},
+	"stability": {
+		"activeCooling": "key(s) cooling down",
+		"activeCoolingPending": "cooling down",
+		"activeCapacity": "budget(s) over threshold",
+		"activeCapacityPending": "over-threshold budgets",
+		"lifecycle": {
+			"request": "Request",
+			"capacity": "① Capacity gate",
+			"capacityHint": "Budget / window checks before the request is sent",
+			"upstream": "Upstream",
+			"cooldown": "② Cooldown rules",
+			"cooldownHint": "Match / TTL applied after upstream returns 429"
+		},
+		"coolingTitle": "Cooling down right now",
+		"coolingCount": "{{count}} key/model(s)",
+		"coolingLoading": "Loading cooldown state…",
+		"coolingError": "Failed to load cooldown state",
+		"coolingEmpty": "No key is cooling down for this provider right now.",
+		"coolingRemaining": "releases in ~{{seconds}}s",
+		"coolingNoKey": "(no key)",
+		"coolingAllModels": "all models",
+		"metrics": {
+			"capacity": {
+				"title": "This gate succeeds by never letting a 429 happen.",
+				"blocked": "Interceptions",
+				"blockedScope": "lifetime · this provider",
+				"blockedHint": "{{tokens}} by token budget · {{requests}} by request budget (a request over both counts in each). {{allowed}} evaluations were allowed through.",
+				"overThreshold": "At / over threshold",
+				"overThresholdScope": "live snapshot · this provider",
+				"overThresholdHint": "{{engaged}} of these budgets are being refused right now.",
+				"median": "Median budget use",
+				"medianScope": "live snapshot · {{count}} budget(s) with a limit",
+				"medianScopeEmpty": "live snapshot · no budget declares a limit",
+				"medianHint": "Median of used/threshold across budgets that declare a limit. Budgets without a limit are excluded — counting them as 0% would understate the ones that do.",
+				"budgets": "Budgets tracked",
+				"budgetsScope": "live snapshot · this provider"
+			},
+			"cooldown": {
+				"title": "A key that gets a 429 should come back.",
+				"hits": "Rule hits",
+				"hitsScope": "lifetime · this provider · rate limit + quota",
+				"suppressed": "Suppressions",
+				"suppressedScope": "lifetime · this provider",
+				"cooling": "Cooling down now",
+				"coolingScope": "live snapshot · this provider",
+				"recovery": "Recovery rate",
+				"recoveryScope": "{{recovered}} of {{marked}} marked key(s) succeeded after their last mark",
+				"recoveryHint": "Key-level: of the keys marked at least once, how many completed a request after their most recent mark. The gateway keeps no windowed event history, so a before/after comparison of the adoption is not claimed."
+			}
+		},
+		"adoptions": {
+			"title": "Recently adopted",
+			"subtitle": "Learned limits adopted into this gate from this browser. Adoption only prefills the form — save to apply.",
+			"clear": "Clear",
+			"noLimit": "no limit",
+			"level": {
+				"provider": "provider-level budget",
+				"key": "key-wide budget",
+				"keyModel": "key · model budget"
+			},
+			"target": {
+				"provider": "all keys",
+				"key": "{{key}} · all models",
+				"keyModel": "{{key}} · {{model}}"
+			},
+			"tokens": "tokens",
+			"requests": "requests"
 		}
 	}
 }

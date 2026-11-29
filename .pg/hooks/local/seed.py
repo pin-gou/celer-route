@@ -57,6 +57,12 @@ def load_fixture(name):
         return json.load(f)
 
 
+def strip_provider_name(payload):
+    payload = dict(payload)
+    payload.pop("provider", None)
+    return payload
+
+
 def seed_providers():
     data = load_fixture("fixature_providers.json")
     if not data:
@@ -83,10 +89,26 @@ def seed_providers():
         status, resp = api("POST", "/api/providers", payload)
         if status in (200, 201):
             print(f"  ✓ provider {pname}")
-        elif status == 409:
+            continue
+        if status == 409:
+            print(f"  ~ provider {pname} 已存在")
+            continue
+
+        # PUT /api/providers/{provider} 是 upsert，但不是所有 provider 都能用
+        # 同一份 payload：内置 provider（minimax / moonshot / sensenet …）本身
+        # 就是标准 provider，带 custom_provider_config 会被判定为
+        # "cannot be created on standard providers"。回退为去掉
+        # custom_provider_config 再 PUT，仍能写进 network_config.base_url。
+        fallback = strip_provider_name(payload)
+        fallback.pop("custom_provider_config", None)
+        retry_status, retry_resp = api("PUT", f"/api/providers/{pname}", fallback)
+        if retry_status in (200, 201):
+            print(f"  ✓ provider {pname}（POST 失败 {status}，已用 PUT/内置 provider 写入）")
+        elif retry_status == 409:
             print(f"  ~ provider {pname} 已存在")
         else:
-            print(f"  ✗ provider {pname}: {status} {resp.get('error', resp)}")
+            print(f"  ✗ provider {pname}: POST {status} {resp.get('error', resp)}; "
+                  f"PUT {retry_status} {retry_resp.get('error', retry_resp)}")
 
 
 def seed_keys():
@@ -258,6 +280,77 @@ def seed_proxy_config():
         pass
 
 
+def verify_seed():
+    """回读 API 校验种子数据是否真的落库。
+
+    prepare.sh 只把 seed.py 的非零退出码降级成 WARN，如果没有这一层校验，
+    种子化「静默空转」（例如 API 路由不存在 / 请求全部失败）时 prepare_env 依然
+    报 pass，直到启动服务才发现 provider / key 全是空的。这里把 fixture 预期条数
+    与 API 回读条数对比，不一致即返回非零。
+    """
+    expected = {
+        "provider": len((load_fixture("fixature_providers.json") or {}).get("providers", [])),
+        "key": len(load_fixture("fixature_keys.json") or []),
+        "routing rule": len((load_fixture("fixature_routing_rules.json") or {}).get("rules", [])),
+        "model config": len((load_fixture("fixature_model_configs.json") or {}).get("model_configs", [])),
+        "plugin": len((load_fixture("fixature_plugins.json") or {}).get("plugins", [])),
+    }
+
+    def count(path):
+        status, resp = api("GET", path)
+        if status != 200:
+            return None
+        if isinstance(resp, list):
+            return len(resp)
+        if isinstance(resp, dict):
+            for key in ("providers", "keys", "rules", "plugins", "model_configs"):
+                if isinstance(resp.get(key), list):
+                    return len(resp[key])
+            if isinstance(resp.get("data"), list):
+                return len(resp["data"])
+        return None
+
+    checks = {
+        "provider": count("/api/providers"),
+        "key": count("/api/keys"),
+        "routing rule": count("/api/governance/routing-rules"),
+        "model config": count("/api/governance/model-configs"),
+        "plugin": count("/api/plugins"),
+    }
+
+    print("=== 校验种子数据 ===")
+    failures = 0
+    for name, exp in expected.items():
+        if exp == 0:
+            continue
+        got = checks[name]
+        if got is None:
+            print(f"  ✗ {name}: 无法回读（接口不可用）")
+            failures += 1
+        elif got == 0:
+            print(f"  ✗ {name}: 期望 {exp} 条，实际 0 条")
+            failures += 1
+        elif got < exp:
+            print(f"  ~ {name}: 期望 {exp} 条，实际 {got} 条（部分失败）")
+            failures += 1
+        else:
+            print(f"  ✓ {name}: {got} 条")
+
+    # provider 被 API 接受 ≠ provider 能用：内置 provider（minimax / moonshot …）
+    # 走 POST /api/providers 会被拒绝，必须用 PUT 才能写入自定义 base_url；
+    # 而错误的自定义配置会让 provider_status 停在 error。两种情况下
+    # 列表条数都对得上，只有状态检查能发现。
+    status, resp = api("GET", "/api/providers")
+    if status == 200 and isinstance(resp, dict):
+        for p in resp.get("providers") or []:
+            pname = p.get("name")
+            pstatus = p.get("provider_status")
+            if pstatus and pstatus not in ("active", "deleted"):
+                print(f"  ✗ provider {pname}: 状态 {pstatus}（配置未生效，检查 custom_provider_config / base_url）")
+                failures += 1
+    return failures
+
+
 def main():
     print("=== 开始种子化环境 ===")
     start = time.time()
@@ -300,6 +393,11 @@ def main():
 
     elapsed = time.time() - start
     print(f"=== 种子化完成 ({elapsed:.1f}s) ===")
+
+    # 7. 回读校验：种子化空转必须表现为失败，否则 prepare_env 会假 pass
+    if verify_seed():
+        print("ERROR: 种子数据未生效（见上方 ✗ / ~ 行），环境不可用")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

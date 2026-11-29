@@ -1,28 +1,29 @@
 // @vitest-environment jsdom
 /**
- * CooldownPolicyFormFragment — provider-level cooldown policy, including the
- * three optional capabilities (escalation / capacity / learning).
+ * CooldownPolicyFormFragment — the 冷却策略 half of the provider policy.
  *
- * The contract these tests pin down:
- *   - an absent capability section means "inherit": the submitted payload must
- *     NOT contain that key (otherwise inheriting becomes overriding);
- *   - `custom` submits a fully-populated object;
+ * It owns `rate_limit` / `quota` / `escalation` only. The contract these tests
+ * pin down:
+ *   - the submitted payload must NOT contain `capacity` / `learning` — those
+ *     belong to the capacity-gate form and a save here must never rewrite them
+ *     (and never drop them either);
+ *   - `escalation` absent means "inherit": the key must not be sent;
  *   - `off` submits exactly `{ enabled: false }`;
- *   - unknown keys already stored in cooldown_policy survive a save;
- *   - editing only rate_limit/quota must not erase an existing capacity
- *     section (the regression this rewrite fixes).
+ *   - unknown keys already stored on cooldown_policy survive a save;
+ *   - "restore global default" clears ONLY this half's sections.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const mocks = vi.hoisted(() => ({
 	updateProvider: vi.fn(),
-	providerKeys: [
-		{ id: "key-1-id", name: "key-1" },
-		{ id: "key-2-id", name: "key-2" },
-	],
-	learnedLimits: [] as Array<Record<string, unknown>>,
-	models: [{ name: "gpt-4o" }, { name: "gpt-4o-mini" }] as Array<Record<string, unknown>>,
+	errorPatterns: [] as Array<Record<string, unknown>>,
+	toast: {
+		success: vi.fn(),
+		error: vi.fn(),
+		info: vi.fn(),
+		warning: vi.fn(),
+	},
 }));
 
 vi.mock("react-i18next", () => ({
@@ -31,6 +32,10 @@ vi.mock("react-i18next", () => ({
 		i18n: { language: "en", options: { ns: [] }, services: {} },
 	}),
 	initReactI18next: { type: "3rdParty", init: () => {} },
+}));
+
+vi.mock("sonner", () => ({
+	toast: mocks.toast,
 }));
 
 vi.mock("@/lib/store", () => ({
@@ -44,14 +49,8 @@ vi.mock("@/lib/store/apis/providersApi", async (importOriginal) => {
 	return {
 		...actual,
 		useUpdateProviderMutation: () => [mocks.updateProvider, { isLoading: false }],
-		useGetProviderKeysQuery: () => ({ data: mocks.providerKeys, isLoading: false, error: undefined }),
-		// The capacity card fetches the provider's model catalog to spell out the
-		// budget count and populate the per-model override picker.
-		useGetModelsQuery: () => ({
-			data: { models: mocks.models, total: mocks.models.length },
-			isLoading: false,
-			error: undefined,
-		}),
+		useGetProviderKeysQuery: () => ({ data: [], isLoading: false, error: undefined }),
+		useGetModelsQuery: () => ({ data: { models: [], total: 0 }, isLoading: false, error: undefined }),
 	};
 });
 
@@ -64,7 +63,16 @@ vi.mock("@/lib/store/apis/errorPatternsApi", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@/lib/store/apis/errorPatternsApi")>();
 	return {
 		...actual,
-		useGetErrorPatternsQuery: () => ({ data: { patterns: [], total_errors: 0 }, isLoading: false, error: undefined }),
+		useGetErrorPatternsQuery: (args: { provider: string; window: string; limit?: number }) => ({
+			data: {
+				provider: args.provider,
+				window: args.window,
+				total_errors: mocks.errorPatterns.length,
+				patterns: mocks.errorPatterns,
+			},
+			isLoading: false,
+			error: undefined,
+		}),
 	};
 });
 
@@ -81,15 +89,7 @@ vi.mock("@/lib/store/apis/pluginsApi", async (importOriginal) => {
 	return {
 		...actual,
 		useGetPluginQuery: () => ({ data: undefined }),
-		useGetLearnedLimitsQuery: () => ({
-			data: {
-				plugin: "provider-cooldown",
-				count: mocks.learnedLimits.length,
-				windowSeconds: 60,
-				limits: mocks.learnedLimits,
-			},
-			error: undefined,
-		}),
+		useGetLearnedLimitsQuery: () => ({ data: { plugin: "provider-cooldown", count: 0, windowSeconds: 60, limits: [] }, error: undefined }),
 	};
 });
 
@@ -102,6 +102,11 @@ const baseProvider = (cooldownPolicy?: CooldownPolicy): ModelProvider =>
 		provider_status: "active",
 		...(cooldownPolicy === undefined ? {} : { cooldown_policy: cooldownPolicy }),
 	}) as ModelProvider;
+
+/** Toast calls are asserted per test; a leftover call from a previous one would falsify those assertions. */
+function resetToasts() {
+	for (const fn of Object.values(mocks.toast)) fn.mockReset();
+}
 
 const RATE_LIMIT_RULE: NonNullable<CooldownPolicy["rate_limit"]> = {
 	match: [{ status_code: 429 }],
@@ -128,70 +133,17 @@ function changeTtl() {
 	fireEvent.change(screen.getByTestId("provider-cooldown-rate_limit-ttl-input"), { target: { value: "45" } });
 }
 
-function openSection(capability: "escalation" | "capacity" | "learning") {
-	fireEvent.click(screen.getByTestId(`providercooldown-${capability}-accordion-trigger`));
+function openEscalation() {
+	fireEvent.click(screen.getByTestId("providercooldown-escalation-accordion-trigger"));
 }
 
-/**
- * One aggregate estimate and one per-credential estimate for the same
- * (provider, model). The learner reports both levels because the capacity gate
- * can enforce either — and they must never be mixed.
- */
-function defaultLearnedLimits() {
-	return [
-		{
-			provider: "openai",
-			model: "gpt-4o",
-			scope: "provider_model",
-			keyName: null,
-			sampleCount: 12,
-			keyCount: 2,
-			estimatedTokenLimit: 5000,
-			windowSeconds: 60,
-			lowerBound: 4800,
-			upperBound: 5200,
-			confidence: "high",
-			requestSampleCount: 6,
-			estimatedRequestLimit: 120,
-			requestLowerBound: 100,
-			requestUpperBound: 121,
-			requestConfidence: "medium",
-			limiterDimension: "tpm",
-			firstSeen: "2026-01-01T00:00:00Z",
-			lastSeen: "2026-01-02T00:00:00Z",
-		},
-		{
-			provider: "openai",
-			model: "gpt-4o",
-			scope: "key_model",
-			keyName: "key-1",
-			sampleCount: 10,
-			keyCount: 1,
-			estimatedTokenLimit: 2000,
-			windowSeconds: 60,
-			lowerBound: 1900,
-			upperBound: 2100,
-			confidence: "medium",
-			requestSampleCount: 5,
-			estimatedRequestLimit: 20,
-			requestLowerBound: 19,
-			requestUpperBound: 21,
-			requestConfidence: "low",
-			limiterDimension: "tpm",
-			firstSeen: "2026-01-01T00:00:00Z",
-			lastSeen: "2026-01-02T00:00:00Z",
-		},
-	];
-}
-
-describe("CooldownPolicyFormFragment — capability tri-state payload", () => {
+describe("CooldownPolicyFormFragment — payload ownership", () => {
 	beforeEach(() => {
 		mocks.updateProvider.mockReset();
 		mocks.updateProvider.mockImplementation(() => ({ unwrap: () => Promise.resolve({}) }));
-		mocks.learnedLimits = defaultLearnedLimits();
 	});
 
-	it("inherits: the payload omits the capability section entirely", async () => {
+	it("inherits: the payload omits the sections this form does not own", async () => {
 		render(<CooldownPolicyFormFragment provider={baseProvider()} />);
 		changeTtl();
 
@@ -199,32 +151,13 @@ describe("CooldownPolicyFormFragment — capability tri-state payload", () => {
 
 		const policy = submittedPolicy();
 		expect(policy).not.toHaveProperty("capacity");
-		expect(policy).not.toHaveProperty("escalation");
 		expect(policy).not.toHaveProperty("learning");
+		expect(policy).not.toHaveProperty("escalation");
 	});
 
-	it("custom: submits a fully-populated capacity object", async () => {
+	it("off: submits exactly { enabled: false } for escalation", async () => {
 		render(<CooldownPolicyFormFragment provider={baseProvider()} />);
-		openSection("capacity");
-		fireEvent.click(screen.getByTestId("providercooldown-capacity-card-mode-custom"));
-		fireEvent.change(screen.getByTestId("providercooldown-capacity-token-limit"), { target: { value: "1234" } });
-
-		await save();
-
-		expect(submittedPolicy()?.capacity).toEqual({
-			enabled: true,
-			token_limit: 1234,
-			request_limit: 0,
-			window_seconds: 60,
-			headroom: 0.9,
-			scope: "provider",
-			action: "fallback",
-		});
-	});
-
-	it("off: submits exactly { enabled: false }", async () => {
-		render(<CooldownPolicyFormFragment provider={baseProvider()} />);
-		openSection("escalation");
+		openEscalation();
 		fireEvent.click(screen.getByTestId("providercooldown-escalation-card-mode-disabled"));
 
 		await save();
@@ -250,7 +183,7 @@ describe("CooldownPolicyFormFragment — capability tri-state payload", () => {
 		expect(submittedPolicy()?.future_section).toEqual({ x: 1 });
 	});
 
-	it("editing rate_limit keeps an existing capacity section", async () => {
+	it("editing the cooldown rules keeps the capacity gate and the learner untouched", async () => {
 		render(
 			<CooldownPolicyFormFragment
 				provider={baseProvider({
@@ -269,7 +202,23 @@ describe("CooldownPolicyFormFragment — capability tri-state payload", () => {
 		expect(policy?.learning).toEqual({ enabled: false });
 	});
 
-	it("editing rate_limit keeps a nested escalation.chronic block (no editor, must not be dropped)", async () => {
+	it("editing the cooldown rules keeps the `health` section (no editor exists for it)", async () => {
+		render(
+			<CooldownPolicyFormFragment
+				provider={baseProvider({
+					rate_limit: RATE_LIMIT_RULE,
+					health: { enabled: true } as never,
+				} as CooldownPolicy)}
+			/>,
+		);
+		changeTtl();
+
+		await save();
+
+		expect(submittedPolicy()?.health).toEqual({ enabled: true });
+	});
+
+	it("editing the cooldown rules keeps a nested escalation.chronic block (no editor, must not be dropped)", async () => {
 		const chronic = {
 			enabled: true,
 			success_rate_threshold: 0.3,
@@ -295,23 +244,7 @@ describe("CooldownPolicyFormFragment — capability tri-state payload", () => {
 		expect(submittedPolicy()?.escalation).toEqual({ enabled: true, max_multiplier: 4, chronic });
 	});
 
-	it("echoes an explicit { enabled: false } section back unchanged", async () => {
-		render(
-			<CooldownPolicyFormFragment
-				provider={baseProvider({
-					rate_limit: RATE_LIMIT_RULE,
-					capacity: { enabled: false },
-				})}
-			/>,
-		);
-		changeTtl();
-
-		await save();
-
-		expect(submittedPolicy()?.capacity).toEqual({ enabled: false });
-	});
-
-	it("editing rate_limit keeps rpm/tpm dimension TTLs (zod must not strip them)", async () => {
+	it("editing the cooldown rules keeps rpm/tpm dimension TTLs (zod must not strip them)", async () => {
 		render(
 			<CooldownPolicyFormFragment
 				provider={baseProvider({
@@ -350,25 +283,8 @@ describe("CooldownPolicyFormFragment — capability tri-state payload", () => {
 		expect(quota).not.toHaveProperty("tpm_ttl_seconds");
 		expect(quota.ttl_seconds).toBe(600);
 	});
-
-	it("adopting a learned limit prefills both budgets for the matching level", async () => {
-		render(
-			<CooldownPolicyFormFragment
-				provider={baseProvider({ capacity: { enabled: true, scope: "provider_model", window_seconds: 60 } } as unknown as CooldownPolicy)}
-			/>,
-		);
-		openSection("learning");
-		fireEvent.click(screen.getByTestId("providercooldown-learning-adopt-gpt-4o"));
-
-		await waitFor(() => expect(screen.getByTestId("providercooldown-capacity-token-limit")).toBeTruthy());
-		expect((screen.getByTestId("providercooldown-capacity-token-limit") as HTMLInputElement).value).toBe("5000");
-		// The request budget learned from RPM rejections is adopted too.
-		expect((screen.getByTestId("providercooldown-capacity-request-limit") as HTMLInputElement).value).toBe("120");
-
-		await save();
-		expect(submittedPolicy()?.capacity).toMatchObject({ enabled: true, token_limit: 5000, request_limit: 120 });
-	});
 });
+
 /**
  * The dimension pin: which upstream budget a match cools.
  *
@@ -487,290 +403,201 @@ describe("CooldownPolicyFormFragment — rate-limit dimension pin", () => {
 		expect(screen.queryByTestId("provider-cooldown-quota-match-0-dimension-trigger")).toBeNull();
 	});
 });
+
 /**
- * Learning levels vs the capacity gate's scope, plus the per-key limit editor.
- *
- * The learner reports two levels and the gate enforces exactly one of them, so
- * the panel must only offer the matching level: an aggregate estimate written
- * into a key-scoped gate multiplies the budget by the number of keys.
+ * Destructive clear, scoped to this half of the editor: the cooldown rules can
+ * be cleared without touching the capacity gate's hand-tuned budgets, and the
+ * dialog must list only what will actually disappear.
  */
-describe("CooldownPolicyFormFragment — learning scopes and per-key limits", () => {
+describe("CooldownPolicyFormFragment — restore default is scoped to its own sections", () => {
+	const richPolicy = {
+		rate_limit: { match: [{ status_code: 429 }, { status_code: 503 }], match_mode: "any", ttl_seconds: 25 },
+		quota: {
+			match: [{ status_code: 429, message_contains: ["insufficient_quota"] }],
+			match_mode: "any",
+			ttl_seconds: 600,
+		},
+		capacity: {
+			enabled: true,
+			scope: "key",
+			window_seconds: 60,
+			key_limits: {
+				"key-1": { token_limit: 500, models: { "gpt-4o": { token_limit: 50 } } },
+				"key-2": { request_limit: 20 },
+			},
+		},
+		escalation: { enabled: true, max_multiplier: 4 },
+		learning: { enabled: true, window_seconds: 60, max_samples: 50 },
+	} as unknown as CooldownPolicy;
+
 	beforeEach(() => {
 		mocks.updateProvider.mockReset();
 		mocks.updateProvider.mockImplementation(() => ({ unwrap: () => Promise.resolve({}) }));
-		mocks.learnedLimits = defaultLearnedLimits();
+		resetToasts();
 	});
 
-	it("provider scope explains that there is no adoptable estimate", () => {
-		render(
-			<CooldownPolicyFormFragment
-				provider={baseProvider({ capacity: { enabled: true, scope: "provider", token_limit: 1000 } } as unknown as CooldownPolicy)}
-			/>,
-		);
-		openSection("learning");
+	it("lists only the cooldown-owned sections before doing anything", () => {
+		render(<CooldownPolicyFormFragment provider={baseProvider(richPolicy)} />);
 
-		expect(screen.getByTestId("providercooldown-learning-scope-provider-hint")).toBeTruthy();
-		expect(screen.queryByTestId("providercooldown-learning-adopt-gpt-4o")).toBeNull();
+		fireEvent.click(screen.getByTestId("provider-cooldown-clear-button"));
+
+		// Nothing is written until the operator confirms.
+		expect(mocks.updateProvider).not.toHaveBeenCalled();
+
+		const dialog = screen.getByTestId("provider-cooldown-clear-dialog");
+		const text = dialog.textContent ?? "";
+		// 2 rate-limit matches / TTL 25s, quota rule, escalation multiplier.
+		expect(text).toContain("restoreDialog.rateLimit");
+		expect(text).toContain("25");
+		expect(text).toContain("restoreDialog.quota");
+		expect(text).toContain("restoreDialog.escalation");
+		// The capacity gate belongs to the other form — listing it would
+		// describe a deletion that is not going to happen.
+		expect(text).not.toContain("restoreDialog.capacity");
+		expect(text).not.toContain("restoreDialog.learning");
 	});
 
-	it("key scope adopts a per-credential estimate into that key, not the shared default", async () => {
-		render(
-			<CooldownPolicyFormFragment
-				provider={baseProvider({ capacity: { enabled: true, scope: "key", window_seconds: 60 } } as unknown as CooldownPolicy)}
-			/>,
-		);
-		openSection("learning");
+	it("keeps the policy untouched when the dialog is cancelled", () => {
+		render(<CooldownPolicyFormFragment provider={baseProvider(richPolicy)} />);
 
-		// The aggregate row is not offered under a key-scoped gate.
-		expect(screen.queryByTestId("providercooldown-learning-suggestion-gpt-4o")).toBeNull();
-		expect(screen.getByTestId("providercooldown-learning-suggestion-key-1|gpt-4o")).toBeTruthy();
+		fireEvent.click(screen.getByTestId("provider-cooldown-clear-button"));
+		fireEvent.click(screen.getByTestId("provider-cooldown-clear-cancel"));
 
-		fireEvent.click(screen.getByTestId("providercooldown-learning-adopt-key-1|gpt-4o"));
+		expect(mocks.updateProvider).not.toHaveBeenCalled();
+		expect(screen.queryByTestId("provider-cooldown-clear-dialog")).toBeNull();
+	});
 
-		await waitFor(() => expect(screen.getByTestId("providercooldown-capacity-key-limit-token-key-1")).toBeTruthy());
-		// The estimate belongs to key-1, so it lands on key-1's override.
-		expect((screen.getByTestId("providercooldown-capacity-key-limit-token-key-1") as HTMLInputElement).value).toBe("2000");
-		expect((screen.getByTestId("providercooldown-capacity-key-limit-request-key-1") as HTMLInputElement).value).toBe("20");
-		// The shared default is untouched: adopting one key's budget must not
-		// grant every other key the same number.
-		expect((screen.getByTestId("providercooldown-capacity-token-limit") as HTMLInputElement).value).toBe("");
-		expect((screen.getByTestId("providercooldown-capacity-key-limit-token-key-2") as HTMLInputElement).value).toBe("");
+	it("clears only its own sections and leaves the capacity gate written back", async () => {
+		render(<CooldownPolicyFormFragment provider={baseProvider(richPolicy)} />);
 
-		await save();
-		expect(submittedPolicy()?.capacity).toMatchObject({
-			enabled: true,
-			scope: "key",
-			key_limits: { "key-1": { token_limit: 2000, request_limit: 20 } },
+		fireEvent.click(screen.getByTestId("provider-cooldown-clear-button"));
+		fireEvent.click(screen.getByTestId("provider-cooldown-clear-confirm"));
+
+		await waitFor(() => expect(mocks.updateProvider).toHaveBeenCalledTimes(1));
+		// The remaining object — NOT null — so the gate's per-key budgets and
+		// the learner survive a cooldown reset.
+		expect((mocks.updateProvider.mock.calls[0][0] as { cooldown_policy: unknown }).cooldown_policy).toEqual({
+			capacity: richPolicy.capacity,
+			learning: richPolicy.learning,
 		});
-		expect((submittedPolicy()?.capacity as Record<string, unknown>).token_limit).toBeUndefined();
+
+		const successCall = mocks.toast.success.mock.calls.at(-1) as [string, { action?: { label: string; onClick: () => void } }];
+		expect(successCall[1]?.action?.label).toBe("fragments.cooldownPolicy.toast.undo");
+
+		successCall[1].action?.onClick();
+
+		await waitFor(() => expect(mocks.updateProvider).toHaveBeenCalledTimes(2));
+		// Undo restores the whole snapshot, not just this form's sections.
+		expect((mocks.updateProvider.mock.calls[1][0] as { cooldown_policy: unknown }).cooldown_policy).toEqual(richPolicy);
 	});
 
-	it("per-key overrides are editable and an emptied field removes the entry", async () => {
-		render(
-			<CooldownPolicyFormFragment
-				provider={baseProvider({
-					capacity: {
-						enabled: true,
-						scope: "key",
-						token_limit: 1000,
-						key_limits: { "key-1": { token_limit: 5 } },
-					},
-				} as unknown as CooldownPolicy)}
-			/>,
-		);
-		openSection("capacity");
-
-		await waitFor(() => expect(screen.getByTestId("providercooldown-capacity-key-limit-token-key-1")).toBeTruthy());
-		expect((screen.getByTestId("providercooldown-capacity-key-limit-token-key-1") as HTMLInputElement).value).toBe("5");
-		// A key without an override starts blank (= inherit).
-		expect((screen.getByTestId("providercooldown-capacity-key-limit-token-key-2") as HTMLInputElement).value).toBe("");
-
-		fireEvent.change(screen.getByTestId("providercooldown-capacity-key-limit-token-key-2"), { target: { value: "50" } });
-		fireEvent.change(screen.getByTestId("providercooldown-capacity-key-limit-token-key-1"), { target: { value: "" } });
-
-		await save();
-		expect((submittedPolicy()?.capacity as Record<string, unknown>).key_limits).toEqual({ "key-2": { token_limit: 50 } });
-	});
-
-	it("shows the request estimate when the token estimate is still missing", async () => {
-		mocks.learnedLimits = [
-			{
-				provider: "openai",
-				model: "gpt-4o",
-				scope: "provider_model",
-				keyName: null,
-				sampleCount: 0,
-				keyCount: 2,
-				estimatedTokenLimit: null,
-				windowSeconds: 60,
-				lowerBound: null,
-				upperBound: null,
-				confidence: "insufficient",
-				requestSampleCount: 8,
-				estimatedRequestLimit: 120,
-				requestLowerBound: 100,
-				requestUpperBound: 121,
-				requestConfidence: "high",
-				limiterDimension: "rpm",
-				firstSeen: "2026-01-01T00:00:00Z",
-				lastSeen: "2026-01-02T00:00:00Z",
-			},
-		];
-		render(
-			<CooldownPolicyFormFragment
-				provider={baseProvider({ capacity: { enabled: true, scope: "provider_model", window_seconds: 60 } } as unknown as CooldownPolicy)}
-			/>,
-		);
-		openSection("learning");
-
-		expect(screen.getByTestId("providercooldown-learning-token-gpt-4o").textContent).toContain(
-			"cooldownCapability.learning.noTokenEstimate",
-		);
-		expect(screen.getByTestId("providercooldown-learning-request-gpt-4o").textContent).toContain(
-			"cooldownCapability.learning.requestEstimate",
-		);
-		// The request budget alone is still adoptable.
-		const adopt = screen.getByTestId("providercooldown-learning-adopt-gpt-4o") as HTMLButtonElement;
-		expect(adopt.disabled).toBe(false);
-	});
-
-	it("disables adopt when neither budget has an estimate", () => {
-		mocks.learnedLimits = [
-			{
-				provider: "openai",
-				model: "gpt-4o",
-				scope: "provider_model",
-				keyName: null,
-				sampleCount: 1,
-				keyCount: 1,
-				estimatedTokenLimit: null,
-				windowSeconds: 60,
-				lowerBound: null,
-				upperBound: null,
-				confidence: "insufficient",
-				requestSampleCount: 1,
-				estimatedRequestLimit: null,
-				requestLowerBound: null,
-				requestUpperBound: null,
-				requestConfidence: "insufficient",
-				limiterDimension: "unknown",
-				firstSeen: "2026-01-01T00:00:00Z",
-				lastSeen: "2026-01-02T00:00:00Z",
-			},
-		];
-		render(
-			<CooldownPolicyFormFragment
-				provider={baseProvider({ capacity: { enabled: true, scope: "provider_model", window_seconds: 60 } } as unknown as CooldownPolicy)}
-			/>,
-		);
-		openSection("learning");
-
-		const adopt = screen.getByTestId("providercooldown-learning-adopt-gpt-4o") as HTMLButtonElement;
-		expect(adopt.disabled).toBe(true);
-	});
-
-	it("strips per-key overrides when the scope is not key", async () => {
+	it("sends null when nothing else was stored", async () => {
 		render(
 			<CooldownPolicyFormFragment
 				provider={baseProvider({
 					rate_limit: RATE_LIMIT_RULE,
-					capacity: {
-						enabled: true,
-						scope: "provider_model",
-						token_limit: 1000,
-						key_limits: { "key-1": { token_limit: 5 } },
-					},
+					escalation: { enabled: true, max_multiplier: 2 },
 				} as unknown as CooldownPolicy)}
 			/>,
 		);
-		changeTtl();
 
-		await save();
-		// The backend rejects key_limits under any other scope, so the payload
-		// must not carry them even when an older config stored some.
-		expect(submittedPolicy()?.capacity).not.toHaveProperty("key_limits");
+		fireEvent.click(screen.getByTestId("provider-cooldown-clear-button"));
+		fireEvent.click(screen.getByTestId("provider-cooldown-clear-confirm"));
+
+		await waitFor(() => expect(mocks.updateProvider).toHaveBeenCalledTimes(1));
+		expect((mocks.updateProvider.mock.calls[0][0] as { cooldown_policy: unknown }).cooldown_policy).toBeNull();
+	});
+
+	it("says the section is empty when only the other half is configured", () => {
+		render(
+			<CooldownPolicyFormFragment
+				provider={baseProvider({ capacity: { enabled: true, token_limit: 100 } } as unknown as CooldownPolicy)}
+			/>,
+		);
+
+		fireEvent.click(screen.getByTestId("provider-cooldown-clear-button"));
+
+		const dialog = screen.getByTestId("provider-cooldown-clear-dialog");
+		expect(dialog.textContent).toContain("restoreDialog.nothing");
 	});
 });
+
 /**
- * The capacity gate's budget unit multiplies the limit, and the per-model
- * override is the narrowest of three layers. Both are easy to misread, so the
- * UI has to state the consequence and keep the override on the credential it
- * belongs to.
+ * Applying an error shape twice used to insert an exact duplicate and report
+ * success; client-side 4xx shapes were offered with the same prominent button
+ * even though cooling a key cannot fix a malformed request. Both are now
+ * expressed on the row itself, not only in the toast.
  */
-describe("CooldownPolicyFormFragment — budget unit preview and per-model overrides", () => {
+describe("CooldownPolicyFormFragment — error shape coverage", () => {
+	const pattern = (overrides: Record<string, unknown> = {}) => ({
+		rank: 1,
+		count: 12,
+		status_code: 429,
+		error_type: "rate_limit_error",
+		error_code: "EndpointRPMExceeded",
+		sample_message: "rpm exhausted",
+		...overrides,
+	});
+
 	beforeEach(() => {
 		mocks.updateProvider.mockReset();
 		mocks.updateProvider.mockImplementation(() => ({ unwrap: () => Promise.resolve({}) }));
-		mocks.learnedLimits = [];
-		mocks.models = [{ name: "gpt-4o" }, { name: "gpt-4o-mini" }];
+		mocks.errorPatterns = [];
+		resetToasts();
 	});
 
-	it("spells out the budget count and the aggregate limit", () => {
-		const { unmount } = render(
-			<CooldownPolicyFormFragment
-				provider={baseProvider({
-					capacity: { enabled: true, scope: "key", token_limit: 1000, request_limit: 10, window_seconds: 60 },
-				} as unknown as CooldownPolicy)}
-			/>,
-		);
-		openSection("capacity");
+	it("marks a shape already covered by the seeded 429 match", () => {
+		mocks.errorPatterns = [pattern()];
+		render(<CooldownPolicyFormFragment provider={baseProvider()} />);
 
-		// 2 keys × 2 models = 4 budgets; 1,000 tokens each = 4,000 aggregate.
-		const preview = screen.getByTestId("providercooldown-capacity-scope-preview");
-		expect(preview.textContent).toContain("4");
-		const total = screen.getByTestId("providercooldown-capacity-scope-total");
-		expect(total.textContent).toContain("4,000");
-		expect(total.textContent).toContain("40");
-		unmount();
-
-		// Under the whole-provider unit the multiplier disappears.
-		render(
-			<CooldownPolicyFormFragment
-				provider={baseProvider({
-					capacity: { enabled: true, scope: "provider", token_limit: 1000, request_limit: 10, window_seconds: 60 },
-				} as unknown as CooldownPolicy)}
-			/>,
-		);
-		openSection("capacity");
-		expect(screen.getByTestId("providercooldown-capacity-scope-preview").textContent).toContain("1");
-		const singleTotal = screen.getByTestId("providercooldown-capacity-scope-total");
-		expect(singleTotal.textContent).toContain("1,000");
-		expect(singleTotal.textContent).not.toContain("4,000");
+		// The default (no stored policy) form seeds rate_limit match [429],
+		// which already swallows every 429 shape.
+		expect(screen.getByTestId("error-sample-covered-1").textContent).toContain("errorSample.covered");
+		expect(screen.queryByTestId("error-sample-apply-1")).toBeNull();
 	});
 
-	it("edits a per-model override inside a credential and submits it nested", async () => {
-		render(
-			<CooldownPolicyFormFragment
-				provider={baseProvider({
-					capacity: {
-						enabled: true,
-						scope: "key",
-						token_limit: 1000,
-						key_limits: { "key-1": { token_limit: 500 } },
-					},
-				} as unknown as CooldownPolicy)}
-			/>,
-		);
-		openSection("capacity");
+	it("offers apply for a 5xx shape that no rule covers yet", () => {
+		mocks.errorPatterns = [pattern({ status_code: 503, error_type: "overloaded_error", error_code: undefined })];
+		render(<CooldownPolicyFormFragment provider={baseProvider()} />);
 
-		await waitFor(() => expect(screen.getByTestId("providercooldown-capacity-key-model-add-key-1")).toBeTruthy());
-		fireEvent.click(screen.getByTestId("providercooldown-capacity-key-model-add-key-1"));
-
-		const tokenInput = screen.getByTestId("providercooldown-capacity-key-model-token-key-1-gpt-4o") as HTMLInputElement;
-		// Seeded from the credential-level value, so the operator edits a real
-		// baseline instead of an empty entry.
-		expect(tokenInput.value).toBe("500");
-		fireEvent.change(tokenInput, { target: { value: "50" } });
-
-		await save();
-		expect((submittedPolicy()?.capacity as Record<string, unknown>).key_limits).toEqual({
-			"key-1": { token_limit: 500, models: { "gpt-4o": { token_limit: 50 } } },
-		});
+		expect(screen.getByTestId("error-sample-apply-1")).toBeTruthy();
+		expect(screen.queryByTestId("error-sample-covered-1")).toBeNull();
 	});
 
-	it("removing a per-model override keeps the credential-level limits", async () => {
-		render(
-			<CooldownPolicyFormFragment
-				provider={baseProvider({
-					capacity: {
-						enabled: true,
-						scope: "key",
-						token_limit: 1000,
-						key_limits: {
-							"key-1": { token_limit: 500, models: { "gpt-4o": { token_limit: 50 } } },
-						},
-					},
-				} as unknown as CooldownPolicy)}
-			/>,
-		);
-		openSection("capacity");
+	it("does not offer apply for a client-side parameter error", () => {
+		mocks.errorPatterns = [pattern({ status_code: 400, error_type: "invalid_request_error", error_code: "invalid_parameter" })];
+		render(<CooldownPolicyFormFragment provider={baseProvider()} />);
 
-		await waitFor(() => expect(screen.getByTestId("providercooldown-capacity-key-model-remove-key-1-gpt-4o")).toBeTruthy());
-		fireEvent.click(screen.getByTestId("providercooldown-capacity-key-model-remove-key-1-gpt-4o"));
+		expect(screen.getByTestId("error-sample-not-applicable-1")).toBeTruthy();
+		expect(screen.queryByTestId("error-sample-apply-1")).toBeNull();
+	});
 
-		await save();
-		expect((submittedPolicy()?.capacity as Record<string, unknown>).key_limits).toEqual({
-			"key-1": { token_limit: 500 },
-		});
+	it("re-checks coverage at write time so a stale row cannot add a duplicate", async () => {
+		mocks.errorPatterns = [
+			pattern({ status_code: 503, error_type: "overloaded_error", error_code: undefined, sample_message: "overloaded" }),
+		];
+		render(<CooldownPolicyFormFragment provider={baseProvider()} />);
+
+		// The row is applicable when the list renders (the seeded rule only has
+		// [429])…
+		fireEvent.click(screen.getByTestId("error-sample-apply-1"));
+		await waitFor(() => expect(screen.getByTestId("error-sample-apply-dialog-rate_limit")).toBeTruthy());
+
+		// …but between opening the dialog and confirming, the rule gained a
+		// match that already covers the shape. That is exactly the state a stale
+		// list describes, and the write-time guard must catch it instead of
+		// appending a duplicate.
+		fireEvent.click(screen.getByTestId("provider-cooldown-rate_limit-match-0-edit"));
+		await waitFor(() => expect(screen.getByTestId("provider-cooldown-rate_limit-match-0-status-code")).toBeTruthy());
+		fireEvent.change(screen.getByTestId("provider-cooldown-rate_limit-match-0-status-code"), { target: { value: "503" } });
+		fireEvent.click(screen.getByTestId("provider-cooldown-rate_limit-match-0-dialog-done"));
+
+		fireEvent.click(screen.getByTestId("error-sample-apply-dialog-rate_limit"));
+
+		await waitFor(() => expect(mocks.toast.info).toHaveBeenCalled());
+		expect((mocks.toast.info.mock.calls.at(-1)?.[0] as string) ?? "").toContain("errorSample.toast.alreadyCovered");
+		expect(mocks.toast.success).not.toHaveBeenCalledWith("fragments.cooldownPolicy.errorSample.toast.applied");
+		// Only the seeded match exists — nothing was appended.
+		expect(screen.queryByTestId("provider-cooldown-rate_limit-match-1")).toBeNull();
 	});
 });

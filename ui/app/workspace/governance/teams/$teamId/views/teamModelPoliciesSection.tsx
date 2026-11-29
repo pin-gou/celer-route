@@ -146,7 +146,7 @@ export default function TeamModelPoliciesSection({ teamID }: TeamModelPoliciesSe
 					{error ? (
 						<p className="text-destructive text-sm">{getErrorMessage(error)}</p>
 					) : isLoading ? (
-						<p className="text-muted-foreground text-sm">{t("loading")}</p>
+						<p className="text-muted-foreground text-sm">{t("common:state.loading")}</p>
 					) : policies.length === 0 ? (
 						<p className="text-muted-foreground text-sm" data-testid="team-model-policies-empty">
 							{t("teams.teamPolicies.empty")}

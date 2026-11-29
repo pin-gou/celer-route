@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -763,5 +764,101 @@ func TestGetStats_PerKeyAlwaysPresent(t *testing.T) {
 	}
 	if body := string(ctx.Response.Body()); !strings.Contains(body, `"per_key":{}`) {
 		t.Fatalf("expected an empty per_key object, got %s", body)
+	}
+}
+
+// -----------------------------------------------------------------------------
+// getStats — capacity (the gate's own counters)
+// -----------------------------------------------------------------------------
+
+// TestGetStats_CapacityAlwaysPresent pins that the capacity block is emitted
+// on a fresh process with zeros — the UI renders "0 interceptions" only when
+// the plugin really reports zero, so an absent field would be ambiguous.
+func TestGetStats_CapacityAlwaysPresent(t *testing.T) {
+	plugin := providercooldown.NewPlugin(nil)
+	defer plugin.Cleanup()
+
+	h := newCooldownHandlerWithPlugin(plugin)
+	ctx := newCooldownCtx(nil)
+	h.getStats(ctx)
+
+	if got := ctx.Response.StatusCode(); got != fasthttp.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", got, ctx.Response.Body())
+	}
+	var resp cooldownStatsResponse
+	if err := json.Unmarshal(ctx.Response.Body(), &resp); err != nil {
+		t.Fatalf("unmarshal stats: %v body=%s", err, ctx.Response.Body())
+	}
+	if resp.Capacity.MarkCount != 0 || resp.Capacity.AllowedCount != 0 {
+		t.Fatalf("fresh plugin must report zero capacity counters, got %+v", resp.Capacity)
+	}
+	if resp.Capacity.PerProvider == nil {
+		t.Fatalf("capacity.per_provider must be an empty object, got null: %s", ctx.Response.Body())
+	}
+}
+
+// TestGetStats_IncludesCapacityInterceptions drives one REAL gate refusal
+// through the plugin hooks and asserts the handler surfaces it under
+// capacity.per_provider[provider], with the provider-keyed map rewritten to
+// string keys. This is the wire contract the provider detail page reads.
+func TestGetStats_IncludesCapacityInterceptions(t *testing.T) {
+	plugin := providercooldown.NewPlugin(nil)
+	defer plugin.Cleanup()
+	if err := plugin.Init(map[string]any{
+		"capacity": map[string]any{
+			"enabled":        true,
+			"token_limit":    100,
+			"headroom":       1.0,
+			"window_seconds": 60,
+		},
+	}); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	// Spend the budget: one terminal request carrying 100 tokens.
+	resp := &schemas.BifrostResponse{
+		ChatResponse: &schemas.BifrostChatResponse{
+			Usage: &schemas.BifrostLLMUsage{TotalTokens: 100},
+			ExtraFields: schemas.BifrostResponseExtraFields{
+				RequestType: schemas.ChatCompletionRequest,
+				RoutingInfo: schemas.RoutingInfo{Provider: schemas.OpenAI, Model: "gpt-4o"},
+			},
+		},
+	}
+	recordCtx := schemas.NewBifrostContext(nil, time.Time{})
+	if _, _, err := plugin.PostLLMHook(recordCtx, resp, nil); err != nil {
+		t.Fatalf("PostLLMHook: %v", err)
+	}
+
+	// The next attempt must be refused by the gate.
+	hookCtx := schemas.NewBifrostContext(nil, time.Time{})
+	hookCtx.SetValue(schemas.BifrostContextKeyProviderKeys, map[schemas.ModelProvider][]schemas.Key{
+		schemas.OpenAI: {{ID: "key-1"}},
+	})
+	req := &schemas.BifrostRequest{ChatRequest: &schemas.BifrostChatRequest{Provider: schemas.OpenAI, Model: "gpt-4o"}}
+	if _, sc, err := plugin.PreProviderHook(hookCtx, req); err != nil || sc == nil {
+		t.Fatalf("expected a capacity short-circuit, got sc=%v err=%v", sc, err)
+	}
+
+	h := newCooldownHandlerWithPlugin(plugin)
+	ctx := newCooldownCtx(nil)
+	h.getStats(ctx)
+
+	var stats cooldownStatsResponse
+	if err := json.Unmarshal(ctx.Response.Body(), &stats); err != nil {
+		t.Fatalf("unmarshal stats: %v body=%s", err, ctx.Response.Body())
+	}
+	if got, want := stats.Capacity.MarkCount, uint64(1); got != want {
+		t.Fatalf("capacity.mark_count = %d, want %d (body=%s)", got, want, ctx.Response.Body())
+	}
+	if got, want := stats.Capacity.TokenMarkCount, uint64(1); got != want {
+		t.Fatalf("capacity.token_mark_count = %d, want %d", got, want)
+	}
+	row, ok := stats.Capacity.PerProvider["openai"]
+	if !ok {
+		t.Fatalf("capacity.per_provider has no openai row: %s", ctx.Response.Body())
+	}
+	if row.MarkCount != 1 {
+		t.Fatalf("capacity.per_provider.openai.mark_count = %d, want 1", row.MarkCount)
 	}
 }

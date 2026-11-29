@@ -20,12 +20,16 @@ const EXPECTED_NAMESPACES = [
 	"webhooks",
 	"oauth-grants",
 	"model-catalog",
+	"onboarding",
+	"login",
+	"home",
+	"agent-setup",
 ];
 
 describe("i18n namespace sanity", () => {
 	const languages = ["en", "zh-CN"];
 
-	it.each(languages)("should have exactly 15 namespace files for %s", (lang) => {
+	it.each(languages)("should have exactly the expected namespace files for %s", (lang) => {
 		const langDir = path.join(LOCALES_DIR, lang);
 
 		expect(fs.existsSync(langDir), `Locale directory for "${lang}" should exist at ${langDir}`).toBe(true);
@@ -35,10 +39,9 @@ describe("i18n namespace sanity", () => {
 			.filter((f) => f.endsWith(".json"))
 			.sort();
 
-		expect(
-			files.length,
-			`Expected 15 namespace files in ${langDir} but found ${files.length} (TDD red phase — new namespaces not yet created)`,
-		).toBe(15);
+		expect(files.length, `Expected ${EXPECTED_NAMESPACES.length} namespace files in ${langDir} but found ${files.length}`).toBe(
+			EXPECTED_NAMESPACES.length,
+		);
 
 		// Verify each expected namespace file exists
 		for (const ns of EXPECTED_NAMESPACES) {
@@ -65,7 +68,7 @@ describe("i18n namespace sanity", () => {
 		expect(enFiles).toEqual(zhFiles);
 	});
 
-	it("should only contain the expected 15 namespaces (no extra files)", () => {
+	it("should only contain the expected namespaces (no extra files)", () => {
 		const enDir = path.join(LOCALES_DIR, "en");
 
 		expect(fs.existsSync(enDir), `en locale directory should exist at ${enDir}`).toBe(true);
@@ -76,6 +79,6 @@ describe("i18n namespace sanity", () => {
 			.map((f) => f.replace(/\.json$/, ""))
 			.sort();
 
-		expect(files).toEqual(EXPECTED_NAMESPACES.sort());
+		expect(files).toEqual([...EXPECTED_NAMESPACES].sort());
 	});
 });

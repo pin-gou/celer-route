@@ -15,14 +15,16 @@ test.describe('Config Settings', () => {
 
     test('should navigate to caching config', async ({ configSettingsPage }) => {
       await configSettingsPage.goto('caching')
-      // Caching page exists - verify page loaded
-      await expect(configSettingsPage.page.getByRole('heading', { name: /Caching/i })).toBeVisible()
+      // The page heading is "Local Cache" — caching has a local and a semantic
+      // backend, and the page title names the one it configures.
+      await expect(configSettingsPage.page.getByRole('heading', { name: /Local Cache/i })).toBeVisible()
     })
 
     test('should navigate to logging config', async ({ configSettingsPage }) => {
       await configSettingsPage.goto('logging')
       await expect(configSettingsPage.saveBtn).toBeVisible()
-      await expect(configSettingsPage.page.getByRole('heading', { name: /Logging/i })).toBeVisible()
+      // Page heading is "Logs Settings" (nav label), not the older "Logging".
+      await expect(configSettingsPage.page.getByRole('heading', { name: /Logs Settings/i })).toBeVisible()
     })
 
     test('should navigate to security config', async ({ configSettingsPage }) => {
@@ -40,7 +42,9 @@ test.describe('Config Settings', () => {
     test('should navigate to pricing config', async ({ configSettingsPage }) => {
       await configSettingsPage.goto('pricing-config')
       await expect(configSettingsPage.saveBtn).toBeVisible()
-      await expect(configSettingsPage.page.getByRole('heading', { name: /Pricing/i })).toBeVisible()
+      // pricing-config renders the model-settings view, whose heading is
+      // "Model Settings" (pricing datasheet + sync intervals + routing depth).
+      await expect(configSettingsPage.page.getByRole('heading', { name: /Model Settings/i })).toBeVisible()
     })
 
     test('should navigate to MCP settings', async ({ configSettingsPage }) => {
@@ -522,7 +526,9 @@ test.describe('Config Settings', () => {
     })
 
     test('should display pricing config settings', async ({ configSettingsPage }) => {
-      await expect(configSettingsPage.page.getByRole('heading', { name: /Pricing/i })).toBeVisible()
+      // pricing-config renders the model-settings view, whose heading is
+      // "Model Settings" (pricing datasheet + sync intervals + routing depth).
+      await expect(configSettingsPage.page.getByRole('heading', { name: /Model Settings/i })).toBeVisible()
     })
   })
 
@@ -541,7 +547,7 @@ test.describe('Config Settings', () => {
     })
 
     test('should display caching settings', async ({ configSettingsPage }) => {
-      await expect(configSettingsPage.page.getByRole('heading', { name: /Caching/i })).toBeVisible()
+      await expect(configSettingsPage.page.getByRole('heading', { name: /Local Cache/i })).toBeVisible()
     })
   })
 })

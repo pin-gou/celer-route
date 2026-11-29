@@ -144,6 +144,12 @@ func (h *CooldownHandler) getState(ctx *fasthttp.RequestCtx) {
 // "<provider>::"), mirroring the keys the plugin uses internally. It is
 // always emitted (an empty object, never null) so clients can iterate it
 // unconditionally.
+//
+// Capacity is the CAPACITY GATE's own lifetime counters (refusals split by the
+// budget that tripped, plus the evaluations that were allowed through). It is
+// a separate block from MarkCount on purpose: MarkCount counts cooldowns
+// applied AFTER an upstream 429, Capacity counts requests stopped BEFORE they
+// were sent. Always emitted, zero-valued on a fresh process.
 type cooldownStatsResponse struct {
 	Plugin                string                                                      `json:"plugin"`
 	MarkCount             uint64                                                      `json:"mark_count"`
@@ -156,6 +162,36 @@ type cooldownStatsResponse struct {
 	PerProviderScopeKey   map[string]providercooldown.ProviderKindCounters            `json:"per_provider_scope_key,omitempty"`
 	PerProviderScopeModel map[string]providercooldown.ProviderKindCounters            `json:"per_provider_scope_model,omitempty"`
 	PerKey                map[string]providercooldown.PerKeyStats                     `json:"per_key"`
+	Capacity              cooldownCapacityCountersResponse                            `json:"capacity"`
+}
+
+// cooldownCapacityCountersResponse is the wire shape of the gate's counters.
+// The dimension totals live in the flat fields (so a client that only wants
+// "how many did the gate stop" reads one number) and per_provider repeats the
+// same four counters per provider. per_provider is always an object.
+type cooldownCapacityCountersResponse struct {
+	MarkCount        uint64                                               `json:"mark_count"`
+	TokenMarkCount   uint64                                               `json:"token_mark_count"`
+	RequestMarkCount uint64                                               `json:"request_mark_count"`
+	AllowedCount     uint64                                               `json:"allowed_count"`
+	PerProvider      map[string]providercooldown.CapacityProviderCounters `json:"per_provider"`
+}
+
+// capacityCountersResponse converts the plugin's rollup into the wire shape,
+// rewriting the ModelProvider-keyed map into a string-keyed one (same rule as
+// per_provider above).
+func capacityCountersResponse(c providercooldown.CapacityCounters) cooldownCapacityCountersResponse {
+	perProvider := make(map[string]providercooldown.CapacityProviderCounters, len(c.PerProvider))
+	for provider, row := range c.PerProvider {
+		perProvider[string(provider)] = row
+	}
+	return cooldownCapacityCountersResponse{
+		MarkCount:        c.MarkCount,
+		TokenMarkCount:   c.TokenMarkCount,
+		RequestMarkCount: c.RequestMarkCount,
+		AllowedCount:     c.AllowedCount,
+		PerProvider:      perProvider,
+	}
 }
 
 func (h *CooldownHandler) getStats(ctx *fasthttp.RequestCtx) {
@@ -218,6 +254,7 @@ func (h *CooldownHandler) getStats(ctx *fasthttp.RequestCtx) {
 		PerProviderScopeKey:   perProviderScopeKey,
 		PerProviderScopeModel: perProviderScopeModel,
 		PerKey:                perKey,
+		Capacity:              capacityCountersResponse(stats.Capacity),
 	})
 }
 

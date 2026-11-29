@@ -1,6 +1,8 @@
 import React from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
 	COOLDOWN_WINDOW_OPTIONS,
 	DEFAULT_COOLDOWN_WINDOW,
@@ -9,7 +11,10 @@ import {
 	type CooldownWindowKey,
 } from "@/components/providerCooldown/cooldownWindow";
 import { useGetErrorPatternsQuery, type ErrorPattern } from "@/lib/store/apis/errorPatternsApi";
+import { formatRelativeDistanceToNow, getDateLocale } from "@/lib/utils/date";
+import { ExternalLink } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { isCooldownCandidate } from "./matchCoverage";
 
 interface ErrorSampleBrowserProps {
 	provider: string;
@@ -21,15 +26,26 @@ interface ErrorSampleBrowserProps {
 	 * different windows, which reads as contradictory data.
 	 */
 	window?: CooldownWindowKey;
+	/**
+	 * Reports whether a shape is already handled by a stored rule. Returning a
+	 * description (e.g. "rate_limit #2") turns the row's apply button into an
+	 * inert "already covered" badge; returning nothing keeps it applicable.
+	 *
+	 * Optional on purpose: the provider config sheet embeds this browser with
+	 * no policy form around it, so it has nothing to compare against and must
+	 * keep offering every apply button.
+	 */
+	isApplied?: (rank: number, pattern: ErrorPattern) => string | undefined;
 }
 
 /**
  * The provider's current error shapes, each one click away from becoming a
  * cooldown match.
  */
-export function ErrorSampleBrowser({ provider, onApply, window }: ErrorSampleBrowserProps) {
+export function ErrorSampleBrowser({ provider, onApply, window, isApplied }: ErrorSampleBrowserProps) {
 	const { t } = useTranslation("providers");
 	const { t: tc } = useTranslation("common");
+	const { i18n } = useTranslation();
 	// Uncontrolled fallback for the contexts that embed this browser without
 	// a tab around it (the provider config sheet).
 	const [localWindow, setLocalWindow] = React.useState<CooldownWindowKey>(DEFAULT_COOLDOWN_WINDOW);
@@ -133,22 +149,149 @@ export function ErrorSampleBrowser({ provider, onApply, window }: ErrorSampleBro
 											</span>
 										)}
 									</div>
+									{/* Recency is the difference between "a shape we still
+									    hit" and "a shape we hit once two days ago". The
+									    API always reported `last_seen`; the row simply
+									    never showed it. */}
+									<div className="text-muted-foreground/70 mt-0.5 flex flex-wrap items-center gap-2 text-[10px]">
+										<span data-testid={`error-sample-last-seen-${p.rank}`}>
+											{t("fragments.cooldownPolicy.errorSample.lastSeen", {
+												time: formatRelativeDistanceToNow(p.last_seen, getDateLocale(i18n.language)) ?? "",
+											})}
+										</span>
+										<LogDrilldownLink rank={p.rank} provider={provider} requestId={p.example_request_id} />
+									</div>
 								</div>
-								<Button
-									type="button"
-									variant="outline"
-									size="sm"
-									className="ml-2 shrink-0"
-									onClick={() => onApply(p)}
-									data-testid={`error-sample-apply-${p.rank}`}
-								>
-									{t("fragments.cooldownPolicy.errorSample.apply")}
-								</Button>
+								<ErrorSampleAction pattern={p} coveredDetail={isApplied?.(p.rank, p)} onApply={onApply} />
 							</div>
 						))}
 					</div>
 				</div>
 			)}
 		</div>
+	);
+}
+
+/**
+ * Jump from an error shape to the logs that produced it.
+ *
+ * The endpoint resolves `example_request_id` to a real log row, so the row's
+ * own id is the most precise target: the standalone log detail page
+ * (`/workspace/logs/{id}`) opens the exact request. When the server sends no
+ * example id (older log stores, or a bucket whose latest row was pruned), fall
+ * back to the log list filtered to this provider — still useful, just one
+ * click removed from the evidence.
+ *
+ * The tooltip always carries the request id: rotating logs can make the deep
+ * link dead, and the id is what an operator pastes into a support ticket.
+ */
+function LogDrilldownLink({ rank, provider, requestId }: { rank: number; provider: string; requestId?: string }) {
+	const { t } = useTranslation("providers");
+	const href = requestId ? `/workspace/logs/${encodeURIComponent(requestId)}` : `/workspace/logs?providers=${encodeURIComponent(provider)}`;
+	const label = t("fragments.cooldownPolicy.errorSample.viewLogs");
+	return (
+		<Tooltip>
+			<TooltipTrigger asChild>
+				<a
+					href={href}
+					target="_blank"
+					rel="noopener noreferrer"
+					data-testid={`error-sample-view-logs-${rank}`}
+					className="text-primary inline-flex items-center gap-0.5 hover:underline"
+					title={
+						requestId
+							? t("fragments.cooldownPolicy.errorSample.viewLogsHint", { requestId })
+							: t("fragments.cooldownPolicy.errorSample.viewLogsFilteredHint")
+					}
+				>
+					{label}
+					<ExternalLink className="h-2.5 w-2.5" aria-hidden />
+				</a>
+			</TooltipTrigger>
+			<TooltipContent side="left" className="max-w-xs text-xs">
+				{requestId
+					? t("fragments.cooldownPolicy.errorSample.viewLogsHint", { requestId })
+					: t("fragments.cooldownPolicy.errorSample.viewLogsFilteredHint")}
+			</TooltipContent>
+		</Tooltip>
+	);
+}
+
+/**
+ * The per-row action: apply, or an inert badge when applying would be a lie.
+ *
+ * Two shapes are not actionable:
+ *
+ *  - a shape already covered by a stored rule match — clicking "apply" used to
+ *    insert an exact duplicate match and report success (dedupe is re-checked
+ *    at write time too);
+ *  - a client error (4xx other than 429) — cooling a key down does not fix a
+ *    malformed request, and it would take a healthy credential out of rotation.
+ */
+function ErrorSampleAction({
+	pattern,
+	coveredDetail,
+	onApply,
+}: {
+	pattern: ErrorPattern;
+	coveredDetail: string | undefined;
+	onApply: (pattern: ErrorPattern) => void;
+}) {
+	const { t } = useTranslation("providers");
+	const rank = pattern.rank;
+
+	if (coveredDetail !== undefined) {
+		const hint = t("fragments.cooldownPolicy.errorSample.coveredHint", { detail: coveredDetail });
+		return (
+			<Tooltip>
+				<TooltipTrigger asChild>
+					<Badge
+						variant="secondary"
+						className="text-muted-foreground ml-2 shrink-0 cursor-help"
+						data-testid={`error-sample-covered-${rank}`}
+						title={hint}
+					>
+						{t("fragments.cooldownPolicy.errorSample.covered")}
+					</Badge>
+				</TooltipTrigger>
+				<TooltipContent side="left" className="max-w-xs text-xs">
+					{hint}
+				</TooltipContent>
+			</Tooltip>
+		);
+	}
+
+	if (!isCooldownCandidate(pattern)) {
+		const hint = t("fragments.cooldownPolicy.errorSample.notApplicableHint");
+		return (
+			<Tooltip>
+				<TooltipTrigger asChild>
+					<Badge
+						variant="outline"
+						className="text-muted-foreground/70 ml-2 shrink-0 cursor-not-allowed"
+						data-testid={`error-sample-not-applicable-${rank}`}
+						title={hint}
+					>
+						{t("fragments.cooldownPolicy.errorSample.notApplicable")}
+					</Badge>
+				</TooltipTrigger>
+				<TooltipContent side="left" className="max-w-xs text-xs">
+					{hint}
+				</TooltipContent>
+			</Tooltip>
+		);
+	}
+
+	return (
+		<Button
+			type="button"
+			variant="outline"
+			size="sm"
+			className="ml-2 shrink-0"
+			onClick={() => onApply(pattern)}
+			data-testid={`error-sample-apply-${rank}`}
+		>
+			{t("fragments.cooldownPolicy.errorSample.apply")}
+		</Button>
 	);
 }

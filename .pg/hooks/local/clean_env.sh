@@ -77,10 +77,23 @@ stop_services() {
 }
 
 # === 2. 清除 .pg 运行时会话目录 ===
+# 注意：本 hook 自己的日志/PID/result.json 也在这些目录下（caller=ad-hoc 时是
+# .pg/ad-hoc/<session>/、caller=pg-agent 时是 .pg/agent/<session>/）。整个删掉会让
+# 当前会话的 env.clean_env.result.json 无处可写，pg_exit 报 "No such file or directory"，
+# 于是清理成功也被判成 hook 失败。因此保留当前 session 子目录。
 clean_pg_runtime_dirs() {
-    rm -rf "$PROJECT_ROOT/.pg/agent" "$PROJECT_ROOT/.pg/ad-hoc" \
-           "$PROJECT_ROOT/.pg/regression" "$PROJECT_ROOT/.pg/fix-issue" \
-           "$PROJECT_ROOT/.pg/quick-build"
+    local name target keep
+    for name in agent ad-hoc regression fix-issue quick-build; do
+        target="$PROJECT_ROOT/.pg/$name"
+        [[ -d "$target" ]] || continue
+        if [[ -n "${LOG_DIR:-}" && "$LOG_DIR" == "$target"/* ]]; then
+            keep="${LOG_DIR#"$target"/}"
+            keep="${keep%%/*}"
+            find "$target" -mindepth 1 -maxdepth 1 -not -name "$keep" -exec rm -rf {} + 2>/dev/null || true
+        else
+            rm -rf "$target"
+        fi
+    done
 }
 
 # === 3. 清除 .pg/changes 构建产物（保留提案文档与 archive） ===

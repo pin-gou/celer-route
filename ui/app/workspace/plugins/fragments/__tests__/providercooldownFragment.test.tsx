@@ -822,10 +822,110 @@ describe("CapacityUsageTable", () => {
 
 		fireEvent.click(screen.getByTestId("providercooldown-capacity-usage-provider-openai-all"));
 
+		// The water level IS the capacity gate's view, so the jump lands on the
+		// capacity tab (not the cooldown one) — the tab it used to open.
 		expect(mocks.navigate).toHaveBeenCalledWith({
 			to: "/workspace/providers/$id",
 			params: { id: "openai" },
-			search: { tab: "cooldown" },
+			search: { tab: "capacity" },
 		});
 	});
 });
+
+// ---------------------------------------------------------------------------
+// The refined page shape: three bands (current state / debt / settings) with
+// the fleet switch in the header, and mechanism counters that read as a cause
+// → effect pair rather than four unlabelled cards.
+// ---------------------------------------------------------------------------
+
+describe("ProvidercooldownFragment — page shape", () => {
+	beforeEach(() => {
+		mocks.navigate.mockReset();
+		mocks.providersData = [
+			{ name: "openai", network_config: {}, concurrency_and_buffer_size: { concurrency: 1, buffer_size: 1 } } as never,
+			{
+				name: "gemini",
+				network_config: {},
+				concurrency_and_buffer_size: { concurrency: 1, buffer_size: 1 },
+				cooldown_policy: { capacity: { enabled: true, token_limit: 500, window_seconds: 30 } },
+			} as never,
+		];
+		mocks.capacityUsageData = { plugin: "provider-cooldown", count: 0, entries: [] };
+		mocks.capacityUsageError = undefined;
+		mocks.capacityUsageLoading = false;
+	});
+
+	it("leads with the current state, and puts the fleet switch in that header", () => {
+		render(<ProvidercooldownFragment plugin={mockPlugin} />);
+
+		const bandNow = screen.getByTestId("providercooldown-band-now");
+		// The master switch lives inside the status band, not four sections down.
+		expect(bandNow.contains(screen.getByTestId("providercooldown-enabled-switch").closest("div"))).toBe(true);
+		// The explainer never renders above the status band.
+		const explainer = screen.getByTestId("providercooldown-how-it-works");
+		expect(explainer.compareDocumentPosition(bandNow) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+	});
+
+	it("groups the providers that still have no capacity gate into one debt block", () => {
+		render(<ProvidercooldownFragment plugin={{ ...mockPlugin, config: {} }} />);
+
+		const debt = screen.getByTestId("providercooldown-gate-debt");
+		// openai has no capacity section and no legacy default → debt; gemini
+		// configured its own gate → configured group.
+		expect(debt.textContent).toContain("1 provider has no capacity gate");
+		expect(screen.getByTestId("providercooldown-configured-group").textContent).toContain("1 provider with its own policy");
+	});
+
+	it("hides the match patterns behind a disclosure so a rule reads as one line", () => {
+		mocks.providersData = [
+			{
+				name: "sensenova",
+				network_config: {},
+				concurrency_and_buffer_size: { concurrency: 1, buffer_size: 1 },
+				cooldown_policy: {
+					rate_limit: { match: [{ status_code: 429 }, { message_contains: ["http error 429"] }], ttl_seconds: 30 },
+				},
+			} as never,
+		];
+		render(<ProvidercooldownFragment plugin={mocksPlugin()} />);
+
+		const row = screen.getByTestId("providercooldown-policy-row-sensenova");
+		const details = row.querySelector("details");
+		expect(details).toBeTruthy();
+		expect(details?.open).toBe(false);
+		expect(details?.querySelector("summary")?.textContent).toContain("Show 2 match patterns");
+	});
+
+	it("names the numbers in the key-scope remainder instead of printing `3/26 · 0/0`", () => {
+		mocks.providersData = [
+			{
+				name: "sensenova",
+				network_config: {},
+				concurrency_and_buffer_size: { concurrency: 1, buffer_size: 1 },
+				cooldown_policy: { rate_limit: { match: [{ status_code: 429 }], ttl_seconds: 30 } },
+			} as never,
+		];
+		mocks.statsData = {
+			markCount: 30,
+			suppressedCount: 260,
+			activeCount: 0,
+			perProvider: {
+				sensenova: { rate_limit: { markCount: 30, suppressedCount: 260 }, quota: { markCount: 0, suppressedCount: 0 } },
+			},
+			perProviderModel: {
+				sensenova: { "deepseek-flash": { rate_limit: { markCount: 3, suppressedCount: 26 }, quota: { markCount: 0, suppressedCount: 0 } } },
+			},
+		};
+		render(<ProvidercooldownFragment plugin={mocksPlugin()} />);
+
+		const remainder = screen.getByTestId("providercooldown-policy-model-stats-sensenova-key-scope-remainder");
+		expect(remainder.textContent).toContain("Rate limit");
+		expect(remainder.textContent).toContain("Quota exhausted");
+		expect(remainder.textContent).not.toContain("scope=key");
+	});
+});
+
+/** Minimal provider-cooldown plugin fixture for the page-shape tests. */
+function mocksPlugin(): Plugin {
+	return { ...mockPlugin, config: { ...mockPlugin.config } };
+}

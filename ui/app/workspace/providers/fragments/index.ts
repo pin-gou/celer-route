@@ -3,6 +3,7 @@ export { BetaHeadersFormFragment } from "./betaHeadersFormFragment";
 export { ApiKeyFormFragment } from "./apiKeysFormFragment";
 export { ApiStructureFormFragment } from "./apiStructureFormFragment";
 export { CooldownPolicyFormFragment } from "./cooldownPolicyFormFragment";
+export { CapacityGateFormFragment } from "./capacityGateFormFragment";
 export { DebuggingFormFragment } from "./debuggingFormFragment";
 export { GovernanceFormFragment } from "./governanceFormFragment";
 export { OpenAIConfigFormFragment } from "./openaiConfigFormFragment";
