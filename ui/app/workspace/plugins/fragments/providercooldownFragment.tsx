@@ -19,33 +19,97 @@ import {
 	AlertDialogTitle,
 } from "@/components/ui/alertDialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Form } from "@/components/ui/form";
 import { Switch } from "@/components/ui/switch";
 import { CapacityUsageTable } from "./providercooldownCapacityUsageTable";
-import { useUpdatePluginMutation } from "@/lib/store/apis/pluginsApi";
+import { buildIncidentRows, countEngagedGateBudgets, type IncidentRow } from "./providercooldownIncidents";
+import {
+	useGetCapacityUsageQuery,
+	useGetCooldownStateQuery,
+	useGetCooldownStatsQuery,
+	useUnfreezeCooldownMutation,
+	useUpdatePluginMutation,
+} from "@/lib/store/apis/pluginsApi";
 import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
 import { useGetProvidersQuery } from "@/lib/store/apis/providersApi";
 import { ProviderLabels } from "@/lib/constants/logs";
-import { PROVIDER_COOLDOWN_PLUGIN, type Plugin, type ProviderCooldownCapabilityDefaults } from "@/lib/types/plugins";
+import {
+	PROVIDER_COOLDOWN_PLUGIN,
+	type CapacityUsageEntry,
+	type CooldownStats,
+	type Plugin,
+	type ProviderCooldownCapabilityDefaults,
+	type ProviderKindCounters,
+} from "@/lib/types/plugins";
 import { providerCooldownPluginConfigFormSchema, type ProviderCooldownPluginConfigFormSchema } from "@/lib/types/schemas";
 import { formatLocalDateTime, formatRelativeDistanceToNow, getDateLocale } from "@/lib/utils/date";
 import type { CooldownCapacityConfig, CooldownPolicy, CooldownPolicyRule } from "@/lib/types/config";
-import type { CooldownStats, CooldownStateEntry, ProviderKindCounters } from "@/lib/types/plugins";
 import type { Locale } from "date-fns";
-import { Info } from "lucide-react";
+import { ChevronDown, Info } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { toast } from "sonner";
-import { useGetCooldownStateQuery, useGetCooldownStatsQuery, useUnfreezeCooldownMutation } from "@/lib/store/apis/pluginsApi";
 import { useNavigate } from "@tanstack/react-router";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm, type Resolver } from "react-hook-form";
 
+/** Provider display name, falling back to the raw id for custom providers. */
+function providerLabel(provider: string): string {
+	return ProviderLabels[provider as keyof typeof ProviderLabels] ?? provider;
+}
+
+/** `12,345` — the counters are large and are scanned, not read. */
+function formatCount(value: number): string {
+	return value.toLocaleString("en-US");
+}
+
 // ---------------------------------------------------------------------------
-// EnabledSwitch — top-level enabled toggle with RBAC gating
+// HowItWorks — collapsed explainer
 // ---------------------------------------------------------------------------
+//
+// The three-paragraph explainer used to sit inside the enabled switch, taking
+// a third of the page before the reader had seen a single number. It answers a
+// first-time question, so it belongs in the settings band, collapsed: available
+// when you need the mental model, invisible when you are on call at 3am.
+export function HowItWorks() {
+	const { t } = useTranslation("plugins");
+	return (
+		<details data-testid="providercooldown-how-it-works" className="group rounded-lg border">
+			<summary className="flex cursor-pointer list-none items-center justify-between gap-2 p-4 text-sm font-medium">
+				<span className="flex items-center gap-2">
+					<Info className="text-muted-foreground size-4 shrink-0" />
+					{t("providerCooldown.howItWorks.title")}
+				</span>
+				<ChevronDown className="text-muted-foreground size-4 transition-transform group-open:rotate-180" />
+			</summary>
+			<div className="space-y-3 px-4 pb-4">
+				<div>
+					<h5 className="text-muted-foreground text-sm font-medium">{t("providerCooldown.howItWorks.triggerTitle")}</h5>
+					<p className="text-muted-foreground mt-1 text-sm leading-relaxed">{t("providerCooldown.howItWorks.triggerBody")}</p>
+				</div>
+				<div>
+					<h5 className="text-muted-foreground text-sm font-medium">{t("providerCooldown.howItWorks.effectTitle")}</h5>
+					<p className="text-muted-foreground mt-1 text-sm leading-relaxed">{t("providerCooldown.howItWorks.effectBody")}</p>
+				</div>
+				<div>
+					<h5 className="text-muted-foreground text-sm font-medium">{t("providerCooldown.howItWorks.recoveryTitle")}</h5>
+					<p className="text-muted-foreground mt-1 text-sm leading-relaxed">{t("providerCooldown.howItWorks.recoveryBody")}</p>
+				</div>
+			</div>
+		</details>
+	);
+}
+
+// ---------------------------------------------------------------------------
+// EnabledSwitch — fleet-wide master switch
+// ---------------------------------------------------------------------------
+//
+// Rendered in the "current state" header rather than as its own band: it is the
+// one control that decides whether everything under it is meaningful, so it
+// belongs next to the status it produces, not four sections further down.
 
 export function EnabledSwitch({ plugin }: { plugin: Plugin }) {
 	const { t } = useTranslation("plugins");
@@ -66,38 +130,17 @@ export function EnabledSwitch({ plugin }: { plugin: Plugin }) {
 	};
 
 	return (
-		<div className="rounded-lg border p-4">
-			<div className="flex flex-row items-center justify-between">
-				<div className="space-y-0.5">
-					<label className="text-sm font-medium">{t("providerCooldown.enableTitle")}</label>
-					<p className="text-muted-foreground text-sm">{t("providerCooldown.enableDescription")}</p>
-				</div>
-				<Switch
-					data-testid="providercooldown-enabled-switch"
-					checked={plugin.enabled}
-					onCheckedChange={handleToggle}
-					disabled={isLoading || !hasUpdateAccess}
-				/>
+		<div className="flex shrink-0 items-center gap-3" data-testid="providercooldown-enabled-switch-row">
+			<div className="text-right">
+				<label className="text-sm font-medium">{t("providerCooldown.enableTitle")}</label>
+				<p className="text-muted-foreground text-xs">{t("providerCooldown.enableDescription")}</p>
 			</div>
-
-			<div className="bg-muted/50 mt-4 space-y-3 rounded-md border p-4">
-				<div className="flex items-center gap-2">
-					<Info className="text-muted-foreground size-4 shrink-0" />
-					<h4 className="text-sm font-medium">{t("providerCooldown.howItWorks.title")}</h4>
-				</div>
-				<div>
-					<h5 className="text-muted-foreground text-sm font-medium">{t("providerCooldown.howItWorks.triggerTitle")}</h5>
-					<p className="text-muted-foreground mt-1 text-sm leading-relaxed">{t("providerCooldown.howItWorks.triggerBody")}</p>
-				</div>
-				<div>
-					<h5 className="text-muted-foreground text-sm font-medium">{t("providerCooldown.howItWorks.effectTitle")}</h5>
-					<p className="text-muted-foreground mt-1 text-sm leading-relaxed">{t("providerCooldown.howItWorks.effectBody")}</p>
-				</div>
-				<div>
-					<h5 className="text-muted-foreground text-sm font-medium">{t("providerCooldown.howItWorks.recoveryTitle")}</h5>
-					<p className="text-muted-foreground mt-1 text-sm leading-relaxed">{t("providerCooldown.howItWorks.recoveryBody")}</p>
-				</div>
-			</div>
+			<Switch
+				data-testid="providercooldown-enabled-switch"
+				checked={plugin.enabled}
+				onCheckedChange={handleToggle}
+				disabled={isLoading || !hasUpdateAccess}
+			/>
 		</div>
 	);
 }
@@ -351,41 +394,241 @@ export function LegacyCapacityDefaultAlert({ plugin }: { plugin: Plugin }) {
 }
 
 // ---------------------------------------------------------------------------
-// MonitoringPanel — cooldown state + stats + unfreeze
+// MechanismCounters — the two mechanisms, side by side, with their causal
+// relation spelled out
 // ---------------------------------------------------------------------------
+//
+// The four numbers used to be four equal cards labelled "marked" / "suppressed",
+// coloured red/blue: two words the page never defined, and no way to tell that
+// one causes the other. Here each mechanism gets a row — "triggered" then
+// "intercepted" — and the legend says what the pair means. The interesting
+// number is the intercepted one: it is the 429 the client never saw.
+function MechanismCounters({
+	kindStats,
+	stats,
+	engagedGate,
+}: {
+	kindStats: { rateLimitMark: number; rateLimitSuppressed: number; quotaMark: number; quotaSuppressed: number };
+	stats: CooldownStats;
+	engagedGate: number;
+}) {
+	const { t } = useTranslation("plugins");
+	// Absent on backends built before the gate counters existed — show "—"
+	// rather than a fabricated 0.
+	const gateRefused = stats.capacity?.markCount;
 
-/**
- * Renders the cooldown `expireAt` line as a locale-aware absolute timestamp
- * plus an approximate relative-distance phrase.
- *
- * `expireAt` arrives from the API as an ISO 8601 string (UTC, e.g.
- * `2026-08-17T06:50:25.010460549Z`). Browsers render `new Date(...)` in the
- * user's local time zone, so we format that Date with date-fns — that's what
- * gives "2026-08-17 14:51:23" instead of the raw ISO string.
- *
- * The relative phrase is recomputed every render, and the RTK Query state poll
- * (5s) refreshes the parent, so it drifts naturally ("about 1 hour 3 minutes"
- * → "about 1 hour 2 minutes" → …) without a separate timer.
- *
- * Falls back to a single i18n string when the timestamp is missing/invalid.
- */
-function formatExpires(t: TFunction, expireAt: string, dateLocale: Locale): string {
-	const date = formatLocalDateTime(expireAt, "yyyy-MM-dd HH:mm:ss", dateLocale);
-	const relative = formatRelativeDistanceToNow(expireAt, dateLocale);
-	if (!date || !relative) {
-		return t("providerCooldown.invalidExpireAt");
-	}
-	return t("providerCooldown.expires", { date, in: relative });
+	return (
+		<div className="mt-4 space-y-2">
+			<div className="grid grid-cols-[minmax(6rem,1.2fr)_repeat(2,minmax(4.5rem,1fr))] items-baseline gap-x-3 gap-y-1 text-xs">
+				<span className="text-muted-foreground">{t("providerCooldown.counterMechanism")}</span>
+				<span className="text-muted-foreground text-right">{t("providerCooldown.counterTriggered")}</span>
+				<span className="text-muted-foreground text-right">{t("providerCooldown.counterIntercepted")}</span>
+
+				<span className="font-medium">{t("providerCooldown.reasonRateLimit")}</span>
+				<span data-testid="providercooldown-stats-rate_limit-mark" className="text-right font-mono text-base font-semibold text-red-500">
+					{formatCount(kindStats.rateLimitMark)}
+				</span>
+				<span
+					data-testid="providercooldown-stats-rate_limit-suppressed"
+					className="text-right font-mono text-base font-semibold text-blue-500"
+				>
+					{formatCount(kindStats.rateLimitSuppressed)}
+				</span>
+
+				<span className="font-medium">{t("providerCooldown.reasonQuota")}</span>
+				<span data-testid="providercooldown-stats-quota-mark" className="text-right font-mono text-base font-semibold text-red-500">
+					{formatCount(kindStats.quotaMark)}
+				</span>
+				<span data-testid="providercooldown-stats-quota-suppressed" className="text-right font-mono text-base font-semibold text-blue-500">
+					{formatCount(kindStats.quotaSuppressed)}
+				</span>
+
+				<span className="font-medium">{t("providerCooldown.mechanismGate")}</span>
+				<span className="text-muted-foreground text-right">{t("providerCooldown.counterTriggeredNever")}</span>
+				<span
+					className="text-right font-mono text-base font-semibold text-emerald-600 dark:text-emerald-500"
+					data-testid="providercooldown-stats-gate-mark"
+				>
+					{gateRefused === undefined ? "—" : formatCount(gateRefused)}
+				</span>
+			</div>
+
+			<p className="text-muted-foreground text-xs leading-relaxed" data-testid="providercooldown-counter-legend">
+				{t("providerCooldown.counterLegend")}
+			</p>
+
+			<div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+				<span>
+					{t("providerCooldown.coolingNow")}{" "}
+					<span data-testid="providercooldown-stats-active" className="font-mono font-semibold text-red-500">
+						{formatCount(stats.activeCount)}
+					</span>
+				</span>
+				<span>
+					{t("providerCooldown.gateEngagedNow")} <span className="font-mono font-semibold">{formatCount(engagedGate)}</span>
+				</span>
+				<span className="text-muted-foreground">
+					{t("providerCooldown.counterScope")}
+					{stats.capacity === undefined ? ` · ${t("providerCooldown.counterGateUnavailable")}` : ""}
+				</span>
+			</div>
+		</div>
+	);
 }
 
-// Format the CooldownStats response into the 4-card layout expected by the
-// monitoring panel. Each kind gets one "marked" card + one "suppressed"
-// card; unclassified marks do NOT contribute to byKind numbers (they
-// show up only in the legacy total fields, which we don't display in the
-// new layout). Returns zeroed-out cards when the backend hasn't sent
-// byKind yet (older API responses).
-function readKindStats(stats: CooldownStats) {
-	const byKind = stats.byKind ?? {
+// ---------------------------------------------------------------------------
+// IncidentTable — gate refusals and cooling keys in one list
+// ---------------------------------------------------------------------------
+
+function IncidentTable({
+	rows,
+	dateLocale,
+	unfreezeLoading,
+	onUnfreeze,
+	onInspectGate,
+}: {
+	rows: IncidentRow[];
+	dateLocale: Locale;
+	unfreezeLoading: boolean;
+	onUnfreeze: (provider: string, keyId: string, model?: string) => void;
+	onInspectGate: (provider: string) => void;
+}) {
+	const { t } = useTranslation("plugins");
+	const { t: tc } = useTranslation("common");
+
+	if (rows.length === 0) {
+		return (
+			<p data-testid="providercooldown-incident-empty" className="text-muted-foreground py-4 text-center text-sm">
+				{t("providerCooldown.incidentEmpty")}
+			</p>
+		);
+	}
+
+	return (
+		<div className="overflow-x-auto">
+			<table data-testid="providercooldown-incident-table" className="w-full text-xs">
+				<thead>
+					<tr className="text-muted-foreground border-b text-left">
+						<th className="py-2 pr-3 font-medium">{t("providerCooldown.incidentProvider")}</th>
+						<th className="py-2 pr-3 font-medium">{t("providerCooldown.incidentScope")}</th>
+						<th className="py-2 pr-3 font-medium">{t("providerCooldown.incidentMechanism")}</th>
+						<th className="py-2 pr-3 font-medium">{t("providerCooldown.incidentRemaining")}</th>
+						<th className="py-2 text-right font-medium">{t("providerCooldown.incidentAction")}</th>
+					</tr>
+				</thead>
+				<tbody>
+					{rows.map((row) => (
+						<tr
+							key={row.id}
+							data-testid={
+								row.cooldown
+									? `providercooldown-state-row-${row.cooldown.keyId}`
+									: `providercooldown-incident-gate-row-${row.provider}-${row.model || "all"}`
+							}
+							className="border-b align-top last:border-b-0"
+						>
+							<td className="py-2 pr-3 font-medium">{providerLabel(row.provider)}</td>
+							<td className="text-muted-foreground py-2 pr-3 font-mono">
+								{row.kind === "gate" ? (
+									<span>
+										{row.keyName ?? row.keyId ?? ""}
+										{row.model ? ` / ${row.model}` : ` · ${tc("cooldownCapability.capacityUsage.allModels")}`}
+									</span>
+								) : (
+									<span>
+										{row.keyId === "" ? t("providerCooldown.keylessLabel") : row.keyId}
+										{row.keyName ? ` (${row.keyName})` : ""}
+										{row.model ? ` / ${row.model}` : ""}
+									</span>
+								)}
+							</td>
+							<td className="py-2 pr-3">
+								{row.kind === "gate" ? (
+									<Badge variant="secondary" data-testid={`providercooldown-incident-gate-badge-${row.provider}`}>
+										{t("providerCooldown.mechanismGate")}
+									</Badge>
+								) : (
+									<span data-testid={`providercooldown-state-row-${row.cooldown?.keyId}-kind`} className="bg-muted rounded px-1.5 py-0.5">
+										{row.kind === "quota" ? t("providerCooldown.mechanismQuota") : t("providerCooldown.mechanismRateLimit")}
+									</span>
+								)}
+							</td>
+							<td className="py-2 pr-3">
+								<RemainingCell row={row} dateLocale={dateLocale} />
+							</td>
+							<td className="py-2 text-right">
+								{row.cooldown ? (
+									row.cooldown.keyId !== "" && (
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											data-testid={`providercooldown-state-row-${row.cooldown.keyId}-unfreeze`}
+											aria-label={t("providerCooldown.unfreezeLabel", {
+												target: `${providerLabel(row.provider)} ${row.keyName ?? row.cooldown.keyId}`,
+											})}
+											onClick={() => onUnfreeze(row.cooldown!.provider, row.cooldown!.keyId, row.cooldown!.model)}
+											disabled={unfreezeLoading}
+										>
+											{t("providerCooldown.unfreeze")}
+										</Button>
+									)
+								) : (
+									<Button
+										type="button"
+										variant="ghost"
+										size="sm"
+										data-testid={`providercooldown-incident-gate-open-${row.provider}`}
+										onClick={() => onInspectGate(row.provider)}
+									>
+										{t("providerCooldown.viewGate")}
+									</Button>
+								)}
+							</td>
+						</tr>
+					))}
+				</tbody>
+			</table>
+		</div>
+	);
+}
+
+/** "Remaining" cell: relative first (the actionable number), absolute on hover. */
+function RemainingCell({ row, dateLocale }: { row: IncidentRow; dateLocale: Locale }) {
+	const { t } = useTranslation("plugins");
+
+	if (row.remainingSeconds === null) {
+		return <span className="text-muted-foreground">—</span>;
+	}
+	if (row.remainingSeconds <= 0) {
+		return <span className="text-muted-foreground">{t("providerCooldown.releasingNow")}</span>;
+	}
+	if (row.gate) {
+		return (
+			<span className="text-amber-600 dark:text-amber-500">{t("providerCooldown.gateReleasesIn", { seconds: row.remainingSeconds })}</span>
+		);
+	}
+	if (!row.cooldown) return <span className="text-muted-foreground">—</span>;
+
+	const relative = formatRelativeDistanceToNow(row.cooldown.expireAt, dateLocale);
+	const absolute = formatLocalDateTime(row.cooldown.expireAt, "yyyy-MM-dd HH:mm:ss", dateLocale);
+	if (!relative) {
+		return <span className="text-muted-foreground">{t("providerCooldown.invalidExpireAt")}</span>;
+	}
+	return (
+		<span title={absolute ?? undefined} className="text-amber-600 dark:text-amber-500">
+			{t("providerCooldown.releasesIn", { in: relative })}
+		</span>
+	);
+}
+
+// ---------------------------------------------------------------------------
+// MonitoringPanel — the "current state" body: counters + the incident table
+// ---------------------------------------------------------------------------
+
+/** Zeroed counters when the backend has not sent `byKind` yet (older API). */
+function readKindStats(stats: CooldownStats | undefined) {
+	const byKind = stats?.byKind ?? {
 		rate_limit: { markCount: 0, suppressedCount: 0 },
 		quota: { markCount: 0, suppressedCount: 0 },
 	};
@@ -397,8 +640,11 @@ function readKindStats(stats: CooldownStats) {
 	};
 }
 
-export function MonitoringPanel() {
+const ZERO_STATS: CooldownStats = { markCount: 0, suppressedCount: 0, activeCount: 0 };
+
+export function MonitoringPanel({ capacityUsage }: { capacityUsage?: CapacityUsageEntry[] }) {
 	const { t, i18n } = useTranslation("plugins");
+	const dateLocale = getDateLocale(i18n.language);
 	const { data: stateData, isLoading: stateLoading } = useGetCooldownStateQuery(undefined, {
 		pollingInterval: 5000,
 	});
@@ -406,15 +652,16 @@ export function MonitoringPanel() {
 		pollingInterval: 5000,
 	});
 	const [unfreeze, { isLoading: unfreezeLoading }] = useUnfreezeCooldownMutation();
-	const dateLocale = getDateLocale(i18n.language);
+	const navigate = useNavigate();
 
 	const entries = stateData?.state ?? [];
-	const stats: CooldownStats = statsData?.stats ?? {
-		markCount: 0,
-		suppressedCount: 0,
-		activeCount: 0,
-	};
+	const stats = statsData?.stats ?? ZERO_STATS;
 	const kindStats = readKindStats(stats);
+	const gateEntries = capacityUsage ?? [];
+
+	// `Date.now()` per render: the RTK poll (5s) re-renders the panel, so the
+	// remaining-time column drifts without a timer of its own.
+	const rows = buildIncidentRows(entries, gateEntries, Date.now());
 
 	const handleUnfreeze = async (provider: string, keyId: string, model?: string) => {
 		try {
@@ -425,155 +672,356 @@ export function MonitoringPanel() {
 		}
 	};
 
+	const handleInspectGate = (provider: string) => {
+		navigate({
+			to: "/workspace/providers/$id",
+			params: { id: provider },
+			search: { tab: "capacity" },
+		});
+	};
+
 	if (stateLoading || statsLoading) {
 		return <div className="text-muted-foreground py-4 text-sm">{t("providerCooldown.monitoringLoading")}</div>;
 	}
 
 	return (
-		<div className="space-y-6">
-			{/* Stats cards — 4 kind-bucketed counters + 1 active count, separated visually */}
-			<div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-				<div data-testid="providercooldown-stats-rate_limit-mark" className="rounded-lg border p-4">
-					<div className="text-muted-foreground text-xs">{t("providerCooldown.markRateLimit")}</div>
-					<div className="mt-1 text-2xl font-bold text-red-500">{kindStats.rateLimitMark}</div>
+		<div className="space-y-3">
+			<MechanismCounters kindStats={kindStats} stats={stats} engagedGate={countEngagedGateBudgets(gateEntries)} />
+			<div className="pt-2">
+				<div className="mb-2 flex items-baseline justify-between gap-2">
+					<h5 className="text-sm font-medium">{t("providerCooldown.incidentTitle")}</h5>
+					<span className="text-muted-foreground text-xs">{t("providerCooldown.incidentDescription")}</span>
 				</div>
-				<div data-testid="providercooldown-stats-rate_limit-suppressed" className="rounded-lg border p-4">
-					<div className="text-muted-foreground text-xs">{t("providerCooldown.suppressedRateLimit")}</div>
-					<div className="mt-1 text-2xl font-bold text-blue-500">{kindStats.rateLimitSuppressed}</div>
-				</div>
-				<div data-testid="providercooldown-stats-quota-mark" className="rounded-lg border p-4">
-					<div className="text-muted-foreground text-xs">{t("providerCooldown.markQuota")}</div>
-					<div className="mt-1 text-2xl font-bold text-red-500">{kindStats.quotaMark}</div>
-				</div>
-				<div data-testid="providercooldown-stats-quota-suppressed" className="rounded-lg border p-4">
-					<div className="text-muted-foreground text-xs">{t("providerCooldown.suppressedQuota")}</div>
-					<div className="mt-1 text-2xl font-bold text-blue-500">{kindStats.quotaSuppressed}</div>
-				</div>
-			</div>
-			{/* State entries */}
-			<div>
-				<h4 data-testid="providercooldown-stats-active" className="mb-2 text-sm font-medium">
-					{t("providerCooldown.activeStateTitle")} <span className="text-[0.825rem] font-bold text-red-500">{stats.activeCount}</span>
-				</h4>
-				{entries.length === 0 ? (
-					<p className="text-muted-foreground py-4 text-center text-sm">{t("providerCooldown.noActiveKeys")}</p>
-				) : (
-					<div className="space-y-2">
-						{entries.map((entry) => (
-							<ActiveStateRow
-								key={entry.keyId}
-								entry={entry}
-								t={t}
-								dateLocale={dateLocale}
-								unfreezeLoading={unfreezeLoading}
-								onUnfreeze={handleUnfreeze}
-							/>
-						))}
-					</div>
-				)}
+				<IncidentTable
+					rows={rows}
+					dateLocale={dateLocale}
+					unfreezeLoading={unfreezeLoading}
+					onUnfreeze={handleUnfreeze}
+					onInspectGate={handleInspectGate}
+				/>
 			</div>
 		</div>
 	);
 }
 
 // ---------------------------------------------------------------------------
-// ActiveStateRow — single active cooldown entry. Reason chip uses
-// `entry.reason` which is the CooldownKind enum string ("rate_limit" /
-// "quota"); we render an i18n label instead of the raw enum.
+// PerProviderPolicyOverview — configuration debt first, then what is configured
 // ---------------------------------------------------------------------------
+//
+// The list used to be one flat block: nine rows, every matching rule printed in
+// full, the six providers with no capacity gate looking exactly like the three
+// with one. A reader on call does not need "what are the rules"; they need
+// "which provider still has no gate". So the band leads with that debt (a
+// count + the rows that owe it) and files the configured rows underneath.
+//
+// Rows are rendered eagerly (the configured group is collapsible, not gated on
+// interaction) so deep links and per-provider summaries remain reachable.
 
-function ActiveStateRow({
-	entry,
-	t,
-	dateLocale,
-	unfreezeLoading,
-	onUnfreeze,
+function PolicyRow({
+	provider,
+	pluginDefaults,
+	stats,
+	modelStats,
+	scopeKeyStats,
+	scopeModelStats,
 }: {
-	entry: CooldownStateEntry;
-	t: TFunction;
-	dateLocale: Locale;
-	unfreezeLoading: boolean;
-	onUnfreeze: (provider: string, keyId: string, model?: string) => void;
+	provider: { name: string; cooldown_policy?: CooldownPolicy };
+	pluginDefaults: ProviderCooldownCapabilityDefaults;
+	stats: ProviderKindCounters | undefined;
+	modelStats: Record<string, ProviderKindCounters> | undefined;
+	scopeKeyStats: ProviderKindCounters | undefined;
+	scopeModelStats: ProviderKindCounters | undefined;
 }) {
-	const reasonKey =
-		entry.reason === "rate_limit" ? "providerCooldown.reasonRateLimit" : entry.reason === "quota" ? "providerCooldown.reasonQuota" : null;
+	const { t } = useTranslation("plugins");
+	const { t: tc } = useTranslation("common");
+	const navigate = useNavigate();
+
+	const openCooldown = () => {
+		navigate({
+			to: "/workspace/providers/$id",
+			params: { id: provider.name },
+			search: { tab: "cooldown" },
+		});
+	};
+
+	const policy = provider.cooldown_policy;
+	const configured = policy !== undefined;
+
 	return (
 		<div
-			key={entry.keyId}
-			data-testid={`providercooldown-state-row-${entry.keyId}`}
-			className="flex items-center justify-between rounded-md border p-3"
+			data-testid={`providercooldown-policy-row-${provider.name}`}
+			className={`rounded-md border p-3 ${configured ? "" : "border-amber-500/40"}`}
 		>
-			<div className="min-w-0 flex-1">
-				<div className="flex items-center gap-2">
-					<span className="font-medium">{entry.provider}</span>
-					<span className="text-muted-foreground text-xs">
-						{entry.keyId === "" ? t("providerCooldown.keylessLabel") : entry.keyId}
-						{entry.keyName ? ` (${entry.keyName})` : ""}
-						{entry.model ? ` / ${entry.model}` : ""}
-					</span>
-					{reasonKey && (
-						<span data-testid={`providercooldown-state-row-${entry.keyId}-kind`} className="bg-muted rounded px-1.5 py-0.5 text-xs">
-							{t(reasonKey)}
-						</span>
-					)}
-				</div>
-				<div className="text-muted-foreground mt-1 text-xs">
-					<span>{formatExpires(t, entry.expireAt, dateLocale)}</span>
+			<div className="flex items-center justify-between gap-3">
+				<span className="font-medium">{providerLabel(provider.name)}</span>
+				<div className="flex items-center gap-3">
+					<ProviderKindStats providerName={provider.name} stats={stats} t={t} />
+					<Button
+						type="button"
+						variant={configured ? "outline" : "default"}
+						size="sm"
+						onClick={openCooldown}
+						data-testid={`providercooldown-configure-${provider.name}`}
+					>
+						{t("providerCooldown.configureCooldown")}
+					</Button>
 				</div>
 			</div>
-			{entry.keyId !== "" && (
-				<Button
-					type="button"
-					variant="outline"
-					size="sm"
-					data-testid={`providercooldown-state-row-${entry.keyId}-unfreeze`}
-					onClick={() => onUnfreeze(entry.provider, entry.keyId, entry.model)}
-					disabled={unfreezeLoading}
-				>
-					{t("providerCooldown.unfreeze")}
-				</Button>
+
+			<div className="text-muted-foreground mt-1 text-xs">
+				<span className="font-medium">{t("providerCooldown.capacityGateLabel")}: </span>
+				<CapacityGateStatusLine
+					providerName={provider.name}
+					capacity={policy?.capacity}
+					pluginDefault={pluginDefaults.capacity}
+					t={t}
+					tc={tc}
+				/>
+			</div>
+
+			{policy?.rate_limit && <PolicyRuleSection label={t("providerCooldown.rateLimitLabel")} rule={policy.rate_limit} t={t} />}
+			{policy?.quota && <PolicyRuleSection label={t("providerCooldown.quotaLabel")} rule={policy.quota} t={t} />}
+
+			{modelStats && Object.keys(modelStats).length > 0 && (
+				<ModelBreakdown
+					providerName={provider.name}
+					modelStats={modelStats}
+					total={stats}
+					scopeKeyStats={scopeKeyStats}
+					scopeModelStats={scopeModelStats}
+				/>
 			)}
 		</div>
 	);
 }
 
-// ---------------------------------------------------------------------------
-// ProvidercooldownFragment — monitoring + per-provider policy overview + toggle
-// ---------------------------------------------------------------------------
-
-export function ProvidercooldownFragment({ plugin }: { plugin: Plugin }) {
-	const { t } = useTranslation("plugins");
+/**
+ * One rule as a summary line, with its individual matches collapsed.
+ *
+ * The summary carries the scope and the TTL; the raw match list (which includes
+ * verbatim upstream error strings) only appears on demand. Collapsed by default
+ * because the shape of a provider's rule is what an auditor scans for, while
+ * the exact message patterns matter only once something misbehaves.
+ */
+function PolicyRuleSection({ label, rule, t }: { label: string; rule: CooldownPolicyRule; t: TFunction }) {
+	const disabled = rule.enabled === false;
 	return (
-		<div className="space-y-8">
-			<h3 className="text-lg font-semibold">{t("providerCooldown.title")}</h3>
+		<div className="text-muted-foreground mt-1 text-xs">
+			<span className="font-medium">{label}: </span>
+			{disabled ? (
+				<span className="italic">{t("providerCooldown.disabled")}</span>
+			) : (
+				<>
+					<span>{summarizeRule(rule, t)}</span>
+					{rule.match.length > 0 && (
+						<details className="mt-1">
+							<summary className="cursor-pointer text-[11px] underline-offset-2 select-none hover:underline">
+								{t("providerCooldown.showMatchPatterns", { count: rule.match.length })}
+							</summary>
+							<ul className="mt-1 ml-4 list-disc font-mono">
+								{rule.match.map((m, i) => (
+									<li key={i}>{summarizeMatch(m, t)}</li>
+								))}
+							</ul>
+						</details>
+					)}
+				</>
+			)}
+		</div>
+	);
+}
 
-			{/* Section 1: monitoring panel — moved to top */}
-			<div className="rounded-lg border p-4">
-				<h4 className="mb-4 text-sm font-medium">{t("providerCooldown.monitoringTitle")}</h4>
-				<MonitoringPanel />
+/**
+ * The per-model split of a provider's counters, plus the key-scope remainder.
+ *
+ * `perProvider` total minus the sum of `perProviderModel` is traffic classified
+ * at key scope (the rule that fired had no model). It used to be printed as
+ * "3/26 · 0/0" under a label that read "Remaining at key scope" — the numbers
+ * had no names. Each pair now says 触发/拦截, and the two scope slices are
+ * labelled instead of leaking `scope=key`.
+ */
+function ModelBreakdown({
+	providerName,
+	modelStats,
+	total,
+	scopeKeyStats,
+	scopeModelStats,
+}: {
+	providerName: string;
+	modelStats: Record<string, ProviderKindCounters>;
+	total: ProviderKindCounters | undefined;
+	scopeKeyStats: ProviderKindCounters | undefined;
+	scopeModelStats: ProviderKindCounters | undefined;
+}) {
+	const { t } = useTranslation("plugins");
+
+	const modelRlMarkSum = Object.values(modelStats).reduce((acc, ms) => acc + (ms.rate_limit?.markCount ?? 0), 0);
+	const modelRlSupSum = Object.values(modelStats).reduce((acc, ms) => acc + (ms.rate_limit?.suppressedCount ?? 0), 0);
+	const modelQMarkSum = Object.values(modelStats).reduce((acc, ms) => acc + (ms.quota?.markCount ?? 0), 0);
+	const modelQSupSum = Object.values(modelStats).reduce((acc, ms) => acc + (ms.quota?.suppressedCount ?? 0), 0);
+
+	const rlMarkRemain = (total?.rate_limit?.markCount ?? 0) - modelRlMarkSum;
+	const rlSupRemain = (total?.rate_limit?.suppressedCount ?? 0) - modelRlSupSum;
+	const qMarkRemain = (total?.quota?.markCount ?? 0) - modelQMarkSum;
+	const qSupRemain = (total?.quota?.suppressedCount ?? 0) - modelQSupSum;
+	const hasRemainder = rlMarkRemain !== 0 || rlSupRemain !== 0 || qMarkRemain !== 0 || qSupRemain !== 0;
+
+	const scopeKeyMark = (scopeKeyStats?.rate_limit?.markCount ?? 0) + (scopeKeyStats?.quota?.markCount ?? 0);
+	const scopeKeySuppressed = (scopeKeyStats?.rate_limit?.suppressedCount ?? 0) + (scopeKeyStats?.quota?.suppressedCount ?? 0);
+	const scopeModelMark = (scopeModelStats?.rate_limit?.markCount ?? 0) + (scopeModelStats?.quota?.markCount ?? 0);
+	const scopeModelSuppressed = (scopeModelStats?.rate_limit?.suppressedCount ?? 0) + (scopeModelStats?.quota?.suppressedCount ?? 0);
+
+	return (
+		<div className="mt-2 border-t pt-2" data-testid={`providercooldown-policy-model-stats-${providerName}`}>
+			<div className="text-muted-foreground mb-1 text-xs font-medium">{t("providerCooldown.modelBreakdownTitle")}</div>
+			{Object.entries(modelStats).map(([model, ms]) => (
+				<div
+					key={model}
+					className="text-muted-foreground font-mono text-xs"
+					data-testid={`providercooldown-policy-model-stats-${providerName}-${model}`}
+				>
+					<span className="font-medium">{model}:</span>{" "}
+					<span>
+						{t("providerCooldown.rateLimitLabel")} <span className="text-red-500">{ms.rate_limit?.markCount ?? 0}</span>/
+						<span className="text-blue-500">{ms.rate_limit?.suppressedCount ?? 0}</span>
+					</span>
+					<span className="text-border mx-1">·</span>
+					<span>
+						{t("providerCooldown.quotaLabel")} <span className="text-red-500">{ms.quota?.markCount ?? 0}</span>/
+						<span className="text-blue-500">{ms.quota?.suppressedCount ?? 0}</span>
+					</span>
+				</div>
+			))}
+			{hasRemainder && (
+				<div
+					className="text-muted-foreground mt-1 text-xs"
+					data-testid={`providercooldown-policy-model-stats-${providerName}-key-scope-remainder`}
+				>
+					<span className="font-medium">{t("providerCooldown.modelBreakdownKeyScopeRemainder")}: </span>
+					<span>
+						{t("providerCooldown.rateLimitLabel")} <span className="text-red-500">{rlMarkRemain}</span>/
+						<span className="text-blue-500">{rlSupRemain}</span>
+					</span>
+					<span className="text-border mx-1">·</span>
+					<span>
+						{t("providerCooldown.quotaLabel")} <span className="text-red-500">{qMarkRemain}</span>/
+						<span className="text-blue-500">{qSupRemain}</span>
+					</span>
+					{scopeKeyStats && (
+						<div className="text-muted-foreground/70 mt-0.5 text-[0.7rem]">
+							{t("providerCooldown.scopeSliceKey", {
+								marked: scopeKeyMark,
+								suppressed: scopeKeySuppressed,
+							})}
+						</div>
+					)}
+					{scopeModelStats && (
+						<div className="text-muted-foreground/70 text-[0.7rem]">
+							{t("providerCooldown.scopeSliceModel", {
+								marked: scopeModelMark,
+								suppressed: scopeModelSuppressed,
+							})}
+						</div>
+					)}
+				</div>
+			)}
+		</div>
+	);
+}
+
+function PerProviderPolicyOverview({ plugin }: { plugin: Plugin }) {
+	const { t } = useTranslation("plugins");
+	const { data: providers = [], isLoading } = useGetProvidersQuery();
+	const { data: statsData } = useGetCooldownStatsQuery(undefined, { pollingInterval: 5000 });
+	const [configuredOpen, setConfiguredOpen] = useState(true);
+
+	const pluginDefaults = (plugin.config ?? {}) as ProviderCooldownCapabilityDefaults;
+	// Providers that carry no capacity override inherit whatever is configured
+	// in the deprecated plugin defaults (config.json) — if anything is.
+	const inheritingCapacityCount = providers.filter((p) => p.cooldown_policy?.capacity === undefined).length;
+	const legacyCapacityApplies = capacityGateStatus(undefined, pluginDefaults.capacity).source === "legacy-default";
+
+	if (isLoading) {
+		return <div className="text-muted-foreground py-4 text-sm">{t("providerCooldown.providersLoading")}</div>;
+	}
+
+	const stats = statsData?.stats;
+	const perProviderStats = stats?.perProvider ?? {};
+	const perProviderModelStats = stats?.perProviderModel ?? {};
+
+	// "Debt" = the provider has no capacity gate of its own and none is
+	// inherited from the legacy global default. A gate that exists but is
+	// switched off is a decision, not debt, so it lands in the configured group.
+	const owesGate = (p: { cooldown_policy?: CooldownPolicy }) =>
+		capacityGateStatus(p.cooldown_policy?.capacity, pluginDefaults.capacity).source === "none";
+
+	const debt = providers.filter(owesGate);
+	const configured = providers.filter((p) => !owesGate(p));
+
+	const row = (p: (typeof providers)[number]) => (
+		<PolicyRow
+			key={p.name}
+			provider={p}
+			pluginDefaults={pluginDefaults}
+			stats={perProviderStats[p.name]}
+			modelStats={perProviderModelStats[p.name]}
+			scopeKeyStats={stats?.perProviderScopeKey?.[p.name]}
+			scopeModelStats={stats?.perProviderScopeModel?.[p.name]}
+		/>
+	);
+
+	return (
+		<div className="space-y-4">
+			<p className="text-muted-foreground text-xs">{t("providerCooldown.perProviderPoliciesHint")}</p>
+
+			{legacyCapacityApplies && inheritingCapacityCount > 0 && (
+				<p
+					data-testid="providercooldown-capacity-legacy-hint"
+					className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+				>
+					{t("providerCooldown.capacityLegacyHint", { count: inheritingCapacityCount })}
+				</p>
+			)}
+
+			{/* The live signal first: which providers can still surprise us. */}
+			<div data-testid="providercooldown-gate-debt" className="rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
+				{debt.length > 0 ? (
+					<>
+						<p className="text-xs font-medium" data-testid="providercooldown-gate-debt-count">
+							{t("providerCooldown.todoGateDebt", { count: debt.length })}
+						</p>
+						<p className="text-muted-foreground mt-1 text-xs">{t("providerCooldown.todoGateDebtHint")}</p>
+						<div className="mt-2 space-y-2">{debt.map(row)}</div>
+					</>
+				) : (
+					<>
+						<p className="text-xs font-medium" data-testid="providercooldown-gate-debt-none">
+							{t("providerCooldown.todoNoDebt")}
+						</p>
+						<p className="text-muted-foreground mt-1 text-xs">{t("providerCooldown.todoNoDebtHint")}</p>
+					</>
+				)}
 			</div>
 
-			{/* Section 2: read-only fleet-wide capacity water level */}
-			<CapacityUsageTable />
-
-			{/* Section 3: per-provider policy overview with edit jump */}
-			<div className="rounded-lg border p-4">
-				<h4 className="mb-4 text-sm font-medium">{t("providerCooldown.perProviderPoliciesTitle")}</h4>
-				<PerProviderPolicyOverview plugin={plugin} />
-			</div>
-
-			{/* Section 4: enabled switch */}
-			<EnabledSwitch plugin={plugin} />
-
-			{/* Section 5: fleet-wide mechanism defaults (escalation / learning).
-			    Capacity is NOT here — it is per-provider only. A legacy config.json
-			    default is surfaced read-only above the form and can be cleared. */}
-			<div className="rounded-lg border p-4">
-				<h4 className="mb-1 text-sm font-medium">{t("providerCooldown.capabilityDefaultsTitle")}</h4>
-				<p className="text-muted-foreground mb-4 text-sm">{t("providerCooldown.capabilityDefaultsDescription")}</p>
-				<LegacyCapacityDefaultAlert plugin={plugin} />
-				<ConfigForm plugin={plugin} />
-			</div>
+			{configured.length > 0 && (
+				<div data-testid="providercooldown-configured-group" className="space-y-2">
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						className="text-muted-foreground h-auto px-0 text-xs hover:bg-transparent"
+						data-testid="providercooldown-configured-toggle"
+						aria-expanded={configuredOpen}
+						onClick={() => setConfiguredOpen((open) => !open)}
+					>
+						<ChevronDown className={`size-3.5 transition-transform ${configuredOpen ? "" : "-rotate-90"}`} />
+						{t("providerCooldown.todoConfigured", { count: configured.length })}
+					</Button>
+					{/* Rendered eagerly even when collapsed is requested: the rows carry
+					    the deep links and per-provider summaries the page is for. */}
+					<div className={`space-y-2 ${configuredOpen ? "" : "hidden"}`}>{configured.map(row)}</div>
+				</div>
+			)}
 		</div>
 	);
 }
@@ -601,222 +1049,6 @@ function summarizeMatch(
 		parts.push(t("providerCooldown.matchCode", { codes: m.code.join(",") }));
 	}
 	return parts.join(", ");
-}
-
-function PerProviderPolicyOverview({ plugin }: { plugin: Plugin }) {
-	const { t } = useTranslation("plugins");
-	const { t: tc } = useTranslation("common");
-	const navigate = useNavigate();
-	const { data: providers = [], isLoading } = useGetProvidersQuery();
-	const { data: statsData } = useGetCooldownStatsQuery(undefined, { pollingInterval: 5000 });
-
-	const pluginDefaults = (plugin.config ?? {}) as ProviderCooldownCapabilityDefaults;
-	// Providers that carry no capacity override inherit whatever is configured
-	// in the deprecated plugin defaults (config.json) — if anything is.
-	const inheritingCapacityCount = providers.filter((p) => p.cooldown_policy?.capacity === undefined).length;
-	const legacyCapacityApplies = capacityGateStatus(undefined, pluginDefaults.capacity).source === "legacy-default";
-
-	if (isLoading) {
-		return <div className="text-muted-foreground py-4 text-sm">{t("providerCooldown.providersLoading")}</div>;
-	}
-
-	const withPolicy = providers.filter((p) => p.cooldown_policy !== undefined);
-	const usingDefault = providers.filter((p) => p.cooldown_policy === undefined);
-	const perProviderStats = statsData?.stats?.perProvider ?? {};
-	const perProviderModelStats = statsData?.stats?.perProviderModel ?? {};
-
-	const openCooldown = (providerName: string) => {
-		navigate({
-			to: "/workspace/providers/$id",
-			params: { id: providerName },
-			search: { tab: "cooldown" },
-		});
-	};
-
-	return (
-		<div className="space-y-3">
-			<p className="text-muted-foreground text-xs">{t("providerCooldown.perProviderPoliciesHint")}</p>
-
-			{legacyCapacityApplies && inheritingCapacityCount > 0 && (
-				<p
-					data-testid="providercooldown-capacity-legacy-hint"
-					className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
-				>
-					{t("providerCooldown.capacityLegacyHint", { count: inheritingCapacityCount })}
-				</p>
-			)}
-
-			{withPolicy.length > 0 && (
-				<div className="space-y-2">
-					{withPolicy.map((p) => (
-						<div key={p.name} data-testid={`providercooldown-policy-row-${p.name}`} className="rounded-md border p-3">
-							<div className="flex items-center justify-between">
-								<span className="font-medium">{ProviderLabels[p.name as keyof typeof ProviderLabels] ?? p.name}</span>
-								<div className="flex items-center gap-3">
-									<ProviderKindStats providerName={p.name} stats={perProviderStats[p.name]} t={t} />
-									<Button
-										type="button"
-										variant="outline"
-										size="sm"
-										onClick={() => openCooldown(p.name)}
-										data-testid={`providercooldown-configure-${p.name}`}
-									>
-										{t("providerCooldown.configureCooldown")}
-									</Button>
-								</div>
-							</div>
-							<div className="text-muted-foreground mt-1 text-xs">
-								<span className="font-medium">{t("providerCooldown.capacityGateLabel")}: </span>
-								<CapacityGateStatusLine
-									providerName={p.name}
-									capacity={p.cooldown_policy?.capacity}
-									pluginDefault={pluginDefaults.capacity}
-									t={t}
-									tc={tc}
-								/>
-							</div>
-							{p.cooldown_policy?.rate_limit && (
-								<div className="text-muted-foreground mt-1 text-xs">
-									<span className="font-medium">{t("providerCooldown.rateLimitLabel")}: </span>
-									{p.cooldown_policy.rate_limit.enabled === false ? (
-										<span className="italic">{t("providerCooldown.disabled")}</span>
-									) : (
-										<>
-											{summarizeRule(p.cooldown_policy.rate_limit, t)}
-											<ul className="mt-1 ml-4 list-disc">
-												{p.cooldown_policy.rate_limit.match.map((m, i) => (
-													<li key={i} className="font-mono">
-														{summarizeMatch(m, t)}
-													</li>
-												))}
-											</ul>
-										</>
-									)}
-								</div>
-							)}
-							{p.cooldown_policy?.quota && (
-								<div className="text-muted-foreground mt-2 text-xs">
-									<span className="font-medium">{t("providerCooldown.quotaLabel")}: </span>
-									{p.cooldown_policy.quota.enabled === false ? (
-										<span className="italic">{t("providerCooldown.disabled")}</span>
-									) : (
-										<>
-											{summarizeRule(p.cooldown_policy.quota, t)}
-											<ul className="mt-1 ml-4 list-disc">
-												{p.cooldown_policy.quota.match.map((m, i) => (
-													<li key={i} className="font-mono">
-														{summarizeMatch(m, t)}
-													</li>
-												))}
-											</ul>
-										</>
-									)}
-								</div>
-							)}
-							{(() => {
-								const modelStats = perProviderModelStats[p.name];
-								if (!modelStats || Object.keys(modelStats).length === 0) return null;
-								const total = perProviderStats[p.name];
-								const scopeKey = statsData?.stats?.perProviderScopeKey?.[p.name];
-								const scopeModel = statsData?.stats?.perProviderScopeModel?.[p.name];
-								return (
-									<div className="mt-2 border-t pt-2" data-testid={`providercooldown-policy-model-stats-${p.name}`}>
-										<div className="text-muted-foreground mb-1 text-xs font-medium">{t("providerCooldown.modelBreakdownTitle")}</div>
-										{Object.entries(modelStats).map(([model, ms]) => (
-											<div
-												key={model}
-												className="text-muted-foreground font-mono text-xs"
-												data-testid={`providercooldown-policy-model-stats-${p.name}-${model}`}
-											>
-												<span className="font-medium">{model}:</span> <span className="text-red-500">{ms.rate_limit?.markCount ?? 0}</span>/
-												<span className="text-blue-500">{ms.rate_limit?.suppressedCount ?? 0}</span>
-												<span className="text-border mx-1">·</span>
-												<span className="text-red-500">{ms.quota?.markCount ?? 0}</span>/
-												<span className="text-blue-500">{ms.quota?.suppressedCount ?? 0}</span>
-												<span className="ml-0.5">
-													（<span className="text-red-500">{t("providerCooldown.marked")}</span>/
-													<span className="text-blue-500">{t("providerCooldown.suppressed")}</span>）
-												</span>
-											</div>
-										))}
-										{(() => {
-											if (!total) return null;
-											const modelRlMarkSum = Object.values(modelStats).reduce((acc, ms) => acc + (ms.rate_limit?.markCount ?? 0), 0);
-											const modelRlSupSum = Object.values(modelStats).reduce((acc, ms) => acc + (ms.rate_limit?.suppressedCount ?? 0), 0);
-											const modelQMarkSum = Object.values(modelStats).reduce((acc, ms) => acc + (ms.quota?.markCount ?? 0), 0);
-											const modelQSupSum = Object.values(modelStats).reduce((acc, ms) => acc + (ms.quota?.suppressedCount ?? 0), 0);
-											const rlMarkRemain = (total.rate_limit?.markCount ?? 0) - modelRlMarkSum;
-											const rlSupRemain = (total.rate_limit?.suppressedCount ?? 0) - modelRlSupSum;
-											const qMarkRemain = (total.quota?.markCount ?? 0) - modelQMarkSum;
-											const qSupRemain = (total.quota?.suppressedCount ?? 0) - modelQSupSum;
-											if (rlMarkRemain === 0 && rlSupRemain === 0 && qMarkRemain === 0 && qSupRemain === 0) return null;
-											return (
-												<div
-													className="text-muted-foreground mt-1 font-mono text-xs italic"
-													data-testid={`providercooldown-policy-model-stats-${p.name}-key-scope-remainder`}
-												>
-													<span className="font-medium">{t("providerCooldown.modelBreakdownKeyScopeRemainder")}:</span>{" "}
-													<span className="text-red-500">{rlMarkRemain}</span>/<span className="text-blue-500">{rlSupRemain}</span>
-													<span className="text-border mx-1">·</span>
-													<span className="text-red-500">{qMarkRemain}</span>/<span className="text-blue-500">{qSupRemain}</span>
-													{scopeKey && (
-														<span className="text-muted-foreground/70 ml-1 text-[0.7rem]">
-															(scope=key 标记 {scopeKey.rate_limit?.markCount ?? 0 + (scopeKey.quota?.markCount ?? 0)} / 抑制{" "}
-															{scopeKey.rate_limit?.suppressedCount ?? 0 + (scopeKey.quota?.suppressedCount ?? 0)})
-														</span>
-													)}
-													{scopeModel && (
-														<span className="text-muted-foreground/70 ml-1 text-[0.7rem]">
-															(scope=model 标记 {scopeModel.rate_limit?.markCount ?? 0 + (scopeModel.quota?.markCount ?? 0)} / 抑制{" "}
-															{scopeModel.rate_limit?.suppressedCount ?? 0 + (scopeModel.quota?.suppressedCount ?? 0)})
-														</span>
-													)}
-												</div>
-											);
-										})()}
-									</div>
-								);
-							})()}
-						</div>
-					))}
-				</div>
-			)}
-
-			{usingDefault.length > 0 && (
-				<div className="space-y-2">
-					{usingDefault.map((p) => (
-						<div key={p.name} data-testid={`providercooldown-policy-row-${p.name}`} className="rounded-md border border-dashed p-3">
-							<div className="flex items-center justify-between">
-								<span className="font-medium">{ProviderLabels[p.name as keyof typeof ProviderLabels] ?? p.name}</span>
-								<div className="flex items-center gap-3">
-									<ProviderKindStats providerName={p.name} stats={perProviderStats[p.name]} t={t} />
-									<Button
-										type="button"
-										variant="ghost"
-										size="sm"
-										onClick={() => openCooldown(p.name)}
-										data-testid={`providercooldown-configure-${p.name}`}
-									>
-										{t("providerCooldown.configureCooldown")}
-									</Button>
-								</div>
-							</div>
-							<div className="text-muted-foreground mt-1 text-xs">
-								<span className="font-medium">{t("providerCooldown.capacityGateLabel")}: </span>
-								<CapacityGateStatusLine
-									providerName={p.name}
-									capacity={p.cooldown_policy?.capacity}
-									pluginDefault={pluginDefaults.capacity}
-									t={t}
-									tc={tc}
-								/>
-							</div>
-						</div>
-					))}
-				</div>
-			)}
-		</div>
-	);
 }
 
 // Per-provider capacity gate summary rendered on every fleet row. The plugin
@@ -878,13 +1110,11 @@ function CapacityGateStatusLine({
 	);
 }
 
-// Per-provider kind counter group rendered next to the Edit/Configure
-// button on each row. Format: "速率限制 4/3 配额耗尽 1/1（标记/抑制）"
-// — two compact `marked/suppressed` pairs with bold numbers, monospace
-// so columns line up across rows. Mark counts and 标记 label are red;
-// suppressed counts and 抑制 label are blue. When the provider has no
-// classified traffic yet (no entry in perProviderStats) we render "—"
-// to make the empty state visually distinct from explicit "0/0" counts.
+// Per-provider kind counter group rendered next to the Configure button on each
+// row: "速率限制 触发 932 / 拦截 2,482". Mark counts are red (an upstream
+// error was seen), intercepted counts blue (the client never saw it). When the
+// provider has no classified traffic yet we render "—" so the empty state is
+// visually distinct from an explicit "0 / 0".
 function ProviderKindStats({ providerName, stats, t }: { providerName: string; stats: ProviderKindCounters | undefined; t: TFunction }) {
 	if (!stats) {
 		return (
@@ -896,20 +1126,94 @@ function ProviderKindStats({ providerName, stats, t }: { providerName: string; s
 	return (
 		<span data-testid={`providercooldown-policy-stats-${providerName}`} className="text-muted-foreground font-mono text-xs">
 			<span data-testid={`providercooldown-policy-stats-${providerName}-rate_limit`}>
-				{t("providerCooldown.rateLimitLabel")} <span className="font-semibold text-red-500">{stats.rate_limit?.markCount ?? 0}</span>/
-				<span className="font-semibold text-blue-500">{stats.rate_limit?.suppressedCount ?? 0}</span>
+				{t("providerCooldown.rateLimitLabel")}{" "}
+				<span className="font-semibold text-red-500">{formatCount(stats.rate_limit?.markCount ?? 0)}</span>/
+				<span className="font-semibold text-blue-500">{formatCount(stats.rate_limit?.suppressedCount ?? 0)}</span>
 			</span>
 			<span className="text-border mx-2">·</span>
 			<span data-testid={`providercooldown-policy-stats-${providerName}-quota`}>
-				{t("providerCooldown.quotaLabel")} <span className="font-semibold text-red-500">{stats.quota?.markCount ?? 0}</span>/
-				<span className="font-semibold text-blue-500">{stats.quota?.suppressedCount ?? 0}</span>
-			</span>
-			<span className="ml-1">
-				（<span className="text-red-500">{t("providerCooldown.marked")}</span>/
-				<span className="text-blue-500">{t("providerCooldown.suppressed")}</span>）
+				{t("providerCooldown.quotaLabel")} <span className="font-semibold text-red-500">{formatCount(stats.quota?.markCount ?? 0)}</span>/
+				<span className="font-semibold text-blue-500">{formatCount(stats.quota?.suppressedCount ?? 0)}</span>
 			</span>
 		</span>
 	);
+}
+
+// ---------------------------------------------------------------------------
+// ProvidercooldownFragment — three bands: current state / debt / settings
+// ---------------------------------------------------------------------------
+//
+// The page used to be five sections stacked in mechanism order: monitoring,
+// water level, per-provider policies, the enabled switch, then the defaults.
+// That order answers "what does the plugin consist of", not the question the
+// reader has. The bands answer, in order:
+//
+//   ① 现状      — is it on, and what is blocked right now?    (read constantly)
+//   ② 待办      — which provider still has no gate?           (read weekly)
+//   ③ 设置      — the fleet switch, defaults, and explainer   (read once)
+//
+// Capacity and cooldown are not split into tabs here (unlike the provider
+// detail page): on this page they are two ends of the same incident, and the
+// gate has no fleet-level configuration of its own, so a "capacity" tab would
+// be a page of read-only table.
+
+export function ProvidercooldownFragment({ plugin }: { plugin: Plugin }) {
+	const { t } = useTranslation("plugins");
+	// One fetch feeds both the incident table (engaged budgets) and the water
+	// level card; RTK Query de-duplicates the identical subscription.
+	const { data: capacityUsage } = useGetCapacityUsageQueryForFleet();
+	const capacityEntries = capacityUsage?.entries ?? [];
+
+	return (
+		<div className="space-y-8">
+			<h3 className="text-lg font-semibold">{t("providerCooldown.title")}</h3>
+
+			{/* ① Current state */}
+			<section data-testid="providercooldown-band-now" className="rounded-lg border p-4">
+				<div className="flex flex-wrap items-start justify-between gap-4">
+					<div className="min-w-0">
+						<h4 className="text-sm font-medium">{t("providerCooldown.bandNowTitle")}</h4>
+						<p className="text-muted-foreground text-sm">{t("providerCooldown.bandNowDescription")}</p>
+					</div>
+					<EnabledSwitch plugin={plugin} />
+				</div>
+				<MonitoringPanel capacityUsage={capacityEntries} />
+			</section>
+
+			{/* Water level — the gate's own read-only view, kept next to the
+			    incident table because it explains WHY a row above is blocked. */}
+			<CapacityUsageTable />
+
+			{/* ② Debt */}
+			<section data-testid="providercooldown-band-todo" className="rounded-lg border p-4">
+				<h4 className="mb-1 text-sm font-medium">{t("providerCooldown.perProviderPoliciesTitle")}</h4>
+				<PerProviderPolicyOverview plugin={plugin} />
+			</section>
+
+			{/* ③ Settings */}
+			<section data-testid="providercooldown-band-settings" className="space-y-4">
+				<div className="rounded-lg border p-4">
+					<h4 className="mb-1 text-sm font-medium">{t("providerCooldown.settingsTitle")}</h4>
+					<p className="text-muted-foreground mb-4 text-sm">{t("providerCooldown.settingsDescription")}</p>
+					<HowItWorks />
+				</div>
+
+				<div className="rounded-lg border p-4">
+					<h4 className="mb-1 text-sm font-medium">{t("providerCooldown.capabilityDefaultsTitle")}</h4>
+					<p className="text-muted-foreground mb-4 text-sm">{t("providerCooldown.capabilityDefaultsDescription")}</p>
+					<LegacyCapacityDefaultAlert plugin={plugin} />
+					<ConfigForm plugin={plugin} />
+				</div>
+			</section>
+		</div>
+	);
+}
+
+// The fleet view wants a slower poll than the provider detail page: this table
+// is scanned, not watched, and a 40-second budget window sampled every 10s is
+// enough to notice a gate engaging.
+function useGetCapacityUsageQueryForFleet() {
+	return useGetCapacityUsageQuery(undefined, { pollingInterval: 10_000 });
 }
 
 // Default export for convenience (also used by pluginsView.tsx)
