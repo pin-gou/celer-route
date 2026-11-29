@@ -34,11 +34,11 @@ test.describe("Command palette", () => {
     const input = page.getByTestId("command-palette-input");
     await expect(input).toBeVisible();
 
-    // "价格" is an alias of the model settings page — the English label
-    // ("Model Settings") does not contain it.
-    await input.fill("价格");
+    // "性能" is an alias of the performance tuning page — the English label
+    // ("Performance Tuning") does not contain it.
+    await input.fill("性能");
     await expect(page.getByTestId("command-palette-group-navigation")).toBeVisible();
-    await expect(page.getByTestId("command-palette-item-nav-page-workspace-config-pricing-config")).toBeVisible();
+    await expect(page.getByTestId("command-palette-item-nav-page-workspace-config-performance-tuning")).toBeVisible();
   });
 
   test("finds a provider and opens it", async ({ page }) => {

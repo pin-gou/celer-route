@@ -48,8 +48,6 @@
 		"budgetsAndLimits": "Budgets & Limits",
 		"routingRules": "Routing Rules",
 		"complexityRouter": "Complexity Router",
-		"pricingOverrides": "Pricing Overrides",
-		"modelSettings": "Model Settings",
 		"agentSetup": "Agent Setup",
 		"governance": "Governance",
 		"mcpCatalog": "MCP Catalog",
@@ -60,13 +58,11 @@
 		"virtualKeys": "API Keys",
 		"clientSettings": "Client Settings",
 		"compatibility": "Compatibility",
-		"caching": "Caching",
 		"security": "Security",
 		"performanceTuning": "Performance Tuning",
 		"featureFlags": "Feature Flags",
 		"promptRepository": "Prompt Repository",
 		"skillsRepository": "Skills Repository",
-		"modelLimits": "Model Limits",
 		"extensions": "Extensions"
 	},
 	"action": {

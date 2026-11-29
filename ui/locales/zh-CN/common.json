@@ -48,8 +48,6 @@
 		"budgetsAndLimits": "预算与限制",
 		"routingRules": "路由规则",
 		"complexityRouter": "复杂度路由",
-		"pricingOverrides": "定价覆盖",
-		"modelSettings": "模型设置",
 		"agentSetup": "接入 AI 客户端",
 		"governance": "治理",
 		"mcpCatalog": "MCP 目录",
@@ -60,13 +58,11 @@
 		"virtualKeys": "API Keys",
 		"clientSettings": "客户端设置",
 		"compatibility": "兼容性",
-		"caching": "缓存",
 		"security": "安全",
 		"performanceTuning": "性能调优",
 		"featureFlags": "功能开关",
 		"promptRepository": "提示词仓库",
 		"skillsRepository": "技能仓库",
-		"modelLimits": "模型限制",
 		"extensions": "扩展"
 	},
 	"action": {

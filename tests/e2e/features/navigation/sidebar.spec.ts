@@ -18,17 +18,26 @@ test.describe("Sidebar navigation", () => {
   /** A child entry: the link inside a section. */
   const navLink = (url: string) => `a[data-nav-subitem][data-nav-url="${url}"]`;
 
-  test("lists pages that previously had no entry", async ({ page }) => {
+  test("lists the settings pages that still have an entry", async ({ page }) => {
     await page.goto("/workspace/providers");
     await waitForNetworkIdle(page);
 
+    await expect(page.locator(navLink("/workspace/config/performance-tuning"))).toBeVisible();
+  });
+
+  test("does not list the pages that were dropped from the menu", async ({ page }) => {
+    await page.goto("/workspace/providers");
+    await waitForNetworkIdle(page);
+
+    // These four were deliberately taken off the menu (the pages themselves
+    // still exist and resolve by url) — the sidebar must not resurrect them.
     for (const url of [
       "/workspace/model-limits",
       "/workspace/config/caching",
-      "/workspace/config/performance-tuning",
+      "/workspace/config/pricing-config",
       "/workspace/custom-pricing/overrides",
     ]) {
-      await expect(page.locator(navLink(url))).toBeVisible();
+      await expect(page.locator(navLink(url))).toHaveCount(0);
     }
   });
 
@@ -36,9 +45,11 @@ test.describe("Sidebar navigation", () => {
     await page.goto("/workspace/providers");
     await waitForNetworkIdle(page);
 
-    for (const group of ["access", "model", "runtime", "client"]) {
+    // The "model" band is gone with its two entries, so only three bands left.
+    for (const group of ["access", "runtime", "client"]) {
       await expect(page.getByTestId(`sidebar-subitem-group-${group}`)).toBeVisible();
     }
+    await expect(page.getByTestId("sidebar-subitem-group-model")).toHaveCount(0);
   });
 
   test("finds a page by keyword and shows an empty state otherwise", async ({ page }) => {
@@ -49,9 +60,9 @@ test.describe("Sidebar navigation", () => {
     // Different suites (and locales) may leave a search box already filled in.
     await search.fill("");
 
-    // Alias hit: "pricing" never appears in the "Model Settings" label itself.
-    await search.fill("pricing");
-    await expect(page.locator(navLink("/workspace/config/pricing-config"))).toBeVisible();
+    // Alias hit: "vk" never appears in the "API Keys" label itself.
+    await search.fill("vk");
+    await expect(page.locator(navLink("/workspace/config/api-keys"))).toBeVisible();
 
     await search.fill("zzzz-no-such-page");
     await expect(page.getByTestId("sidebar-search-empty")).toBeVisible();

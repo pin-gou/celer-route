@@ -6,7 +6,6 @@ import {
 	Boxes,
 	ChartColumnBig,
 	ChevronsLeftRightEllipsis,
-	Coins,
 	Flag,
 	FlaskConical,
 	FolderGit,
@@ -113,13 +112,6 @@ export function useNavItems() {
 						hasAccess: hasModelProvidersAccess,
 					},
 					{
-						title: t("nav.modelLimits"),
-						url: "/workspace/model-limits",
-						icon: Gauge,
-						description: "Per-model quotas, TPM and RPM limits",
-						hasAccess: hasGovernanceAccess,
-					},
-					{
 						title: t("nav.agentSetup"),
 						url: "/workspace/agent-setup",
 						icon: Terminal,
@@ -148,13 +140,6 @@ export function useNavItems() {
 						icon: GitCompareArrows,
 						description: "Complexity tier routing",
 						hasAccess: hasRoutingRulesAccess,
-					},
-					{
-						title: t("nav.caching"),
-						url: "/workspace/config/caching",
-						icon: Boxes,
-						description: "Response caching configuration",
-						hasAccess: hasSettingsAccess,
 					},
 				],
 			},
@@ -338,23 +323,6 @@ export function useNavItems() {
 						description: "Security settings",
 						hasAccess: hasSettingsAccess,
 						group: 0,
-					},
-					// Models & pricing
-					{
-						title: t("nav.modelSettings"),
-						url: "/workspace/config/pricing-config",
-						icon: Coins,
-						description: "Pricing datasheet, sync intervals and model routing depth",
-						hasAccess: hasSettingsAccess,
-						group: 1,
-					},
-					{
-						title: t("nav.pricingOverrides"),
-						url: "/workspace/custom-pricing/overrides",
-						icon: ScrollText,
-						description: "Per-model pricing overrides",
-						hasAccess: hasSettingsAccess,
-						group: 1,
 					},
 					// Runtime
 					{
