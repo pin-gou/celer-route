@@ -943,6 +943,18 @@ Locale files live in `ui/locales/<lang>/` as flat JSON key-value files. Currentl
 - Key names follow `snake_case` matching the English locale file.
 - Verify with `grep 令牌 ui/locales/zh-CN/` to catch accidental LLM→令牌 mis-translations before committing.
 
+### The Two i18n Gates
+
+`npm run i18n:check` runs both, and both must pass:
+
+1. **`scripts/i18n-key-diff.mjs`** — en and zh-CN key SETS are identical. Catches a key added on one side only.
+2. **`scripts/i18n-key-usage.mjs`** — every key the CODE references exists in `en`. The diff gate cannot see this: a key that both locales lack is perfectly "aligned", so `t("providerCooldown.markRateLimit")` with no such key in the namespace rendered the raw key on screen for months.
+
+The usage gate resolves a call's namespace only when it is statically certain — `t("ns:key")`, `t(key, { ns })`, or `t` bound in the same file by `useTranslation("ns")` / `useTranslation(["a", "b"])` (a search path: a key in either namespace resolves). When `t` arrives as a prop or helper parameter, the gate checks the key against every namespace rather than guessing; those calls are counted in the report and listed in `--json`.
+
+Known debt lives in `ui/scripts/i18n-key-usage-baseline.json` (`npm run i18n:usage:baseline` regenerates it). Burn entries down: add the missing key to `en/` + `zh-CN/`, then regenerate. Unreferenced keys are warned about, not failed — `npm run i18n:usage -- --strict` fails on them and is the way to prune dead keys before a release.
+
+
 # Frontend Code Guidelines & Patterns
 
 This document defines the standards, structure, and best practices for writing frontend code in this project.
