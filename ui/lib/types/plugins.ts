@@ -343,6 +343,11 @@ export interface CooldownStateEntry {
 	keyName?: string;
 	model?: string;
 	expireAt: string;
+	/**
+	 * Remaining cooldown in NANOSECONDS (Go serializes `time.Duration` as an
+	 * integer). Absent on older servers; `expireAt` is the fallback then.
+	 */
+	remaining?: number;
 	reason: string;
 }
 
@@ -416,6 +421,8 @@ export interface CooldownStats {
 	perProviderScopeKey?: Record<string, ProviderKindCounters>;
 	perProviderScopeModel?: Record<string, ProviderKindCounters>;
 	perKey?: Record<string, PerKeyStats>;
+	/** The capacity gate's own lifetime counters (see CapacityCounters). */
+	capacity?: CapacityCounters;
 }
 
 export interface CooldownStateResponse {
@@ -424,6 +431,37 @@ export interface CooldownStateResponse {
 
 export interface CooldownStatsResponse {
 	stats: CooldownStats;
+}
+
+/**
+ * The capacity gate's lifetime counters, surfaced under `stats.capacity`.
+ *
+ * These are NOT the cooldown counters: `markCount` here means "the gate
+ * refused this request before it was sent", whereas `CooldownStats.markCount`
+ * means "a key was cooled down after an upstream 429". They are deliberately
+ * separate because the two halves of self-healing answer different questions.
+ *
+ * `tokenMarkCount` / `requestMarkCount` split the refusals by the budget that
+ * tripped; a request whose both budgets were over counts in BOTH, so the two
+ * can sum to more than `markCount`. `allowedCount` is the number of gate
+ * evaluations that let the request through — the denominator that makes
+ * `markCount` readable.
+ */
+export interface CapacityCounters {
+	markCount: number;
+	tokenMarkCount: number;
+	requestMarkCount: number;
+	allowedCount: number;
+	/** Only providers with at least one gate evaluation appear. */
+	perProvider: Record<string, CapacityProviderCounters>;
+}
+
+/** One provider's slice of {@link CapacityCounters}. */
+export interface CapacityProviderCounters {
+	markCount: number;
+	tokenMarkCount: number;
+	requestMarkCount: number;
+	allowedCount: number;
 }
 
 export interface UnfreezeCooldownResponse {

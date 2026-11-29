@@ -211,6 +211,17 @@ type CooldownState struct {
 	markCount       atomic.Uint64
 	suppressedCount atomic.Uint64
 
+	// Capacity-gate lifetime counters (see capacitystats.go). The totals are
+	// atomic and the per-provider rows live in capacityCounters, so the gate
+	// path never touches c.mu. Kept separate from markCount on purpose: this
+	// counts requests the gate REFUSED before they reached upstream, not
+	// cooldowns applied after a 429.
+	capacityMarkCount        atomic.Uint64
+	capacityTokenMarkCount   atomic.Uint64
+	capacityRequestMarkCount atomic.Uint64
+	capacityAllowCount       atomic.Uint64
+	capacityCounters         sync.Map // schemas.ModelProvider -> *capacityCounterCell
+
 	// Lifetime by-kind totals (atomic). Indexed by kindIndex().
 	markByKind       [kindIndexCount]atomic.Uint64
 	suppressedByKind [kindIndexCount]atomic.Uint64
@@ -794,6 +805,12 @@ func (c *CooldownState) ClearKey(provider schemas.ModelProvider, keyID string, m
 //     success counters plus the remaining time on the key's longest active
 //     cooldown, so an operator can tell "which key is paying for it"
 //     instead of only "which provider".
+//   - Capacity is the CAPACITY GATE's own lifetime counters (refused requests,
+//     split by the budget that tripped, plus the number of evaluations that
+//     let the request through). It is deliberately separate from mark_count /
+//     suppressed_count: those describe cooldowns applied AFTER a 429, while
+//     Capacity describes requests stopped BEFORE they were sent. See
+//     capacitystats.go.
 //   - ChronicKeyCount is the number of distinct (provider, key_id) pairs with
 //     at least one health row currently latched in chronic long-backoff. It is
 //     zero unless escalation.chronic is enabled for some provider.
@@ -808,6 +825,7 @@ type CooldownStats struct {
 	PerProviderScopeKey   map[schemas.ModelProvider]ProviderKindCounters `json:"per_provider_scope_key,omitempty"`
 	PerProviderScopeModel map[schemas.ModelProvider]ProviderKindCounters `json:"per_provider_scope_model,omitempty"`
 	PerKey                map[string]PerKeyStats                         `json:"per_key,omitempty"`
+	Capacity              CapacityCounters                               `json:"capacity"`
 }
 
 // Stats returns the lifetime counters and the current number of active
@@ -859,6 +877,10 @@ func (c *CooldownState) Stats() CooldownStats {
 	stats.PerKey = c.perKeyStatsSnapshot(remaining)
 	stats.ChronicKeyCount = c.chronicKeyCountLocked()
 	c.mu.RUnlock()
+	// The capacity counters are atomic / sync.Map-backed and take no lock, so
+	// they are read outside c.mu (a Range under the cooldown lock would extend
+	// a write-path critical section for no reason).
+	stats.Capacity = c.capacityStats()
 	return stats
 }
 
@@ -1374,7 +1396,14 @@ func (p *CooldownPlugin) PreProviderHook(ctx *schemas.BifrostContext, req *schem
 	policy := policyFromContext(ctx)
 	gate := p.State.gateFor(provider, policy)
 	if gate != nil && gate.scope != CapacityScopeKey {
-		if sc := p.capacityShortCircuit(ctx, gate, provider, model); sc != nil {
+		sc := p.capacityShortCircuit(ctx, gate, provider, model)
+		if sc == nil {
+			// Allowed: the gate evaluated this request and let it through. This
+			// is the denominator of the interception rate (see
+			// capacitystats.go), so it is recorded on the same path that
+			// decided it.
+			p.State.capacityAllow(provider)
+		} else {
 			return req, sc, nil
 		}
 	}
@@ -1417,6 +1446,9 @@ func (p *CooldownPlugin) PreProviderHook(ctx *schemas.BifrostContext, req *schem
 		if sc := p.capacityShortCircuitPerKey(ctx, gate, provider, model, keys); sc != nil {
 			return req, sc, nil
 		}
+		// At least one key still had budget, so the gate allowed the request
+		// through (AsFilter below only trims exhausted keys from the pool).
+		p.State.capacityAllow(provider)
 	}
 
 	filter := p.State.AsFilter(p.logger)

@@ -218,6 +218,9 @@ export const pluginsApi = baseApi.injectEndpoints({
 							keyName: e.key_name ?? e.keyName,
 							model: e.model ?? e.model,
 							expireAt: e.expires_at ?? e.expireAt,
+							// Go time.Duration → nanoseconds. The provider page renders
+							// "releases in Ns" from it, so it must survive the mapping.
+							remaining: e.remaining ?? e.remaining,
 							reason: e.reason || "",
 						})),
 					};
@@ -315,6 +318,41 @@ export const pluginsApi = baseApi.injectEndpoints({
 							};
 						}
 					}
+					// capacity is the gate's own rollup. Older servers omit
+					// it → `undefined`, which the UI renders as "no data"
+					// instead of "0 interceptions" (the two are different
+					// facts).
+					let capacity: CooldownStats["capacity"];
+					if (response.capacity && typeof response.capacity === "object") {
+						const c = response.capacity as {
+							mark_count?: number;
+							token_mark_count?: number;
+							request_mark_count?: number;
+							allowed_count?: number;
+							per_provider?: Record<string, any>;
+						};
+						capacity = {
+							markCount: c.mark_count ?? 0,
+							tokenMarkCount: c.token_mark_count ?? 0,
+							requestMarkCount: c.request_mark_count ?? 0,
+							allowedCount: c.allowed_count ?? 0,
+							perProvider: {},
+						};
+						for (const [provider, row] of Object.entries(c.per_provider ?? {})) {
+							const r = row as {
+								mark_count?: number;
+								token_mark_count?: number;
+								request_mark_count?: number;
+								allowed_count?: number;
+							};
+							capacity.perProvider[provider] = {
+								markCount: r.mark_count ?? 0,
+								tokenMarkCount: r.token_mark_count ?? 0,
+								requestMarkCount: r.request_mark_count ?? 0,
+								allowedCount: r.allowed_count ?? 0,
+							};
+						}
+					}
 					return {
 						stats: {
 							markCount: response.mark_count,
@@ -324,6 +362,7 @@ export const pluginsApi = baseApi.injectEndpoints({
 							perProvider,
 							perProviderModel,
 							perKey,
+							capacity,
 						},
 					};
 				}

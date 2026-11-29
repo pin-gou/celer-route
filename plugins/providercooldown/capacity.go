@@ -156,6 +156,12 @@ type capacityVerdict struct {
 	// are only used for logging and diagnostics.
 	tokenLimit   int64
 	requestLimit int64
+	// tokenHit / requestHit name the budgets that were at or over their
+	// threshold when the verdict was produced. Both can be true (the gate
+	// blocks on whichever crossed first, but both may be spent); they are what
+	// the capacity counters attribute the refusal to.
+	tokenHit   bool
+	requestHit bool
 }
 
 // newCapacityGateFromSpec builds a gate from an already-normalized spec. The
@@ -449,6 +455,8 @@ func (g *capacityGate) checkWith(provider schemas.ModelProvider, keyID string, k
 		retryAfterSeconds: g.retryAfterLocked(w, now, tokens, requests, lim.tokenThresh, lim.requestThresh),
 		tokenLimit:        lim.tokenLimit,
 		requestLimit:      lim.requestLimit,
+		tokenHit:          tokenHit,
+		requestHit:        requestHit,
 	}
 }
 
@@ -823,6 +831,15 @@ func (p *CooldownPlugin) capacityShortCircuitPerKey(ctx *schemas.BifrostContext,
 func (p *CooldownPlugin) capacityShortCircuitFor(ctx *schemas.BifrostContext, gate *capacityGate, provider schemas.ModelProvider, keyID string, model string, verdict *capacityVerdict) *schemas.LLMPluginShortCircuit {
 	if verdict == nil {
 		return nil
+	}
+	// Lifetime interception counters. Exactly one count per REFUSED request:
+	// every caller funnels through here, so neither the provider scopes nor
+	// the per-key pool path can double count, and an allowed request (no
+	// verdict) never touches the counter. The attributed dimension is the one
+	// check() actually found over budget — see capacityVerdict.tokenHit /
+	// requestHit.
+	if p.State != nil {
+		p.State.capacityMark(provider, verdict.tokenHit, verdict.requestHit)
 	}
 	retryAfter := verdict.retryAfterSeconds
 	statusCode := 429
