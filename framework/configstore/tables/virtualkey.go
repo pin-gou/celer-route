@@ -2,6 +2,7 @@ package tables
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -79,6 +80,13 @@ func (pc *TableVirtualKeyProviderConfig) UnmarshalJSON(data []byte) error {
 }
 
 // BeforeSave validates WhiteList and BlackList fields before GORM persists the record.
+//
+// It also enforces team key isolation (decision 7): a provider config owned by a
+// virtual key that belongs to a team must list the team's keys explicitly. An
+// allow_all_keys config would fall back to the global key pool, letting a member
+// spend keys the team never purchased. The parent VK is not reachable from this
+// struct, so the owning row is read through tx — writes only, never loads, which
+// keeps legacy rows (team-owned VK + allow_all_keys) readable.
 func (pc *TableVirtualKeyProviderConfig) BeforeSave(tx *gorm.DB) error {
 	if err := pc.AllowedModels.Validate(); err != nil {
 		return fmt.Errorf("invalid allowed_models: %w", err)
@@ -86,7 +94,34 @@ func (pc *TableVirtualKeyProviderConfig) BeforeSave(tx *gorm.DB) error {
 	if err := pc.BlacklistedModels.Validate(); err != nil {
 		return fmt.Errorf("invalid blacklisted_models: %w", err)
 	}
+	if pc.AllowAllKeys && tx != nil && pc.VirtualKeyID != "" {
+		var owner struct {
+			TeamID      *string
+			ScopeTeamID *string
+		}
+		err := tx.Session(&gorm.Session{NewDB: true}).
+			Model(&TableVirtualKey{}).
+			Select("team_id", "scope_team_id").
+			Where("id = ?", pc.VirtualKeyID).
+			Take(&owner).Error
+		switch {
+		case err == nil:
+			if (owner.TeamID != nil && *owner.TeamID != "") || (owner.ScopeTeamID != nil && *owner.ScopeTeamID != "") {
+				return TeamOwnedVirtualKeyAllowAllKeysError(pc.VirtualKeyID)
+			}
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			// Parent not persisted yet (or already gone): nothing to enforce here.
+		default:
+			return err
+		}
+	}
 	return nil
+}
+
+// TeamOwnedVirtualKeyAllowAllKeysError is the shared rejection returned by the
+// table hook whenever a team-scoped virtual key tries to allow all provider keys.
+func TeamOwnedVirtualKeyAllowAllKeysError(vkID string) error {
+	return fmt.Errorf("virtual key %s belongs to a team and cannot allow all provider keys; list the team's keys explicitly", vkID)
 }
 
 // MarshalJSON custom marshaller to ensure AllowedModels and BlacklistedModels are always arrays (never null)
@@ -220,20 +255,29 @@ type TableVirtualKey struct {
 	Name            string                          `gorm:"uniqueIndex:idx_virtual_key_name;type:varchar(255);not null" json:"name"`
 	Description     string                          `gorm:"type:text" json:"description,omitempty"`
 	Value           schemas.SecretVar               `gorm:"uniqueIndex:idx_virtual_key_value;type:text;not null" json:"value"`
-	IsActive        *bool                           `gorm:"default:true" json:"is_active,omitempty"`                                     // Nil means true (DB default); false means inactive
-	ExpiresAt       *time.Time                      `gorm:"type:timestamp;null" json:"expires_at,omitempty"`                             // Optional expiry; nil means never expires
+	IsActive        *bool                           `gorm:"default:true" json:"is_active,omitempty"`                                              // Nil means true (DB default); false means inactive
+	ExpiresAt       *time.Time                      `gorm:"type:timestamp;null" json:"expires_at,omitempty"`                                      // Optional expiry; nil means never expires
 	LastUsedAt      *time.Time                      `gorm:"type:timestamp;null;index:idx_virtual_key_last_used_at" json:"last_used_at,omitempty"` // Touched on every successful inference; nil until first call. Powers the idle-VK report (US24).
-	ProviderConfigs []TableVirtualKeyProviderConfig `gorm:"foreignKey:VirtualKeyID;constraint:OnDelete:CASCADE" json:"provider_configs"` // Empty means no providers allowed (deny-by-default)
+	ProviderConfigs []TableVirtualKeyProviderConfig `gorm:"foreignKey:VirtualKeyID;constraint:OnDelete:CASCADE" json:"provider_configs"`          // Empty means no providers allowed (deny-by-default)
 	MCPConfigs      []TableVirtualKeyMCPConfig      `gorm:"foreignKey:VirtualKeyID;constraint:OnDelete:CASCADE" json:"mcp_configs"`
 
 	// Foreign key relationships (mutually exclusive: at most one of UserID,
 	// TeamID, CustomerID can be set — enforced by BeforeSave; all-nil legacy
-	// "untyped" VKs remain loadable). UserID scopes a VK to a single member
-	// for the team-member self-service path; TeamID continues to back shared
-	// team-level VKs; CustomerID stays untouched.
-	UserID      *string `gorm:"type:varchar(255);index:idx_virtual_key_user_id" json:"user_id,omitempty"`
-	TeamID      *string `gorm:"type:varchar(255);index" json:"team_id,omitempty"`
-	CustomerID  *string `gorm:"type:varchar(255);index" json:"customer_id,omitempty"`
+	// "untyped" VKs remain loadable). UserID scopes a VK to a single member;
+	// both the admin VK CRUD and the member self-service endpoint can set it.
+	UserID     *string `gorm:"type:varchar(255);index:idx_virtual_key_user_id" json:"user_id,omitempty"`
+	TeamID     *string `gorm:"type:varchar(255);index" json:"team_id,omitempty"`
+	CustomerID *string `gorm:"type:varchar(255);index" json:"customer_id,omitempty"`
+
+	// ScopeTeamID is the team whose governance (budgets, rate limits, model
+	// policies) this virtual key falls under, independent of ownership. A
+	// member-owned VK (UserID set) uses it to inherit its team's quota; a
+	// team-owned VK (TeamID set) leaves it empty because TeamID already
+	// expresses the same relation. When both are set they must be equal
+	// (enforced by BeforeSave); EffectiveTeamID reports the governing team
+	// with TeamID taking precedence.
+	ScopeTeamID *string `gorm:"type:varchar(255);index:idx_governance_virtual_keys_scope_team_id" json:"scope_team_id,omitempty"`
+
 	RateLimitID *string `gorm:"type:varchar(255);index" json:"rate_limit_id,omitempty"`
 
 	CalendarAligned bool `gorm:"default:false" json:"calendar_aligned"`
@@ -241,6 +285,7 @@ type TableVirtualKey struct {
 	// Relationships
 	Team      *TableTeam      `gorm:"foreignKey:TeamID" json:"team,omitempty"`
 	Customer  *TableCustomer  `gorm:"foreignKey:CustomerID" json:"customer,omitempty"`
+	ScopeTeam *TableTeam      `gorm:"foreignKey:ScopeTeamID;-:migration" json:"scope_team,omitempty"` // Exposure-only: TableTeam.VirtualKeys keeps keying on TeamID; no FK constraint (scope_team_id is added by migration)
 	RateLimit *TableRateLimit `gorm:"foreignKey:RateLimitID;onDelete:CASCADE" json:"rate_limit,omitempty"`
 	Budgets   []TableBudget   `gorm:"foreignKey:VirtualKeyID;constraint:OnDelete:CASCADE" json:"budgets,omitempty"` // Multiple budgets with different reset intervals
 
@@ -308,6 +353,40 @@ func (vk *TableVirtualKey) IsExpiredAt(now time.Time) bool {
 	return !now.UTC().Before(vk.ExpiresAt.UTC())
 }
 
+// EffectiveTeamID returns the team that governs this virtual key: the owned
+// team (TeamID, legacy/owner semantics) when present, otherwise the scope team.
+//
+// Owner and scope are deliberately separate columns:
+//   - TeamID means "this key is owned by the team" and stays subject to the
+//     ternary mutual exclusion with UserID / CustomerID in BeforeSave.
+//   - ScopeTeamID means "this key inherits this team's governance" and is the
+//     only way a member-owned key (UserID set) can be charged against a team
+//     budget or filtered by a team model policy.
+//
+// TeamID wins when both are set. BeforeSave rejects a row where they disagree,
+// so the two can never express contradictory relations; returning TeamID first
+// also keeps every pre-scope_team_id row behaving exactly as before.
+//
+// A loaded Team relation is accepted as a stand-in for a nil TeamID. Some read
+// paths populate the relation without the FK pointer (joins that project the
+// team row directly); before scope_team_id existed those rows were still treated
+// as team-governed, and that must not change.
+func (vk *TableVirtualKey) EffectiveTeamID() *string {
+	if vk == nil {
+		return nil
+	}
+	if vk.TeamID != nil && *vk.TeamID != "" {
+		return vk.TeamID
+	}
+	if vk.Team != nil && vk.Team.ID != "" {
+		return &vk.Team.ID
+	}
+	if vk.ScopeTeamID != nil && *vk.ScopeTeamID != "" {
+		return vk.ScopeTeamID
+	}
+	return nil
+}
+
 // BeforeSave is a GORM hook that enforces mutual exclusion across the three
 // ownership dimensions (user / team / customer), computes a SHA-256 hash of
 // the plaintext value for indexed lookups, and encrypts the virtual key
@@ -320,6 +399,12 @@ func (vk *TableVirtualKey) IsExpiredAt(now time.Time) bool {
 // the Phase 1 schema migration adds UserID as nullable, so existing rows
 // keep their prior shape), but the API surface for new VK creation will
 // require exactly one to be set at the handler layer.
+//
+// ScopeTeamID sits outside that exclusion: it is a governance relation, not
+// an ownership dimension, so a member-owned VK may carry it. It is only
+// contradictory when it disagrees with an owned TeamID, which is rejected
+// below. Existence of the scope team in governance_teams is validated at the
+// handler layer, not here — BeforeSave must not require a DB lookup.
 func (vk *TableVirtualKey) BeforeSave(tx *gorm.DB) error {
 	// Enforce ternary mutual exclusion: no two of UserID / TeamID /
 	// CustomerID may be set. Setting all three nil is the legacy "untyped"
@@ -334,6 +419,9 @@ func (vk *TableVirtualKey) BeforeSave(tx *gorm.DB) error {
 	}
 	if vk.TeamID != nil && vk.CustomerID != nil {
 		return fmt.Errorf("virtual key cannot belong to both team and customer")
+	}
+	if vk.TeamID != nil && vk.ScopeTeamID != nil && *vk.TeamID != *vk.ScopeTeamID {
+		return fmt.Errorf("virtual key cannot be owned by team %q and scoped to a different team %q", *vk.TeamID, *vk.ScopeTeamID)
 	}
 
 	// Hash must be computed before encryption (from plaintext value).

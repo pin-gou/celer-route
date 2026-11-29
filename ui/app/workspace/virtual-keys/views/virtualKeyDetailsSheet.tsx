@@ -11,6 +11,7 @@ import { supportsCalendarAlignment } from "@/lib/constants/governance";
 import { ProviderIconType, RenderProviderIcon } from "@/lib/constants/icons";
 import { ProviderLabels, ProviderName } from "@/lib/constants/logs";
 import { useRemoveVirtualKeyBudgetOverrideMutation, useSetVirtualKeyBudgetOverrideMutation } from "@/lib/store/apis/governanceApi";
+import { useGetUserQuery } from "@/lib/store";
 import { BudgetOverrideRequest, VirtualKey } from "@/lib/types/governance";
 import { cn } from "@/lib/utils";
 import {
@@ -77,6 +78,10 @@ export default function VirtualKeyDetailSheet({
 	const canUpdateVirtualKeys = useRbac(RbacResource.VirtualKeys, RbacOperation.Update);
 	const [setBudgetOverride] = useSetVirtualKeyBudgetOverrideMutation();
 	const [removeBudgetOverride] = useRemoveVirtualKeyBudgetOverrideMutation();
+	// User-owned keys only carry user_id on the wire; resolve the label when
+	// the admin surface is allowed to read the account.
+	const { data: ownerUserResp } = useGetUserQuery(virtualKey.user_id ?? "", { skip: !virtualKey.user_id });
+	const ownerUser = ownerUserResp?.user;
 	const saveBudgetOverride = async (budgetId: string, data: BudgetOverrideRequest) => {
 		await setBudgetOverride({ vkId: virtualKey.id, budgetId, data }).unwrap();
 	};
@@ -92,6 +97,10 @@ export default function VirtualKeyDetailSheet({
 	});
 
 	const getEntityInfo = () => {
+		if (virtualKey.user_id) {
+			const name = ownerUser?.display_name || ownerUser?.email || virtualKey.user_id;
+			return { type: "User" as const, label: t("virtualKeyDetails.user"), name };
+		}
 		if (virtualKey.team) {
 			return { type: "Team" as const, label: t("virtualKeyDetails.team"), name: virtualKey.team.name };
 		}
@@ -203,6 +212,16 @@ export default function VirtualKeyDetailSheet({
 									<div className="col-span-2 flex items-center gap-2">
 										<Badge variant="secondary">{entityInfo.label}</Badge>
 										<span className="text-sm">{entityInfo.name}</span>
+									</div>
+								</div>
+							)}
+
+							{(virtualKey.scope_team || virtualKey.scope_team_id) && (
+								<div className="grid grid-cols-3 items-center gap-4" data-testid="vk-details-scope-team">
+									<span className="text-muted-foreground text-sm">{t("virtualKeyDetails.governanceTeam")}</span>
+									<div className="col-span-2 flex items-center gap-2">
+										<Badge variant="outline">{t("virtualKeyDetails.scopeBadge")}</Badge>
+										<span className="text-sm">{virtualKey.scope_team?.name ?? virtualKey.scope_team_id}</span>
 									</div>
 								</div>
 							)}

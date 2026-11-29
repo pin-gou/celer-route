@@ -15,6 +15,7 @@ import (
 	"github.com/pin-gou/celer-route/framework/encrypt"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
+	"gorm.io/gorm"
 )
 
 // InvitationHandler exposes the admin-side invitation CRUD endpoints
@@ -28,11 +29,17 @@ import (
 //     NOT require any session — the token is the proof of authorization.
 type InvitationHandler struct {
 	store configstore.ConfigStore
+	// governanceManager, when non-nil, lets offboarding evict the member's
+	// deactivated VKs from the governance plugin's in-memory store immediately.
+	// Nil on deployments without the governance plugin (the DB flags still
+	// apply on the next load).
+	governanceManager GovernanceManager
 }
 
 // NewInvitationHandler builds the handler. store must be non-nil.
-func NewInvitationHandler(store configstore.ConfigStore) *InvitationHandler {
-	return &InvitationHandler{store: store}
+// governanceManager may be nil when the governance plugin is not loaded.
+func NewInvitationHandler(store configstore.ConfigStore, governanceManager GovernanceManager) *InvitationHandler {
+	return &InvitationHandler{store: store, governanceManager: governanceManager}
 }
 
 // RegisterRoutes wires the four invitation endpoints onto the supplied
@@ -50,6 +57,11 @@ func (h *InvitationHandler) RegisterRoutes(r *router.Router, adminMW ...schemas.
 	// a thin pass-through that resolves user display info alongside the
 	// membership row.
 	r.GET("/api/governance/teams/{team_id}/members", lib.ChainMiddlewares(h.listTeamMembers, adminMW...))
+	// Member lifecycle: role change and offboarding. Offboarding is a soft
+	// delete (status='removed') plus deactivating the member's team-scoped VKs;
+	// the membership row is never deleted so historical usage keeps its owner.
+	r.PUT("/api/governance/teams/{team_id}/members/{user_id}", lib.ChainMiddlewares(h.updateTeamMemberRole, adminMW...))
+	r.DELETE("/api/governance/teams/{team_id}/members/{user_id}", lib.ChainMiddlewares(h.removeTeamMember, adminMW...))
 
 	// Public token endpoints: accept is already whitelisted in
 	// MemberAuthMiddleware.memberUnauthPrefixes (see member_auth.go) so
@@ -243,6 +255,195 @@ func (h *InvitationHandler) listTeamMembers(ctx *fasthttp.RequestCtx) {
 		"members": out,
 		"total":   len(out),
 	})
+}
+
+// updateTeamMemberRole handles
+// PUT /api/governance/teams/{team_id}/members/{user_id}.
+//
+// Only admin/member are accepted. `owner` is rejected with an explicit message
+// because the team-owner role is not enabled yet: no creation path mints it
+// (invitations only accept admin/member) and no authorization path reads it, so
+// allowing it here would create a state the rest of the system cannot honour.
+//
+// role_in_team is currently a descriptive label — the admin gate (adminMW) is
+// global and never consults it — which is why demoting the last team admin is
+// allowed. If role_in_team ever starts driving authorization, this endpoint
+// must grow the "last admin" guard.
+func (h *InvitationHandler) updateTeamMemberRole(ctx *fasthttp.RequestCtx) {
+	teamID, userID := ctx.UserValue("team_id").(string), ctx.UserValue("user_id").(string)
+	if teamID == "" || userID == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "team_id and user_id are required")
+		return
+	}
+	payload := struct {
+		RoleInTeam string `json:"role_in_team"`
+	}{}
+	if err := json.Unmarshal(ctx.PostBody(), &payload); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
+		return
+	}
+	role := strings.TrimSpace(payload.RoleInTeam)
+	switch role {
+	case tables.TeamMemberRoleAdmin, tables.TeamMemberRoleMember:
+	case tables.TeamMemberRoleOwner:
+		SendError(ctx, fasthttp.StatusBadRequest, "The team owner role is not enabled; use admin or member")
+		return
+	default:
+		SendError(ctx, fasthttp.StatusBadRequest, "role_in_team must be admin or member")
+		return
+	}
+
+	if _, err := h.store.GetTeam(ctx, teamID); err != nil {
+		if errors.Is(err, configstore.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusNotFound, "Team not found")
+			return
+		}
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team: %v", err))
+		return
+	}
+
+	member, err := h.store.GetTeamMembership(ctx, teamID, userID)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team member: %v", err))
+		return
+	}
+	if member == nil || member.Status == tables.TeamMemberStatusRemoved {
+		SendError(ctx, fasthttp.StatusNotFound, "Team member not found")
+		return
+	}
+
+	oldRole := member.RoleInTeam
+	if oldRole != role {
+		if err := h.store.UpdateTeamMemberRole(ctx, teamID, userID, role); err != nil {
+			if errors.Is(err, configstore.ErrNotFound) {
+				SendError(ctx, fasthttp.StatusNotFound, "Team member not found")
+				return
+			}
+			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to update team member role: %v", err))
+			return
+		}
+		logger.Info("Team member role changed: team=%s user=%s %s -> %s (operator=%s)",
+			teamID, userID, oldRole, role, h.adminUserIDFromContext(ctx))
+		member.RoleInTeam = role
+	}
+
+	SendJSON(ctx, map[string]any{
+		"message": "Team member role updated",
+		"member":  teamMemberView(member),
+	})
+}
+
+// removeTeamMember handles
+// DELETE /api/governance/teams/{team_id}/members/{user_id}.
+//
+// Offboarding is a soft delete: the membership row flips to status='removed'
+// and stays in the table so historical usage / cost rows keep their owner. The
+// member's VKs scoped to this team are deactivated in the same transaction so
+// they can no longer spend the team's shared quota; the member's user-scoped
+// model configs (their personal quota) are deliberately left untouched because
+// quota follows the person, not the team, and the person may belong to other
+// teams.
+//
+// DELETE is idempotent: an already-removed member returns 200 with an empty
+// disabled_virtual_keys list instead of 404/409, so a retried request after a
+// transient network failure is not an error. A user that never belonged to the
+// team is a 404 — there is no state to converge to.
+func (h *InvitationHandler) removeTeamMember(ctx *fasthttp.RequestCtx) {
+	teamID, userID := ctx.UserValue("team_id").(string), ctx.UserValue("user_id").(string)
+	if teamID == "" || userID == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "team_id and user_id are required")
+		return
+	}
+
+	if _, err := h.store.GetTeam(ctx, teamID); err != nil {
+		if errors.Is(err, configstore.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusNotFound, "Team not found")
+			return
+		}
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team: %v", err))
+		return
+	}
+
+	member, err := h.store.GetTeamMembership(ctx, teamID, userID)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team member: %v", err))
+		return
+	}
+	if member == nil {
+		SendError(ctx, fasthttp.StatusNotFound, "Team member not found")
+		return
+	}
+	if member.Status == tables.TeamMemberStatusRemoved {
+		SendJSON(ctx, map[string]any{
+			"message":               "Team member was already removed",
+			"disabled_virtual_keys": []string{},
+		})
+		return
+	}
+
+	// One transaction: the status flip and the key deactivation must not
+	// diverge (a removed member with live team-scoped keys still burns the
+	// team's quota, and a disabled key set with an active membership is a
+	// confusing half-state). The handler owns the transaction so the fake
+	// store in tests exercises the same call sequence as production.
+	var disabled []string
+	err = h.store.ExecuteTransaction(ctx, func(tx *gorm.DB) error {
+		if err := h.store.UpdateTeamMemberStatus(ctx, teamID, userID, tables.TeamMemberStatusRemoved, tx); err != nil {
+			return err
+		}
+		ids, err := h.store.DeactivateTeamMemberScopedVirtualKeys(ctx, teamID, userID, tx)
+		if err != nil {
+			return err
+		}
+		disabled = ids
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, configstore.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusNotFound, "Team member not found")
+			return
+		}
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to remove team member: %v", err))
+		return
+	}
+
+	logger.Info("Team member removed: team=%s user=%s disabled_virtual_keys=%d (operator=%s)",
+		teamID, userID, len(disabled), h.adminUserIDFromContext(ctx))
+
+	// The DB flags are authoritative, but the governance plugin evaluates
+	// against an in-memory snapshot. Evict the deactivated keys now so a removed
+	// member cannot keep spending the team quota until the next reload. A reload
+	// failure must not fail the request: the membership/status writes already
+	// committed, and the next config load will pick the flags up.
+	if h.governanceManager != nil {
+		for _, vkID := range disabled {
+			if _, err := h.governanceManager.ReloadVirtualKey(ctx, vkID); err != nil {
+				logger.Warn("Failed to reload deactivated virtual key %s after removing team member %s: %v", vkID, userID, err)
+			}
+		}
+	}
+
+	SendJSON(ctx, map[string]any{
+		"message":               "Team member removed",
+		"disabled_virtual_keys": disabled,
+	})
+}
+
+// teamMemberView is the admin-facing JSON shape for one membership row. It
+// mirrors the entries listTeamMembers emits so the role-update response can be
+// dropped straight into the member table.
+func teamMemberView(m *tables.TableTeamMember) map[string]any {
+	if m == nil {
+		return nil
+	}
+	return map[string]any{
+		"id":           m.ID,
+		"team_id":      m.TeamID,
+		"user_id":      m.UserID,
+		"role_in_team": m.RoleInTeam,
+		"status":       m.Status,
+		"joined_at":    m.JoinedAt.UTC().Format(time.RFC3339),
+	}
 }
 
 // getInvitationByToken handles GET /api/invitations/:token. Returns

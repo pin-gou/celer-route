@@ -100,8 +100,13 @@ export interface VirtualKey {
 	description?: string;
 	provider_configs?: VirtualKeyProviderConfig[];
 	mcp_configs?: VirtualKeyMCPConfig[];
+	// Ownership — at most one of user_id / team_id / customer_id is set.
+	user_id?: string;
 	team_id?: string;
 	customer_id?: string;
+	// Governance relation, independent of ownership: the team whose budgets,
+	// rate limits and model policies apply to this key.
+	scope_team_id?: string;
 	rate_limit_id?: string;
 	is_active: boolean;
 	expires_at?: string | null; // ISO 8601 UTC timestamp; null or absent means never expires
@@ -110,6 +115,7 @@ export interface VirtualKey {
 	updated_at: string;
 	// Populated relationships
 	team?: Team;
+	scope_team?: Team;
 	customer?: Customer;
 	budgets?: Budget[];
 	rate_limit?: RateLimit;
@@ -193,8 +199,12 @@ export interface CreateVirtualKeyRequest {
 	description?: string;
 	provider_configs?: VirtualKeyProviderConfigRequest[];
 	mcp_configs?: VirtualKeyMCPConfigRequest[];
+	// Ownership — at most one of user_id / team_id / customer_id.
+	user_id?: string;
 	team_id?: string;
 	customer_id?: string;
+	// Governance relation, independent of ownership.
+	scope_team_id?: string;
 	budgets?: CreateBudgetRequest[];
 	rate_limit?: CreateRateLimitRequest;
 	is_active?: boolean;
@@ -207,8 +217,12 @@ export interface UpdateVirtualKeyRequest {
 	description?: string;
 	provider_configs?: VirtualKeyProviderConfigUpdateRequest[];
 	mcp_configs?: VirtualKeyMCPConfigRequest[];
+	/** Ownership — presence-aware; null clears, omitted leaves unchanged. */
+	user_id?: string | null;
 	team_id?: string | null;
 	customer_id?: string | null;
+	/** Governance relation; null clears, omitted leaves unchanged. */
+	scope_team_id?: string | null;
 	budgets?: CreateBudgetRequest[];
 	rate_limit?: UpdateRateLimitRequest;
 	is_active?: boolean;
@@ -303,8 +317,10 @@ export interface GetVirtualKeysParams {
 	search?: string;
 	customer_id?: string;
 	team_id?: string;
-	/** Enterprise-only: filters to virtual keys assigned to this user. */
+	/** Filters to virtual keys owned by this user. */
 	user_id?: string;
+	/** Filters to virtual keys governed by this team (scope_team_id). */
+	scope_team_id?: string;
 	exclude_access_profile_managed_virtual?: boolean;
 	exclude_assigned_virtual_keys?: boolean;
 	for_user_assignment?: boolean;
@@ -620,4 +636,25 @@ export interface UpdateProviderGovernanceRequest {
 export interface GetProviderGovernanceResponse {
 	providers: ProviderGovernance[];
 	count: number;
+}
+// Read-only audit row for GET /governance/virtual-keys/unsafe-team-keys.
+// A row means this team-governed key has at least one provider config with
+// allow_all_keys=true, so its traffic may fall back to the global key pool.
+export interface UnsafeTeamVirtualKey {
+	virtual_key_id: string;
+	name: string;
+	owner: string;
+	team_id: string;
+	team_name: string;
+	affected_providers: string[];
+	created_at: string;
+	updated_at: string;
+}
+
+export interface UnsafeTeamVirtualKeysResponse {
+	virtual_keys: UnsafeTeamVirtualKey[];
+	count: number;
+	total_count: number;
+	limit: number;
+	offset: number;
 }

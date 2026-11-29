@@ -226,9 +226,18 @@ export interface DashboardData {
 	rankingsData: ModelRankingsResponse | null;
 	virtualKeyRankingsData: DimensionRankingsResponse | null;
 	appRankingsData: DimensionRankingsResponse | null;
+	teamRankingsData: DimensionRankingsResponse | null;
+	memberRankingsData: DimensionRankingsResponse | null;
 }
 
-export type DashboardTab = "overview" | "provider-usage" | "rankings" | "virtual-key-rankings" | "app-rankings";
+export type DashboardTab =
+	| "overview"
+	| "provider-usage"
+	| "rankings"
+	| "virtual-key-rankings"
+	| "app-rankings"
+	| "team-rankings"
+	| "member-rankings";
 
 export type ExportTab = DashboardTab | "all";
 
@@ -243,6 +252,8 @@ export const DASHBOARD_EXPORT_TABS: { value: DashboardTab; label: string; sectio
 	{ value: "rankings", label: "Model Rankings", sectionId: "dashboard-section-rankings" },
 	{ value: "virtual-key-rankings", label: "Virtual Key Rankings", sectionId: "dashboard-section-virtual-key-rankings" },
 	{ value: "app-rankings", label: "App Rankings", sectionId: "dashboard-section-app-rankings" },
+	{ value: "team-rankings", label: "Team Rankings", sectionId: "dashboard-section-team-rankings" },
+	{ value: "member-rankings", label: "Member Rankings", sectionId: "dashboard-section-member-rankings" },
 ];
 
 export const getExportTabLabel = (tab: DashboardTab): string => DASHBOARD_EXPORT_TABS.find((t) => t.value === tab)?.label ?? "Current Tab";
@@ -279,6 +290,14 @@ export function getCSVSections(data: DashboardData, tab: ExportTab): { name: str
 
 	if (tab === "all" || tab === "app-rankings") {
 		sections.push({ name: "app-rankings", csv: dimensionRankingsToCSV(data.appRankingsData, "App") });
+	}
+
+	if (tab === "all" || tab === "team-rankings") {
+		sections.push({ name: "team-rankings", csv: dimensionRankingsToCSV(data.teamRankingsData, "Team") });
+	}
+
+	if (tab === "all" || tab === "member-rankings") {
+		sections.push({ name: "member-rankings", csv: dimensionRankingsToCSV(data.memberRankingsData, "Member") });
 	}
 
 	return sections;

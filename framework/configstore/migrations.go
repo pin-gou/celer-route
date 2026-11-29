@@ -488,6 +488,7 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"add_team_model_policies_table"}, run: migrationAddTeamModelPoliciesTable},
 	{IDs: []string{"add_virtual_key_last_used_at_column"}, run: migrationAddVirtualKeyLastUsedAtColumn},
 	{IDs: []string{"add_provider_max_concurrent_requests_per_key_column"}, run: migrationAddProviderMaxConcurrentRequestsPerKeyColumn},
+	{IDs: []string{"add_scope_team_id_to_virtual_keys"}, run: migrationAddScopeTeamIDToVirtualKeys},
 }
 
 // quoteSQLiteIdentifier quotes a SQLite identifier, escaping any double quotes.
@@ -10271,6 +10272,60 @@ func migrationAddCreatedByUserIDColumnForVirtualKeys(ctx context.Context, db *go
 		return fmt.Errorf("error running add_created_by_user_id_column_for_virtual_keys migration: %s", err.Error())
 	}
 	return nil
+}
+
+// virtualKeyScopeTeamIDIndexName is the index backing
+// governance_virtual_keys.scope_team_id. Named explicitly (rather than relying
+// on GORM's default naming) so the migration can create and roll it back by
+// name on both SQLite and PostgreSQL.
+const virtualKeyScopeTeamIDIndexName = "idx_governance_virtual_keys_scope_team_id"
+
+// migrationAddScopeTeamIDToVirtualKeys adds scope_team_id to governance_virtual_keys.
+//
+// The column is nullable and additive: existing team-owned VKs keep TeamID as
+// their governing team (TableVirtualKey.EffectiveTeamID prefers it), so no
+// backfill is needed and pre-upgrade rows behave exactly as before.
+// Member-owned VKs (UserID set) use scope_team_id to inherit a team's budgets,
+// rate limits, model policies and routing scope.
+func migrationAddScopeTeamIDToVirtualKeys(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_scope_team_id_to_virtual_keys"
+	logger.Info("[configstore] starting migration %s", migrationName)
+	defer logger.Info("[configstore] finished migration %s", migrationName)
+	return RunSingleMigration(ctx, nil, db, logger, virtualKeyScopeTeamIDMigration(ctx, logger))
+}
+
+// virtualKeyScopeTeamIDMigration is the migration definition behind
+// migrationAddScopeTeamIDToVirtualKeys. Split out so its rollback branch is
+// covered by TestMigrationAddScopeTeamIDToVirtualKeys.
+func virtualKeyScopeTeamIDMigration(ctx context.Context, logger schemas.Logger) *migrator.Migration {
+	const migrationName = "add_scope_team_id_to_virtual_keys"
+	indexName := virtualKeyScopeTeamIDIndexName
+	return &migrator.Migration{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			if err := addColumnIfNotExists(tx, logger, &tables.TableVirtualKey{}, "scope_team_id"); err != nil {
+				return fmt.Errorf("add scope_team_id column to governance_virtual_keys: %w", err)
+			}
+			mg := tx.Migrator()
+			if !mg.HasIndex(&tables.TableVirtualKey{}, indexName) {
+				if err := mg.CreateIndex(&tables.TableVirtualKey{}, indexName); err != nil {
+					return fmt.Errorf("create index %s on governance_virtual_keys.scope_team_id: %w", indexName, err)
+				}
+			}
+			return nil
+		},
+		Rollback: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			mg := tx.Migrator()
+			if mg.HasIndex(&tables.TableVirtualKey{}, indexName) {
+				if err := mg.DropIndex(&tables.TableVirtualKey{}, indexName); err != nil {
+					return fmt.Errorf("drop index %s on governance_virtual_keys.scope_team_id: %w", indexName, err)
+				}
+			}
+			return dropColumnIfExists(tx, logger, &tables.TableVirtualKey{}, "scope_team_id")
+		},
+	}
 }
 
 // migrationDropAzureAPIVersionColumn adds the created_by_user_id column to the governance_virtual_keys table

@@ -2652,10 +2652,23 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 		// service). All four share the same config store but land on
 		// different middleware chains so a member cookie cannot satisfy
 		// an admin route.
-		invitationHandler := handlers.NewInvitationHandler(s.Config.ConfigStore)
+		// Pass the governance manager (when the plugin is enabled) so
+		// offboarding evicts a removed member's deactivated VKs from the
+		// in-memory governance snapshot immediately.
+		var memberGovernanceManager handlers.GovernanceManager
+		if governanceHandler != nil {
+			memberGovernanceManager = callbacks
+		}
+		invitationHandler := handlers.NewInvitationHandler(s.Config.ConfigStore, memberGovernanceManager)
 		invitationHandler.RegisterRoutes(s.Router, middlewares...)
 
-		keyRequestHandler := handlers.NewKeyRequestHandler(s.Config.ConfigStore)
+		// The same manager lets an approved quota grant be reloaded into the
+		// in-memory store instead of waiting for the next boot.
+		var keyRequestGovernanceManager handlers.GovernanceManager
+		if governanceHandler != nil {
+			keyRequestGovernanceManager = callbacks
+		}
+		keyRequestHandler := handlers.NewKeyRequestHandler(s.Config.ConfigStore, keyRequestGovernanceManager)
 		keyRequestHandler.RegisterRoutes(s.Router, middlewares, s.MemberAuthMiddleware.APIMiddleware())
 
 		userManagementHandler := handlers.NewUserManagementHandler(s.Config.ConfigStore)
@@ -2663,6 +2676,16 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 
 		memberPortalHandler := handlers.NewMemberPortalHandler(s.Config.ConfigStore, s.Config.LogsStore)
 		memberPortalHandler.RegisterRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
+
+		// Member self-service VK creation. Needs the governance manager to push
+		// the new key into the in-memory store immediately; when the plugin is
+		// absent the handler still creates the row and skips the reload.
+		var memberVKGovernanceManager handlers.GovernanceManager
+		if governanceHandler != nil {
+			memberVKGovernanceManager = callbacks
+		}
+		memberVKHandler := handlers.NewMemberVirtualKeyHandler(s.Config.ConfigStore, memberVKGovernanceManager)
+		memberVKHandler.RegisterRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
 	}
 	if promptsHandler != nil {
 		promptsHandler.RegisterRoutes(s.Router, middlewares...)

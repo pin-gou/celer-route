@@ -41,6 +41,7 @@ import {
 	ArrowDown,
 	ArrowUp,
 	ArrowUpDown,
+	Building2,
 	Copy,
 	Download,
 	Edit,
@@ -53,6 +54,8 @@ import {
 	Search,
 	ShieldCheck,
 	Trash2,
+	User,
+	Users,
 	X,
 } from "lucide-react";
 import { useQueryState } from "nuqs";
@@ -80,7 +83,13 @@ function virtualKeysToCSV(vks: VirtualKey[]): string {
 				vk.rate_limit.request_current_usage >= vk.rate_limit.request_max_limit);
 		const isExpired = !!vk.expires_at && Date.now() >= new Date(vk.expires_at).getTime();
 		const status = !vk.is_active ? "Inactive" : isExpired ? "Expired" : isExhausted ? "Exhausted" : "Active";
-		const assignedTo = vk.team ? `Team: ${vk.team.name}` : vk.customer ? `Customer: ${vk.customer.name}` : "";
+		const assignedTo = vk.user_id
+			? `User: ${vk.user_id}`
+			: vk.team
+				? `Team: ${vk.team.name}`
+				: vk.customer
+					? `Customer: ${vk.customer.name}`
+					: "";
 		const budgetLimit = vk.budgets?.length ? vk.budgets.map((b) => formatCurrency(getEffectiveBudgetLimit(b))).join("; ") : "";
 		const budgetSpent = vk.budgets?.length ? vk.budgets.map((b) => formatCurrency(b.current_usage)).join("; ") : "";
 		const budgetReset = vk.budgets?.length ? vk.budgets.map((b) => formatResetDuration(b.reset_duration)).join("; ") : "";
@@ -130,6 +139,53 @@ function VKActiveSwitch({
 			title={isManagedByProfile ? t("table.managedSwitchTitle") : undefined}
 			onAsyncCheckedChange={(checked) => onToggle(vk, checked)}
 		/>
+	);
+}
+
+function VKOwnershipCell({ vk }: { vk: VirtualKey }) {
+	const { t } = useTranslation("governance-ui");
+
+	const owner = vk.user_id
+		? { Icon: User, label: t("table.ownerUser"), name: vk.user_id }
+		: vk.team_id
+			? { Icon: Users, label: t("table.ownerTeam"), name: vk.team?.name ?? vk.team_id }
+			: vk.customer_id
+				? { Icon: Building2, label: t("table.ownerCustomer"), name: vk.customer?.name ?? vk.customer_id }
+				: null;
+
+	const scopeName = vk.scope_team?.name ?? vk.scope_team_id;
+
+	return (
+		<div className="space-y-1" data-testid={`vk-ownership-${vk.name}`}>
+			{owner ? (
+				<Tooltip>
+					<TooltipTrigger asChild>
+						<span className="inline-flex min-w-0 items-center gap-1 text-xs">
+							<owner.Icon className="text-muted-foreground h-3.5 w-3.5 shrink-0" />
+							<span className="shrink-0 font-medium">{owner.label}</span>
+							<span className="text-muted-foreground truncate">{owner.name}</span>
+						</span>
+					</TooltipTrigger>
+					<TooltipContent>
+						{owner.label}: {owner.name}
+					</TooltipContent>
+				</Tooltip>
+			) : (
+				<span className="text-muted-foreground text-xs">{t("table.ownerNone")}</span>
+			)}
+
+			{scopeName && (
+				<Tooltip>
+					<TooltipTrigger asChild>
+						<span className="text-muted-foreground inline-flex min-w-0 items-center gap-1 text-xs">
+							<ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+							<span className="truncate">{scopeName}</span>
+						</span>
+					</TooltipTrigger>
+					<TooltipContent>{t("table.governanceScope", { team: scopeName })}</TooltipContent>
+				</Tooltip>
+			)}
+		</div>
 	);
 }
 
@@ -717,7 +773,7 @@ export default function VirtualKeysTable({
 				</div>
 
 				<div className="mb-2 min-h-0 grow overflow-hidden rounded-sm border">
-					<Table containerClassName="touch-pan-x h-full overflow-auto" className="w-full min-w-[1528px] table-fixed" data-testid="vk-table">
+					<Table containerClassName="touch-pan-x h-full overflow-auto" className="w-full min-w-[1708px] table-fixed" data-testid="vk-table">
 						<TableHeader className="bg-muted sticky top-0 z-20">
 							<TableRow>
 								<TableHead className="w-[48px]">
@@ -731,6 +787,7 @@ export default function VirtualKeysTable({
 								<TableHead className="w-[250px]">
 									<SortableHeader column="name" label={t("table.name")} />
 								</TableHead>
+								<TableHead className="w-[180px]">{t("table.ownership")}</TableHead>
 								<TableHead className="w-[440px]">{t("table.key")}</TableHead>
 								<TableHead className="w-[200px]">
 									<SortableHeader column="budget_spent" label={t("table.budget")} />
@@ -747,7 +804,7 @@ export default function VirtualKeysTable({
 						<TableBody>
 							{virtualKeys.length === 0 ? (
 								<TableRow>
-									<TableCell colSpan={7} className="h-24 text-center">
+									<TableCell colSpan={8} className="h-24 text-center">
 										<span className="text-muted-foreground text-sm">{t("table.noMatching")}</span>
 									</TableCell>
 								</TableRow>
@@ -774,6 +831,9 @@ export default function VirtualKeysTable({
 											</TableCell>
 											<TableCell className="max-w-[200px]">
 												<div className="truncate font-medium">{vk.name}</div>
+											</TableCell>
+											<TableCell className="max-w-[180px]">
+												<VKOwnershipCell vk={vk} />
 											</TableCell>
 											<TableCell onClick={(e) => e.stopPropagation()}>
 												<div className="flex items-center gap-2">

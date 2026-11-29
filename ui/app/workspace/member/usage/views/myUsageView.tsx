@@ -1,6 +1,8 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { getErrorMessage, useMemberUsageQuery, useMemberVirtualKeysQuery } from "@/lib/store";
-import { Activity, BarChart3, CalendarClock, Coins, KeyRound, MessageSquare, RefreshCw, TrendingUp } from "lucide-react";
+import { getBudgetResetDurationOptions } from "@/lib/constants/governance";
+import { getErrorMessage, useMemberQuotaQuery, useMemberUsageQuery, useMemberVirtualKeysQuery } from "@/lib/store";
+import { Activity, BarChart3, CalendarClock, Coins, KeyRound, MessageSquare, RefreshCw, TrendingUp, Wallet } from "lucide-react";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
 const dateFormatter = new Intl.DateTimeFormat(undefined, {
@@ -132,6 +134,8 @@ export default function MyUsageView() {
 						</Card>
 					</div>
 
+					<MemberQuotaSection />
+
 					<Card>
 						<CardHeader>
 							<CardTitle className="flex items-center gap-2 text-base">
@@ -209,5 +213,75 @@ export default function MyUsageView() {
 				</>
 			)}
 		</div>
+	);
+}
+
+// MemberQuotaSection renders the member's own user-scoped quota waterline from
+// GET /api/member/quota. Quotas are enforced by the governance resolver only on
+// LLM inference (request.Model != ""), so the inference-only note is mandatory:
+// an admin setting a limit here does not meter MCP tool calls.
+function MemberQuotaSection() {
+	const { t } = useTranslation("governance-ui");
+	const { data, isLoading, isError } = useMemberQuotaQuery();
+	const durationLabels = useMemo(() => {
+		const labels = new Map<string, string>();
+		for (const option of getBudgetResetDurationOptions(t)) {
+			labels.set(option.value, option.label);
+		}
+		return labels;
+	}, [t]);
+
+	const budgets = (data?.scopes ?? []).flatMap((scope) => scope.budgets ?? []);
+
+	if (isLoading) {
+		return (
+			<Card data-testid="member-quota-section">
+				<CardContent className="flex min-h-[10vh] items-center justify-center">
+					<RefreshCw className="text-muted-foreground h-4 w-4 animate-spin" />
+				</CardContent>
+			</Card>
+		);
+	}
+	if (isError) return null;
+
+	return (
+		<Card data-testid="member-quota-section">
+			<CardHeader>
+				<CardTitle className="flex items-center gap-2 text-base">
+					<Wallet className="h-4 w-4" />
+					{t("users.memberUsage.quotaTitle")}
+				</CardTitle>
+				<CardDescription>{t("users.memberUsage.quotaSubtitle")}</CardDescription>
+			</CardHeader>
+			<CardContent className="space-y-4">
+				{budgets.length === 0 ? (
+					<p className="text-muted-foreground text-sm" data-testid="member-quota-none">
+						{t("users.memberUsage.quotaEmpty")}
+					</p>
+				) : (
+					budgets.map((budget) => {
+						const limit = budget.max_limit || 0;
+						const used = budget.current_usage || 0;
+						const pct = limit > 0 ? Math.min(100, (used / limit) * 100) : 0;
+						return (
+							<div key={budget.id} data-testid="member-quota-usage">
+								<div className="flex items-center justify-between text-sm">
+									<span className="font-medium tabular-nums">
+										{formatCost(used)} / {formatCost(limit)}
+									</span>
+									<span className="text-muted-foreground text-xs">
+										{durationLabels.get(budget.reset_duration) ?? budget.reset_duration}
+									</span>
+								</div>
+								<div className="bg-muted mt-1 h-2 overflow-hidden rounded-full">
+									<div className="bg-primary h-full rounded-full transition-all" style={{ width: `${pct}%` }} />
+								</div>
+							</div>
+						);
+					})
+				)}
+				<p className="text-muted-foreground text-xs">{t("teams.memberQuota.inferenceOnly")}</p>
+			</CardContent>
+		</Card>
 	);
 }

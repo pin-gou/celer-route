@@ -109,27 +109,51 @@ func getWeight(w *float64) float64 {
 
 // stampGovernanceCtxFromVK copies team/customer identifiers from the VK onto ctx so
 // downstream plugins (logging, observability) see the governance scope.
-func stampGovernanceCtxFromVK(ctx *schemas.BifrostContext, vk *configstoreTables.TableVirtualKey) {
+func stampGovernanceCtxFromVK(ctx *schemas.BifrostContext, store GovernanceStore, vk *configstoreTables.TableVirtualKey) {
 	if vk == nil {
 		return
 	}
-	if vk.TeamID != nil {
-		ctx.SetValue(schemas.BifrostContextKeyGovernanceTeamID, *vk.TeamID)
+	if teamID := vk.EffectiveTeamID(); teamID != nil {
+		// Stamp the id even when the team row is not resolvable locally; a
+		// missing row must not drop the attribution downstream logging needs.
+		ctx.SetValue(schemas.BifrostContextKeyGovernanceTeamID, *teamID)
+		if team := effectiveTeamForVK(store, vk); team != nil {
+			stampTeamScopeCtx(ctx, store, team)
+			return
+		}
 	}
-	if vk.Team != nil {
-		ctx.SetValue(schemas.BifrostContextKeyGovernanceTeamName, vk.Team.Name)
-		if vk.Team.CustomerID != nil {
-			ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerID, *vk.Team.CustomerID)
-			if vk.Team.Customer != nil {
-				ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerName, vk.Team.Customer.Name)
-			}
-		}
-	} else {
-		if vk.CustomerID != nil {
-			ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerID, *vk.CustomerID)
-		}
-		if vk.Customer != nil {
-			ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerName, vk.Customer.Name)
+	if vk.CustomerID != nil {
+		ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerID, *vk.CustomerID)
+	}
+	if vk.Customer != nil {
+		ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerName, vk.Customer.Name)
+	}
+}
+
+// stampTeamScopeCtx writes a governing team's id/name and its customer id/name
+// onto ctx. The customer name is resolved from the in-memory cache when the team
+// row carries only the FK. Shared by every identity-stamping path so a
+// member-owned VK inheriting a team through ScopeTeamID is attributed exactly
+// like a team-owned VK.
+func stampTeamScopeCtx(ctx *schemas.BifrostContext, store GovernanceStore, team *configstoreTables.TableTeam) {
+	if team == nil {
+		return
+	}
+	ctx.SetValue(schemas.BifrostContextKeyGovernanceTeamID, team.ID)
+	ctx.SetValue(schemas.BifrostContextKeyGovernanceTeamName, team.Name)
+	if team.Customer != nil {
+		ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerID, team.Customer.ID)
+		ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerName, team.Customer.Name)
+		return
+	}
+	customerID := teamCustomerIDOf(team)
+	if customerID == "" {
+		return
+	}
+	ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerID, customerID)
+	if local, ok := store.(*LocalGovernanceStore); ok {
+		if name := local.GetCustomerName(ctx, customerID); name != "" {
+			ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerName, name)
 		}
 	}
 }

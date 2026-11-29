@@ -6550,7 +6550,13 @@ func (c *Config) UpdateProviderKey(ctx context.Context, provider schemas.ModelPr
 	c.Providers[provider] = updatedConfig
 
 	c.Mu.Unlock()
-	clientErr := c.client.UpdateProvider(provider)
+	// A nil client means no runtime gateway is attached yet (unit tests, or a
+	// config mutation issued before SetBifrostClient). Mirror
+	// ReloadProviderInClient's no-op semantics instead of dereferencing it.
+	var clientErr error
+	if c.client != nil {
+		clientErr = c.client.UpdateProvider(provider)
+	}
 	c.Mu.Lock()
 
 	if clientErr != nil {

@@ -21,7 +21,8 @@ type VirtualKeyQueryParams struct {
 	Search                             string
 	CustomerID                         string
 	TeamID                             string
-	UserID                             string // Enterprise-only: filters to VKs assigned to this user; matches nothing in OSS
+	UserID                             string // Filters to VKs owned by this user (user_id column)
+	ScopeTeamID                        string // Filters to VKs governed by this team (scope_team_id column)
 	SortBy                             string // name, budget_spent, created_at, status (default: created_at)
 	Order                              string // asc, desc (default: asc)
 	Export                             bool   // When true, skip default pagination limits (caller controls limit)
@@ -530,6 +531,24 @@ type ConfigStore interface {
 	ListTeamMembers(ctx context.Context, teamID string) ([]tables.TableTeamMember, error)
 	CreateTeamMember(ctx context.Context, member *tables.TableTeamMember) error
 	UpdateTeamMember(ctx context.Context, member *tables.TableTeamMember) error
+	// UpdateTeamMemberRole changes only role_in_team on the (team_id, user_id)
+	// row and bumps updated_at. Returns ErrNotFound when no row matches. The
+	// role enum is validated by the caller because a targeted column update
+	// bypasses TableTeamMember.BeforeSave.
+	UpdateTeamMemberRole(ctx context.Context, teamID, userID, role string, tx ...*gorm.DB) error
+	// UpdateTeamMemberStatus changes only status on the (team_id, user_id) row.
+	// Offboarding uses status='removed' (soft delete) so historical usage keeps
+	// its attribution; the row is never deleted for that flow. Returns
+	// ErrNotFound when no row matches.
+	UpdateTeamMemberStatus(ctx context.Context, teamID, userID, status string, tx ...*gorm.DB) error
+	// DeactivateTeamMemberScopedVirtualKeys flips is_active=false for every VK
+	// owned by userID whose governance scope is teamID (scope_team_id = teamID).
+	// It returns the affected VK IDs. Used when a member leaves a team so their
+	// keys stop consuming the team's shared quota. The member's user-scoped
+	// model configs (their personal quota) are deliberately untouched.
+	DeactivateTeamMemberScopedVirtualKeys(ctx context.Context, teamID, userID string, tx ...*gorm.DB) ([]string, error)
+	// DeleteTeamMember hard-deletes the (team_id, user_id) row. Prefer
+	// UpdateTeamMemberStatus(..., "removed") for offboarding.
 	DeleteTeamMember(ctx context.Context, teamID, userID string) error
 
 	// Invitation CRUD (Phase 2). The token is the random half of the link;

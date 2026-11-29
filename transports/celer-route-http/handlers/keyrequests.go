@@ -1,7 +1,9 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -13,22 +15,37 @@ import (
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
+	"gorm.io/gorm"
 )
 
 // KeyRequestHandler exposes member-side "submit request" + admin-side
-// "approve / reject" endpoints. Phase 2 keeps approval side-effects
-// intentionally narrow: the row flips to approved/rejected and (for
-// join_team) we create a team_members row. VK creation is left to the
-// existing /api/governance/virtual-keys POST handler so admin remains
-// the sole owner of VK lifecycle — see temp/team/01-identity/flows.md
-// flow 1.5 + flow 2.
+// "approve / reject" endpoints. Approval is NOT side-effect free: for a
+// join_team request, approving it creates an active team_members row when the
+// user has no existing membership (see approve, ~L277-299), so the applicant
+// gains team access immediately — the request row is not just a status flip.
+// VK creation is still left to the existing /api/governance/virtual-keys POST
+// handler so admin remains the sole owner of VK lifecycle — see
+// temp/team/01-identity/flows.md flow 1.5 + flow 2.
 type KeyRequestHandler struct {
 	store configstore.ConfigStore
+	// governanceManager is optional. When present, an approved extend_quota
+	// grant is reloaded into the in-memory governance store so enforcement
+	// starts immediately instead of waiting for the next boot/config reload.
+	governanceManager GovernanceManager
 }
 
-// NewKeyRequestHandler builds the handler. store must be non-nil.
-func NewKeyRequestHandler(store configstore.ConfigStore) *KeyRequestHandler {
-	return &KeyRequestHandler{store: store}
+// NewKeyRequestHandler builds the handler. store must be non-nil. The optional
+// governance manager is the same one GovernanceHandler uses; tests and
+// non-governance builds may omit it.
+func NewKeyRequestHandler(store configstore.ConfigStore, managers ...GovernanceManager) *KeyRequestHandler {
+	h := &KeyRequestHandler{store: store}
+	for _, manager := range managers {
+		if manager != nil {
+			h.governanceManager = manager
+			break
+		}
+	}
+	return h
 }
 
 // RegisterRoutes wires three endpoint families:
@@ -222,13 +239,23 @@ func (h *KeyRequestHandler) listAll(ctx *fasthttp.RequestCtx) {
 // approve handles POST /api/governance/key-requests/:req_id/approve.
 // Side effects by kind:
 //   - join_team: create the team_members row (status=active).
-//   - extend_quota / add_vk: admin still has to press the "create VK"
-//     button separately — we only stamp approved_by + decision_note;
-//     the admin then POSTs /api/governance/virtual-keys and the
-//     downstream call back-fills virtual_key_id via the
-//     backfillVK helper below.
+//   - extend_quota: when the body carries a complete grant
+//     (budget_limit + reset_duration), create/update the member's
+//     user-scoped wildcard model config so the approval actually takes
+//     effect. Without those fields the request is only marked approved.
+//   - add_vk: admin still has to press the "create VK" button separately;
+//     we only stamp approved_by + decision_note and the downstream call
+//     back-fills virtual_key_id via the backfillVK helper below.
 //
-// Optional body: { virtual_key_id?: string, decision_note?: string }.
+// Optional body:
+//
+//	{
+//	  "virtual_key_id": "optional",
+//	  "decision_note": "optional",
+//	  "budget_limit": 10.0,      // extend_quota only; requires reset_duration
+//	  "reset_duration": "1M"     // extend_quota only; requires budget_limit
+//	}
+//
 // virtual_key_id is only relevant for extend_quota / add_vk.
 func (h *KeyRequestHandler) approve(ctx *fasthttp.RequestCtx) {
 	reqID := ctx.UserValue("req_id").(string)
@@ -237,14 +264,25 @@ func (h *KeyRequestHandler) approve(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	payload := struct {
-		VirtualKeyID string `json:"virtual_key_id,omitempty"`
-		DecisionNote string `json:"decision_note,omitempty"`
+		VirtualKeyID  string   `json:"virtual_key_id,omitempty"`
+		DecisionNote  string   `json:"decision_note,omitempty"`
+		BudgetLimit   *float64 `json:"budget_limit,omitempty"`
+		ResetDuration string   `json:"reset_duration,omitempty"`
 	}{}
 	if len(ctx.PostBody()) > 0 {
 		if err := json.Unmarshal(ctx.PostBody(), &payload); err != nil {
 			SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
 			return
 		}
+	}
+	// A grant is two halves of one statement: a limit with no window (or vice
+	// versa) is ambiguous, so reject rather than silently ignoring half of it.
+	hasLimit := payload.BudgetLimit != nil
+	resetDuration := strings.TrimSpace(payload.ResetDuration)
+	hasDuration := resetDuration != ""
+	if hasLimit != hasDuration {
+		SendError(ctx, fasthttp.StatusBadRequest, "budget_limit and reset_duration must be provided together")
+		return
 	}
 
 	req, err := h.store.GetKeyRequestByID(ctx, reqID)
@@ -260,12 +298,52 @@ func (h *KeyRequestHandler) approve(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusConflict, "Key request already decided")
 		return
 	}
+	if hasLimit && req.Kind != tables.KeyRequestKindExtendQuota {
+		SendError(ctx, fasthttp.StatusBadRequest, "budget_limit and reset_duration are only supported for extend_quota requests")
+		return
+	}
+
+	// Validate the grant before touching any state. The owner check keeps a
+	// dangling scope_id from being created: user-scoped model configs carry no
+	// FK on scope_id, so an orphan would be invisible to the governance store.
+	applyQuota := hasLimit && req.Kind == tables.KeyRequestKindExtendQuota
+	if applyQuota {
+		user, err := h.store.GetUserByID(ctx, req.UserID)
+		if err != nil {
+			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load user: %v", err))
+			return
+		}
+		if user == nil {
+			SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("User '%s' not found", req.UserID))
+			return
+		}
+		grant := newBudgetFromRequest(CreateBudgetRequest{MaxLimit: *payload.BudgetLimit, ResetDuration: resetDuration}, false)
+		if err := validateBudget(&grant); err != nil {
+			SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("Invalid quota grant: %v", err))
+			return
+		}
+	}
 
 	approver := h.adminUserIDFromContext(ctx)
 	now := time.Now().UTC()
 	req.MarkApproved(approver, payload.DecisionNote, now)
 	if payload.VirtualKeyID != "" {
 		req.VirtualKeyID = &payload.VirtualKeyID
+	}
+
+	if applyQuota {
+		mcID, err := h.applyMemberQuota(ctx, req.UserID, *payload.BudgetLimit, resetDuration)
+		if err != nil {
+			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to apply member quota: %v", err))
+			return
+		}
+		// Load the grant into the store that enforces spend. Non-fatal: the row
+		// is committed, and a failed reload is corrected by the next config load.
+		if h.governanceManager != nil {
+			if _, err := h.governanceManager.ReloadModelConfig(ctx, mcID); err != nil {
+				logger.Error("failed to reload member quota model config %s in memory: %v", mcID, err)
+			}
+		}
 	}
 
 	// join_team side effect: create the membership row if it doesn't
@@ -303,9 +381,77 @@ func (h *KeyRequestHandler) approve(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	SendJSON(ctx, map[string]any{
-		"key_request": keyRequestView(req),
-		"message":     "Key request approved",
+		"key_request":          keyRequestView(req),
+		"message":              "Key request approved",
+		"member_quota_applied": applyQuota,
 	})
+}
+
+// applyMemberQuota creates or updates the wildcard user-scoped model config
+// that expresses a member's LLM-inference quota (scope=user, scope_id=<user>,
+// model_name="*", provider=nil). A grant is a single budget — one limit for one
+// reset window — so an existing config's extra budgets are removed and the
+// remaining one is updated in place. Usage is runtime-owned and carried forward
+// by UpdateBudget, so approving a top-up never resets what the member already
+// spent.
+func (h *KeyRequestHandler) applyMemberQuota(ctx context.Context, userID string, limit float64, resetDuration string) (string, error) {
+	scopeID := userID
+	mc, err := h.store.GetModelConfig(ctx, tables.ModelConfigScopeUser, &scopeID, tables.ModelConfigAllModels, nil)
+	if err != nil && !errors.Is(err, configstore.ErrNotFound) {
+		return "", err
+	}
+	// mcID is what the caller reloads into the in-memory store.
+	mcID := ""
+	if mc != nil {
+		mcID = mc.ID
+	}
+	now := time.Now().UTC()
+	err = h.store.ExecuteTransaction(ctx, func(tx *gorm.DB) error {
+		if mc == nil {
+			mc = &tables.TableModelConfig{
+				ID:        uuid.NewString(),
+				ModelName: tables.ModelConfigAllModels,
+				Scope:     tables.ModelConfigScopeUser,
+				ScopeID:   &scopeID,
+				CreatedAt: now,
+				UpdatedAt: now,
+			}
+			mcID = mc.ID
+			if err := h.store.CreateModelConfig(ctx, mc, tx); err != nil {
+				return err
+			}
+			budget := newBudgetFromRequest(CreateBudgetRequest{MaxLimit: limit, ResetDuration: resetDuration}, mc.CalendarAligned)
+			budget.ModelConfigID = &mc.ID
+			return h.store.CreateBudget(ctx, &budget, tx)
+		}
+
+		var keep *tables.TableBudget
+		for i := range mc.Budgets {
+			if keep == nil {
+				b := mc.Budgets[i]
+				keep = &b
+				continue
+			}
+			if err := h.store.DeleteBudget(ctx, mc.Budgets[i].ID, tx); err != nil {
+				return err
+			}
+		}
+		if keep == nil {
+			budget := newBudgetFromRequest(CreateBudgetRequest{MaxLimit: limit, ResetDuration: resetDuration}, mc.CalendarAligned)
+			budget.ModelConfigID = &mc.ID
+			return h.store.CreateBudget(ctx, &budget, tx)
+		}
+		keep.MaxLimit = limit
+		keep.ResetDuration = resetDuration
+		// The grant is not quarterly unless the admin said so; leaving a stale
+		// reset_config behind would make the API reject the next write.
+		keep.ResetConfig = nil
+		keep.ModelConfigID = &mc.ID
+		// Deliberately no UpdateModelConfig here: Save would re-upsert every
+		// association still on mc.Budgets, resurrecting the rows deleted above.
+		return h.store.UpdateBudget(ctx, keep, tx)
+	})
+	return mcID, err
 }
 
 // reject handles POST /api/governance/key-requests/:req_id/reject. We

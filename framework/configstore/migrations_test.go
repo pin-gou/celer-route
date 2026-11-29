@@ -17,6 +17,7 @@ import (
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/pin-gou/celer-route/framework/encrypt"
+	"github.com/pin-gou/celer-route/framework/migrator"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
@@ -3042,4 +3043,39 @@ func TestMigrationAddBudgetResetConfigColumn_NonRollbackable(t *testing.T) {
 	require.NoError(t, db.Where("id = ?", seed.ID).First(&got).Error)
 	assert.Equal(t, time.April, got.QuarterStartMonth(),
 		"the fiscal quarter definition must survive the refused rollback")
+}
+
+// TestMigrationAddScopeTeamIDToVirtualKeys covers the upgrade path for
+// scope_team_id: the column and its index are added to an existing
+// governance_virtual_keys table, re-running is a no-op, and the rollback branch
+// removes both.
+func TestMigrationAddScopeTeamIDToVirtualKeys(t *testing.T) {
+	db := setupTestDB(t)
+	ctx := context.Background()
+
+	require.NoError(t, db.AutoMigrate(&tables.TableVirtualKey{}))
+	// Reproduce a pre-migration database: table present, column absent.
+	if db.Migrator().HasIndex(&tables.TableVirtualKey{}, virtualKeyScopeTeamIDIndexName) {
+		require.NoError(t, db.Migrator().DropIndex(&tables.TableVirtualKey{}, virtualKeyScopeTeamIDIndexName))
+	}
+	require.NoError(t, db.Migrator().DropColumn(&tables.TableVirtualKey{}, "scope_team_id"))
+	require.False(t, db.Migrator().HasColumn(&tables.TableVirtualKey{}, "scope_team_id"),
+		"precondition: the column must be absent to reproduce the upgrade path")
+
+	require.NoError(t, migrationAddScopeTeamIDToVirtualKeys(ctx, db, testMigrationLogger))
+	assert.True(t, db.Migrator().HasColumn(&tables.TableVirtualKey{}, "scope_team_id"),
+		"migration should have added scope_team_id")
+	assert.True(t, db.Migrator().HasIndex(&tables.TableVirtualKey{}, virtualKeyScopeTeamIDIndexName),
+		"migration should have created the scope_team_id index")
+
+	// Migrations are replayed on every boot; a second run must be a no-op.
+	require.NoError(t, migrationAddScopeTeamIDToVirtualKeys(ctx, db, testMigrationLogger))
+
+	m := migrator.New(db, migrator.DefaultOptions, []*migrator.Migration{virtualKeyScopeTeamIDMigration(ctx, testMigrationLogger)})
+	require.NoError(t, m.RollbackMigration(virtualKeyScopeTeamIDMigration(ctx, testMigrationLogger)))
+
+	assert.False(t, db.Migrator().HasColumn(&tables.TableVirtualKey{}, "scope_team_id"),
+		"rollback should have dropped scope_team_id")
+	assert.False(t, db.Migrator().HasIndex(&tables.TableVirtualKey{}, virtualKeyScopeTeamIDIndexName),
+		"rollback should have dropped the scope_team_id index")
 }

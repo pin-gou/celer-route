@@ -423,12 +423,22 @@ func (r *BudgetResolver) EvaluateVirtualKeyRequest(ctx *schemas.BifrostContext, 
 	// Set virtual key id and name in context
 	ctx.SetValue(schemas.BifrostContextKeyGovernanceVirtualKeyID, vk.ID)
 	ctx.SetValue(schemas.BifrostContextKeyGovernanceVirtualKeyName, vk.Name)
+	// Team attribution: the preloaded owner relation when present (unchanged
+	// behavior), else a governing team inherited through ScopeTeamID. A
+	// member-owned VK has no gorm Team relation, so its team metadata is
+	// resolved from the in-memory cache — never the DB, this is the hot path.
+	teamID := vk.EffectiveTeamID()
 	if vk.Team != nil {
 		ctx.SetValue(schemas.BifrostContextKeyGovernanceTeamID, vk.Team.ID)
 		ctx.SetValue(schemas.BifrostContextKeyGovernanceTeamName, vk.Team.Name)
 		if vk.Team.Customer != nil {
 			ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerID, vk.Team.Customer.ID)
 			ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerName, vk.Team.Customer.Name)
+		}
+	} else if teamID != nil {
+		ctx.SetValue(schemas.BifrostContextKeyGovernanceTeamID, *teamID)
+		if team := effectiveTeamForVK(r.store, vk); team != nil {
+			stampTeamScopeCtx(ctx, r.store, team)
 		}
 	}
 	if vk.Customer != nil {
@@ -555,10 +565,11 @@ func (r *BudgetResolver) isModelAllowed(vk *configstoreTables.TableVirtualKey, p
 	}
 
 	// Resolve the team ACL for this provider up-front; nil = "inherit global",
-	// in which case the VK allowlist is the only constraint.
+	// in which case the VK allowlist is the only constraint. EffectiveTeamID
+	// covers a member-owned VK inheriting its team through ScopeTeamID.
 	var teamPolicy *configstoreTables.TableTeamModelPolicy
-	if vk.Team != nil && vk.Team.ID != "" {
-		if tp, _ := r.getTeamModelPolicy(vk.Team.ID, string(provider)); tp != nil {
+	if teamID := vk.EffectiveTeamID(); teamID != nil {
+		if tp, _ := r.getTeamModelPolicy(*teamID, string(provider)); tp != nil {
 			teamPolicy = tp
 		}
 	}

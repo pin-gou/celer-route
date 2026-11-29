@@ -71,7 +71,12 @@ export interface MemberAuthStatusResponse {
 export interface MemberVirtualKey {
 	id: string;
 	name: string;
+	/** Set when the key is owned by a team (legacy assignment). */
 	team_id: string | null;
+	/** Set when the key inherits a team's governance (self-service keys). */
+	scope_team_id: string | null;
+	/** Display name of the governing team; empty when the key has no team. */
+	team_name: string;
 	is_active: boolean;
 	expires_at: string | null;
 	updated_at: string;
@@ -80,6 +85,31 @@ export interface MemberVirtualKey {
 export interface MemberVirtualKeysResponse {
 	virtual_keys: MemberVirtualKey[];
 	count: number;
+}
+
+// POST /api/member/virtual-keys — self-service creation from the team's
+// shared provider configuration. Identity comes from the member session;
+// only routing hints are accepted. `value` is plaintext in the 201
+// response and is never returned again, so the UI must show it once.
+export interface CreateMemberVirtualKeyRequest {
+	name?: string;
+	team_id?: string;
+	/** RFC3339 timestamp; omitted means the key never expires. */
+	expires_at?: string;
+}
+
+export interface MemberVirtualKeyCreated {
+	id: string;
+	name: string;
+	value: string;
+	team_id: string | null;
+	scope_team_id?: string | null;
+	expires_at: string | null;
+}
+
+export interface CreateMemberVirtualKeyResponse {
+	message: string;
+	virtual_key: MemberVirtualKeyCreated;
 }
 
 export interface MemberVirtualKeyQuotaResponse {
@@ -120,6 +150,46 @@ export interface MemberUsageResponse {
 		token_buckets?: MemberUsageBucket[];
 		request_count?: number;
 	};
+}
+
+// Member quota wire shapes mirror GET /api/member/quota. The budget embeds
+// TableBudget fields flat; per_model_usage is only populated when the gateway
+// has log persistence.
+export interface MemberQuotaModelSpend {
+	model: string;
+	provider?: string;
+	total_requests: number;
+	total_tokens: number;
+	total_cost: number;
+}
+
+export interface MemberQuotaBudget {
+	id: string;
+	max_limit: number;
+	reset_duration: string;
+	current_usage: number;
+	last_reset?: string;
+	per_model_usage?: MemberQuotaModelSpend[];
+}
+
+export interface MemberQuotaScope {
+	model_config_id: string;
+	model_name: string;
+	provider: string | null;
+	budgets: MemberQuotaBudget[];
+	rate_limit?: {
+		id: string;
+		token_max_limit?: number;
+		token_reset_duration?: string;
+		request_max_limit?: number;
+		request_reset_duration?: string;
+	} | null;
+}
+
+export interface MemberQuotaResponse {
+	user_id: string;
+	scopes: MemberQuotaScope[];
+	note: string;
 }
 
 export interface MemberSetupGuideResponse {
@@ -209,6 +279,14 @@ export const sessionApi = baseApi.injectEndpoints({
 			query: () => ({ url: "/member/virtual-keys", method: "GET" }),
 			providesTags: ["MemberSession"],
 		}),
+		// POST /api/member/virtual-keys — create a VK that inherits the
+		// chosen team's shared provider configuration. The member tag is
+		// invalidated so /member/me-derived state and the key list refresh
+		// together (the list query is tagged with MemberSession).
+		createMemberVirtualKey: builder.mutation<CreateMemberVirtualKeyResponse, CreateMemberVirtualKeyRequest>({
+			query: (body) => ({ url: "/member/virtual-keys", method: "POST", body }),
+			invalidatesTags: ["MemberSession"],
+		}),
 		// GET /api/member/virtual-keys/{vk_id}/quota — single-VK
 		// ownership + lifetime. The handler collapses 404 for both
 		// "missing" and "not yours" so this client treats anything
@@ -222,6 +300,13 @@ export const sessionApi = baseApi.injectEndpoints({
 		// log store is not configured or the member has no VKs.
 		memberUsage: builder.query<MemberUsageResponse, void>({
 			query: () => ({ url: "/member/usage", method: "GET" }),
+			providesTags: ["MemberSession"],
+		}),
+		// GET /api/member/quota — the current member's user-scoped model
+		// configs and their budget waterline. Identity is the member
+		// session; no user id is accepted from the client.
+		memberQuota: builder.query<MemberQuotaResponse, void>({
+			query: () => ({ url: "/member/quota", method: "GET" }),
 			providesTags: ["MemberSession"],
 		}),
 		// GET /api/member/setup-guide — base URL + available VKs +
@@ -243,7 +328,9 @@ export const {
 	useMemberLogoutMutation,
 	useMemberMeQuery,
 	useMemberVirtualKeysQuery,
+	useCreateMemberVirtualKeyMutation,
 	useMemberVirtualKeyQuotaQuery,
 	useMemberUsageQuery,
+	useMemberQuotaQuery,
 	useMemberSetupGuideQuery,
 } = sessionApi;

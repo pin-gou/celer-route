@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/fasthttp/router"
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/configstore"
+	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/pin-gou/celer-route/framework/logstore"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
@@ -32,7 +34,7 @@ func NewMemberPortalHandler(store configstore.ConfigStore, logStore logstore.Log
 	return &MemberPortalHandler{store: store, logStore: logStore}
 }
 
-// RegisterRoutes wires the four member-only endpoints. The setup-guide
+// RegisterRoutes wires the member-only endpoints. The setup-guide
 // endpoint deliberately does NOT call out to a real provider — it just
 // renders the openai-compatible base URL so the SDK can talk to the
 // gateway.
@@ -41,6 +43,73 @@ func (h *MemberPortalHandler) RegisterRoutes(r *router.Router, memberMW ...schem
 	r.GET("/api/member/virtual-keys/{vk_id}/quota", lib.ChainMiddlewares(h.virtualKeyQuota, memberMW...))
 	r.GET("/api/member/usage", lib.ChainMiddlewares(h.usage, memberMW...))
 	r.GET("/api/member/setup-guide", lib.ChainMiddlewares(h.setupGuide, memberMW...))
+	r.GET("/api/member/quota", lib.ChainMiddlewares(h.quota, memberMW...))
+}
+
+// memberVKTeamName resolves the display name of the team that governs a
+// member's virtual key. Precedence follows the row's own data first
+// (ScopeTeam, then the owned Team — both are preloaded on GetVirtualKey) and
+// falls back to a batched name lookup keyed by team id, which is what the
+// list path needs because ListVirtualKeysByUserID loads lightweight rows
+// without associations.
+func memberVKTeamName(vk *tables.TableVirtualKey, names map[string]string) string {
+	if vk.ScopeTeam != nil && vk.ScopeTeam.Name != "" {
+		return vk.ScopeTeam.Name
+	}
+	if vk.Team != nil && vk.Team.Name != "" {
+		return vk.Team.Name
+	}
+	if vk.ScopeTeamID != nil {
+		if name := names[*vk.ScopeTeamID]; name != "" {
+			return name
+		}
+	}
+	if vk.TeamID != nil {
+		if name := names[*vk.TeamID]; name != "" {
+			return name
+		}
+	}
+	return ""
+}
+
+// resolveTeamNames collects the team ids referenced by the given VKs and
+// resolves their names once per id. Names already present on preloaded
+// associations are reused, so the detail endpoint (GetVirtualKey preloads
+// Team/ScopeTeam) issues no extra queries; the list endpoint pays one GetTeam
+// per distinct team at most. Lookup failures degrade to an empty name rather
+// than failing the whole list — a deleted team must not hide a member's keys.
+//
+// Only team ids and names are fetched; provider keys are never touched, so the
+// member-portal boundary from data-model.md §5.1 is preserved.
+func (h *MemberPortalHandler) resolveTeamNames(ctx context.Context, vks []tables.TableVirtualKey) map[string]string {
+	names := make(map[string]string, len(vks))
+	missing := make(map[string]struct{}, len(vks))
+	for i := range vks {
+		vk := &vks[i]
+		if vk.ScopeTeam != nil && vk.ScopeTeam.ID != "" && vk.ScopeTeam.Name != "" {
+			names[vk.ScopeTeam.ID] = vk.ScopeTeam.Name
+		}
+		if vk.Team != nil && vk.Team.ID != "" && vk.Team.Name != "" {
+			names[vk.Team.ID] = vk.Team.Name
+		}
+		if vk.ScopeTeamID != nil && *vk.ScopeTeamID != "" {
+			missing[*vk.ScopeTeamID] = struct{}{}
+		}
+		if vk.TeamID != nil && *vk.TeamID != "" {
+			missing[*vk.TeamID] = struct{}{}
+		}
+	}
+	for id := range missing {
+		if _, ok := names[id]; ok {
+			continue
+		}
+		team, err := h.store.GetTeam(ctx, id)
+		if err != nil || team == nil {
+			continue
+		}
+		names[id] = team.Name
+	}
+	return names
 }
 
 // listVirtualKeys handles GET /api/member/virtual-keys. Returns the
@@ -60,9 +129,14 @@ func (h *MemberPortalHandler) listVirtualKeys(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to list virtual keys: %v", err))
 		return
 	}
+	// Self-service keys carry the team as scope_team_id (TeamID is nil), so the
+	// list must report both the governance relation and a resolved team name;
+	// otherwise the member cannot tell which team's configuration a key uses.
+	teamNames := h.resolveTeamNames(ctx, vks)
 	now := time.Now().UTC()
 	out := make([]map[string]any, 0, len(vks))
-	for _, vk := range vks {
+	for i := range vks {
+		vk := &vks[i]
 		if !vk.IsActiveValue() {
 			continue
 		}
@@ -70,12 +144,14 @@ func (h *MemberPortalHandler) listVirtualKeys(ctx *fasthttp.RequestCtx) {
 			continue
 		}
 		out = append(out, map[string]any{
-			"id":         vk.ID,
-			"name":       vk.Name,
-			"team_id":    vk.TeamID,
-			"is_active":  vk.IsActiveValue(),
-			"expires_at": timeOrNil(vk.ExpiresAt),
-			"updated_at": vk.UpdatedAt.UTC().Format(time.RFC3339),
+			"id":            vk.ID,
+			"name":          vk.Name,
+			"team_id":       vk.TeamID,
+			"scope_team_id": vk.ScopeTeamID,
+			"team_name":     memberVKTeamName(vk, teamNames),
+			"is_active":     vk.IsActiveValue(),
+			"expires_at":    timeOrNil(vk.ExpiresAt),
+			"updated_at":    vk.UpdatedAt.UTC().Format(time.RFC3339),
 		})
 	}
 	SendJSON(ctx, map[string]any{"virtual_keys": out, "count": len(out)})
@@ -110,11 +186,14 @@ func (h *MemberPortalHandler) virtualKeyQuota(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusNotFound, "Virtual key not found")
 		return
 	}
+	teamNames := h.resolveTeamNames(ctx, []tables.TableVirtualKey{*vk})
 	SendJSON(ctx, map[string]any{
 		"virtual_key_id": vk.ID,
 		"name":           vk.Name,
 		"is_active":      vk.IsActiveValue(),
 		"team_id":        vk.TeamID,
+		"scope_team_id":  vk.ScopeTeamID,
+		"team_name":      memberVKTeamName(vk, teamNames),
 		"expires_at":     timeOrNil(vk.ExpiresAt),
 	})
 }
@@ -219,6 +298,83 @@ func (h *MemberPortalHandler) usage(ctx *fasthttp.RequestCtx) {
 		"email":         user.Email,
 		"last_login_at": timeOrNil(user.LastLoginAt),
 		"usage":         usage,
+	})
+}
+
+// memberQuotaNote is shipped with the /api/member/quota response and echoed by
+// both UIs. Member quotas are user-scoped model configs, which the governance
+// resolver only enforces when request.Model != "" (EvaluateUserRequest). MCP
+// tool calls carry no model, so they are deliberately not metered by this
+// quota — admins must not read "quota set" as "everything is capped".
+const memberQuotaNote = "member quotas apply to LLM inference requests only; MCP tool calls are not metered by this quota"
+
+// memberQuotaScope is one user-scoped model config (normally the wildcard
+// model_name="*" / provider=null row that expresses the member's total quota),
+// with each budget's live usage breakdown attached.
+type memberQuotaScope struct {
+	ModelConfigID string                 `json:"model_config_id"`
+	ModelName     string                 `json:"model_name"`
+	Provider      *string                `json:"provider"`
+	Budgets       []quotaBudget          `json:"budgets"`
+	RateLimit     *tables.TableRateLimit `json:"rate_limit,omitempty"`
+}
+
+// quota handles GET /api/member/quota. It returns the current member's own
+// user-scoped model configs and their budget waterline, sourced from the same
+// request logs the admin quota endpoint uses. Identity comes exclusively from
+// the member session (BifrostContextKeyMemberUserID) — a user_id in the query
+// string or body is ignored, so a member cannot read another member's quota.
+//
+// When the log store is absent the budgets still render from their persisted
+// current_usage instead of failing; a log query error degrades the same way
+// rather than turning the whole endpoint into a 500.
+func (h *MemberPortalHandler) quota(ctx *fasthttp.RequestCtx) {
+	userID, ok := ctx.UserValue(schemas.BifrostContextKeyMemberUserID).(string)
+	if !ok || userID == "" {
+		SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")
+		return
+	}
+	modelConfigs, err := h.store.GetModelConfigsByScopeAndScopeIDs(ctx, tables.ModelConfigScopeUser, []string{userID})
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load member quota: %v", err))
+		return
+	}
+
+	var load modelRankingsLoader
+	if h.logStore != nil {
+		logStore := h.logStore
+		load = func(ctx context.Context, filters *logstore.SearchFilters) (*logstore.ModelRankingResult, error) {
+			return logStore.GetModelRankings(ctx, *filters)
+		}
+	}
+
+	now := time.Now().UTC()
+	scopes := make([]memberQuotaScope, 0, len(modelConfigs))
+	for i := range modelConfigs {
+		mc := &modelConfigs[i]
+		budgets, err := buildQuotaBudgetsWithUsage(ctx, load, "", userID, mc.Budgets, now)
+		if err != nil {
+			// Degrade to persisted usage rather than failing the entire view: the
+			// member still needs to see the configured limit even if the log
+			// aggregate is temporarily unavailable.
+			budgets = make([]quotaBudget, 0, len(mc.Budgets))
+			for _, b := range mc.Budgets {
+				budgets = append(budgets, quotaBudget{TableBudget: b, Models: []quotaModelSpend{}})
+			}
+		}
+		scopes = append(scopes, memberQuotaScope{
+			ModelConfigID: mc.ID,
+			ModelName:     mc.ModelName,
+			Provider:      mc.Provider,
+			Budgets:       budgets,
+			RateLimit:     mc.RateLimit,
+		})
+	}
+
+	SendJSON(ctx, map[string]any{
+		"user_id": userID,
+		"scopes":  scopes,
+		"note":    memberQuotaNote,
 	})
 }
 

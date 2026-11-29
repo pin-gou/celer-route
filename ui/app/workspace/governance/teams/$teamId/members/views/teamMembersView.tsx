@@ -1,6 +1,23 @@
 import { Badge } from "@/components/ui/badge";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "@/components/ui/alertDialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuSeparator,
+	DropdownMenuTrigger,
+} from "@/components/ui/dropdownMenu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -10,17 +27,34 @@ import {
 	getErrorMessage,
 	useCreateTeamInvitationMutation,
 	useGetTeamQuery,
+	useGetVirtualKeysQuery,
 	useListTeamInvitationsQuery,
 	useListTeamMembersQuery,
+	useRemoveTeamMemberMutation,
 	useRevokeTeamInvitationMutation,
+	useUpdateTeamMemberRoleMutation,
 } from "@/lib/store";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import type { TeamMember } from "@/lib/store/apis/teamsApi";
 import { Link, useParams } from "@tanstack/react-router";
-import { ArrowLeft, Copy as CopyGlyph, Loader2, Plus, Trash2, UserPlus, Users } from "lucide-react";
+import {
+	AlertTriangle,
+	ArrowLeft,
+	Copy as CopyGlyph,
+	Gauge,
+	Loader2,
+	MoreHorizontal,
+	Plus,
+	Shield,
+	Trash2,
+	UserMinus,
+	UserPlus,
+	Users,
+} from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import MemberQuotaSheet from "./memberQuotaSheet";
 
 // TeamMembersView — the dedicated /workspace/governance/teams/$teamId/members
 // page. Surfaces the member roster + outstanding invitations + invite
@@ -37,9 +71,15 @@ export default function TeamMembersView() {
 	const [inviteSheetOpen, setInviteSheetOpen] = useState(false);
 	const [pendingRevoke, setPendingRevoke] = useState<string | null>(null);
 	const [inviteLink, setInviteLink] = useState<{ token: string; link: string; email: string } | null>(null);
+	const [quotaMember, setQuotaMember] = useState<TeamMember | null>(null);
 
 	const { data: teamResp, isLoading: teamLoading, error: teamError } = useGetTeamQuery(teamId);
 	const team = teamResp?.team;
+	const { data: teamKeysData } = useGetVirtualKeysQuery({ team_id: teamId, limit: 100 });
+	// Same query/key as the team-detail guide, so RTK Query reuses one cache
+	// entry instead of firing a second request when both pages mount.
+	const hasSharedKeys = (teamKeysData?.virtual_keys ?? []).some((vk) => vk.team_id === teamId && !vk.user_id);
+	const showSharedKeysBanner = !!teamKeysData && !hasSharedKeys;
 	const { data: membersData, isLoading: membersLoading, refetch: refetchMembers } = useListTeamMembersQuery(teamId);
 	const { data: invitationsData, isLoading: invitationsLoading } = useListTeamInvitationsQuery({ teamID: teamId });
 
@@ -119,6 +159,26 @@ export default function TeamMembersView() {
 				</div>
 			</header>
 
+			{showSharedKeysBanner && (
+				<div
+					className="border-border bg-muted/40 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-dashed px-4 py-3"
+					data-testid="team-members-shared-keys-banner"
+				>
+					<div className="flex items-start gap-2">
+						<AlertTriangle className="text-muted-foreground mt-0.5 h-4 w-4 shrink-0" />
+						<div>
+							<p className="text-sm font-medium">{t("teams.sharedKeys.bannerTitle")}</p>
+							<p className="text-muted-foreground text-xs">{t("teams.sharedKeys.bannerDesc")}</p>
+						</div>
+					</div>
+					<Button asChild variant="outline" size="sm" data-testid="team-members-shared-keys-banner-link">
+						<Link to="/workspace/governance/teams/$teamId" params={{ teamId }}>
+							{t("teams.sharedKeys.bannerAction")}
+						</Link>
+					</Button>
+				</div>
+			)}
+
 			<section>
 				<header className="mb-2 flex items-center gap-2">
 					<Users className="h-4 w-4" />
@@ -135,23 +195,24 @@ export default function TeamMembersView() {
 								<TableHead>{t("teams.col_status")}</TableHead>
 								<TableHead>{t("teams.col_user_status")}</TableHead>
 								<TableHead>{t("teams.col_joined")}</TableHead>
+								<TableHead className="w-24 text-right">{t("teams.col_actions")}</TableHead>
 							</TableRow>
 						</TableHeader>
 						<TableBody>
 							{membersLoading ? (
 								<TableRow>
-									<TableCell colSpan={6} className="text-muted-foreground py-8 text-center text-sm">
+									<TableCell colSpan={7} className="text-muted-foreground py-8 text-center text-sm">
 										<Loader2 className="mr-2 inline h-4 w-4 animate-spin" /> {t("teams.loading")}
 									</TableCell>
 								</TableRow>
 							) : members.length === 0 ? (
 								<TableRow>
-									<TableCell colSpan={6} className="text-muted-foreground py-8 text-center text-sm">
+									<TableCell colSpan={7} className="text-muted-foreground py-8 text-center text-sm">
 										{t("teams.noMembers")}
 									</TableCell>
 								</TableRow>
 							) : (
-								members.map((m) => <MemberRow key={m.id} member={m} />)
+								members.map((m) => <MemberRow key={m.id} teamID={teamId} member={m} onConfigureQuota={() => setQuotaMember(m)} />)
 							)}
 						</TableBody>
 					</Table>
@@ -257,19 +318,60 @@ export default function TeamMembersView() {
 			)}
 
 			<InviteSheet open={inviteSheetOpen} onOpenChange={setInviteSheetOpen} onSubmit={onCreateInvite} isSubmitting={isCreatingInvite} />
+			{quotaMember && (
+				<MemberQuotaSheet
+					member={quotaMember}
+					open
+					onOpenChange={(next) => {
+						if (!next) setQuotaMember(null);
+					}}
+				/>
+			)}
 			<button hidden onClick={() => refetchMembers()} data-testid="team-members-refetch" />
 		</div>
 	);
 }
 
-function MemberRow({ member }: { member: TeamMember }) {
+function MemberRow({ teamID, member, onConfigureQuota }: { teamID: string; member: TeamMember; onConfigureQuota: () => void }) {
 	const { t } = useTranslation("governance-ui");
+	const [updateRole, { isLoading: isUpdatingRole }] = useUpdateTeamMemberRoleMutation();
+	const [removeMember, { isLoading: isRemoving }] = useRemoveTeamMemberMutation();
+	const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
+
+	const memberLabel = member.display_name || member.email || member.user_id;
+	// The backend rejects `owner` on the role endpoint, so a row already holding
+	// it must not offer either role action — there is no valid target role.
+	const canChangeRole = member.role_in_team === "admin" || member.role_in_team === "member";
+	const nextRole: "admin" | "member" = member.role_in_team === "admin" ? "member" : "admin";
+
+	const onRoleChange = async () => {
+		try {
+			await updateRole({ teamID, userID: member.user_id, role_in_team: nextRole }).unwrap();
+			toast.success(t("teams.memberAction.roleUpdated"));
+		} catch (e) {
+			toast.error(getErrorMessage(e));
+		}
+	};
+
+	const onRemove = async () => {
+		try {
+			const res = await removeMember({ teamID, userID: member.user_id }).unwrap();
+			const disabledCount = res.disabled_virtual_keys?.length ?? 0;
+			toast.success(
+				disabledCount > 0 ? t("teams.memberAction.removedWithKeys", { count: disabledCount }) : t("teams.memberAction.removed"),
+			);
+			setConfirmRemoveOpen(false);
+		} catch (e) {
+			toast.error(getErrorMessage(e));
+		}
+	};
+
 	return (
 		<TableRow data-testid={`team-member-${member.id}`}>
 			<TableCell className="font-mono text-xs">{member.email ?? <span className="text-muted-foreground">—</span>}</TableCell>
 			<TableCell>{member.display_name ?? <span className="text-muted-foreground">—</span>}</TableCell>
 			<TableCell>
-				<Badge variant="outline">{member.role_in_team}</Badge>
+				<Badge variant="outline">{t(`teams.role_${member.role_in_team}`, { defaultValue: member.role_in_team })}</Badge>
 			</TableCell>
 			<TableCell>
 				<Badge variant={member.status === "active" ? "default" : "secondary"}>{t(`teams.memberStatus_${member.status}`)}</Badge>
@@ -278,6 +380,58 @@ function MemberRow({ member }: { member: TeamMember }) {
 				{member.user_status ? t(`teams.userStatus_${member.user_status}`) : "—"}
 			</TableCell>
 			<TableCell className="text-muted-foreground text-xs">{new Date(member.joined_at).toLocaleDateString()}</TableCell>
+			<TableCell className="text-right">
+				<div className="flex items-center justify-end gap-1">
+					<Button variant="ghost" size="sm" onClick={onConfigureQuota} data-testid={`team-member-quota-${member.user_id}`}>
+						<Gauge className="mr-1 h-4 w-4" />
+						{t("teams.memberQuota.configure")}
+					</Button>
+					<DropdownMenu>
+						<DropdownMenuTrigger asChild>
+							<Button
+								variant="ghost"
+								size="icon"
+								disabled={isUpdatingRole || isRemoving}
+								data-testid={`team-member-actions-${member.user_id}`}
+							>
+								<MoreHorizontal className="h-4 w-4" />
+							</Button>
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="end">
+							{canChangeRole && (
+								<DropdownMenuItem onClick={onRoleChange} data-testid={`team-member-role-${member.user_id}`}>
+									<Shield className="mr-2 h-4 w-4" />
+									{nextRole === "admin" ? t("teams.memberAction.promote") : t("teams.memberAction.demote")}
+								</DropdownMenuItem>
+							)}
+							<DropdownMenuSeparator />
+							<DropdownMenuItem
+								onClick={() => setConfirmRemoveOpen(true)}
+								className="text-destructive focus:text-destructive"
+								data-testid={`team-member-remove-${member.user_id}`}
+							>
+								<UserMinus className="mr-2 h-4 w-4" />
+								{t("teams.memberAction.remove")}
+							</DropdownMenuItem>
+						</DropdownMenuContent>
+					</DropdownMenu>
+				</div>
+
+				<AlertDialog open={confirmRemoveOpen} onOpenChange={setConfirmRemoveOpen}>
+					<AlertDialogContent>
+						<AlertDialogHeader>
+							<AlertDialogTitle>{t("teams.memberAction.removeTitle")}</AlertDialogTitle>
+							<AlertDialogDescription>{t("teams.memberAction.removeDesc", { name: memberLabel })}</AlertDialogDescription>
+						</AlertDialogHeader>
+						<AlertDialogFooter>
+							<AlertDialogCancel>{t("teams.cancel")}</AlertDialogCancel>
+							<AlertDialogAction onClick={onRemove} disabled={isRemoving} data-testid="team-member-remove-confirm">
+								{t("teams.memberAction.confirmRemove")}
+							</AlertDialogAction>
+						</AlertDialogFooter>
+					</AlertDialogContent>
+				</AlertDialog>
+			</TableCell>
 		</TableRow>
 	);
 }

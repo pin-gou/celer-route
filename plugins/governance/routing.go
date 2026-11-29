@@ -104,8 +104,10 @@ func (re *RoutingEngine) EvaluateRoutingRules(ctx *schemas.BifrostContext, routi
 	visitedRuleIDs := map[string]struct{}{}
 
 	// Build scope chain once — it's based on the immutable VirtualKey and user
-	// identity and won't change across chain steps.
-	scopeChain := buildScopeChain(routingCtx.VirtualKey, routingCtx.UserID)
+	// identity and won't change across chain steps. The customer id comes from
+	// the in-memory team cache so a scope-team VK (member-owned, no gorm Team
+	// relation) still matches customer-scoped rules.
+	scopeChain := buildScopeChainWithTeamCustomer(routingCtx.VirtualKey, routingCtx.UserID, effectiveTeamCustomerID(re.store, routingCtx.VirtualKey))
 
 	// Cache rules per scope upfront to avoid redundant store lookups when rules chain
 	// and we re-evaluate the scope hierarchy on subsequent steps.
@@ -355,6 +357,14 @@ func selectWeightedTarget(targets []configstoreTables.TableRoutingTarget) (confi
 // Returns scope levels in precedence order (highest to lowest)
 // VirtualKey > User > Team > Customer > Global
 func buildScopeChain(virtualKey *configstoreTables.TableVirtualKey, userID string) []ScopeLevel {
+	return buildScopeChainWithTeamCustomer(virtualKey, userID, "")
+}
+
+// buildScopeChainWithTeamCustomer is buildScopeChain with an optional customer
+// id for a governing team that has no preloaded Customer relation. The routing
+// engine resolves that id from the in-memory team cache so a member-owned VK
+// (ScopeTeamID) still matches customer-scoped rules.
+func buildScopeChainWithTeamCustomer(virtualKey *configstoreTables.TableVirtualKey, userID, teamCustomerID string) []ScopeLevel {
 	var chain []ScopeLevel
 
 	// VirtualKey level (highest precedence)
@@ -376,18 +386,29 @@ func buildScopeChain(virtualKey *configstoreTables.TableVirtualKey, userID strin
 	}
 
 	if virtualKey != nil {
-		// Team level
-		if virtualKey.Team != nil {
+		// Team level. EffectiveTeamID covers a member-owned VK that inherits its
+		// team through ScopeTeamID; its Team relation is nil in that case.
+		if teamID := virtualKey.EffectiveTeamID(); teamID != nil {
 			chain = append(chain, ScopeLevel{
 				ScopeName: "team",
-				ScopeID:   virtualKey.Team.ID,
+				ScopeID:   *teamID,
 			})
 
-			// Customer level (from Team)
-			if virtualKey.Team.Customer != nil {
+			// Customer level (from Team). Prefer the preloaded relation (existing
+			// team-owned behavior); for a scope-team VK use the id the caller
+			// resolved from the in-memory cache.
+			teamCustomer := ""
+			if virtualKey.Team != nil {
+				if virtualKey.Team.Customer != nil {
+					teamCustomer = virtualKey.Team.Customer.ID
+				}
+			} else {
+				teamCustomer = teamCustomerID
+			}
+			if teamCustomer != "" {
 				chain = append(chain, ScopeLevel{
 					ScopeName: "customer",
-					ScopeID:   virtualKey.Team.Customer.ID,
+					ScopeID:   teamCustomer,
 				})
 			}
 		} else if virtualKey.Customer != nil {
@@ -500,13 +521,18 @@ func extractRoutingVariables(ctx *RoutingContext, req *schemas.BifrostRequest) (
 	// Resolved calling user id; empty when the request carries no user identity
 	variables["user_id"] = ctx.UserID
 
-	// Extract Team context if available (from VirtualKey)
-	if ctx.VirtualKey != nil && ctx.VirtualKey.Team != nil {
-		variables["team_id"] = ctx.VirtualKey.Team.ID
-		variables["team_name"] = ctx.VirtualKey.Team.Name
-	} else {
-		variables["team_id"] = ""
-		variables["team_name"] = ""
+	// Extract Team context if available (from VirtualKey). EffectiveTeamID makes
+	// this correct for member-owned VKs inheriting a team through ScopeTeamID;
+	// team_name stays empty when no relation is loaded.
+	variables["team_id"] = ""
+	variables["team_name"] = ""
+	if ctx.VirtualKey != nil {
+		if teamID := ctx.VirtualKey.EffectiveTeamID(); teamID != nil {
+			variables["team_id"] = *teamID
+			if ctx.VirtualKey.Team != nil {
+				variables["team_name"] = ctx.VirtualKey.Team.Name
+			}
+		}
 	}
 
 	// Extract Customer context if available (from Team or directly from VirtualKey)

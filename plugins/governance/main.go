@@ -33,6 +33,16 @@ const (
 	noComplexitySignalLog = "Complexity analysis skipped: no configured complexity signal matched the latest user message; continuing with existing routing path"
 )
 
+// init enables the user scope for model configs in OSS. Member-level quotas are
+// expressed as model-config budgets/rate limits pinned to a user, so the scope
+// must be accepted by IsValidModelConfigScope / TableModelConfig.BeforeSave
+// before the HTTP handlers can create such rows. Registration lives here rather
+// than in the handler so every binary that links governance accepts the scope,
+// including when the plugin is disabled at runtime.
+func init() {
+	configstoreTables.RegisterModelConfigScope(configstoreTables.ModelConfigScopeUser)
+}
+
 // Config is the configuration for the governance plugin
 type Config struct {
 	IsVkMandatory         *bool     `json:"is_vk_mandatory"`
@@ -955,12 +965,23 @@ func (p *GovernancePlugin) EvaluateGovernanceRequest(ctx *schemas.BifrostContext
 		return next
 	}
 	// Check if authentication is mandatory (either VK or user auth)
-	// Checking if the virtual key is valid or not
+	// Checking if the virtual key is valid or not. The resolved VK is retained:
+	// it feeds the VK-mandatory relaxation below, the user-attribution fill-in,
+	// the downstream hierarchy walks, and the governance context keys.
+	var hierarchyVK *configstoreTables.TableVirtualKey
 	isVirtualKeyValid := false
 	if evaluationRequest.VirtualKey != "" {
-		_, exists := p.store.GetVirtualKey(ctx, evaluationRequest.VirtualKey)
+		vk, exists := p.store.GetVirtualKey(ctx, evaluationRequest.VirtualKey)
 		if exists {
 			isVirtualKeyValid = true
+			hierarchyVK = vk
+			// A virtual key owned by a member attributes the request to that
+			// member. Fill UserID before the mandatory-VK check below so the
+			// caller no longer looks anonymous, and before any hierarchy step
+			// so user-level governance sees the same identity the logs do.
+			if vk != nil && vk.UserID != nil && *vk.UserID != "" && evaluationRequest.UserID == "" {
+				evaluationRequest.UserID = *vk.UserID
+			}
 		} else {
 			// VK was provided but does not exist in the store — reject regardless of mandatory setting
 			return nil, &schemas.BifrostError{
@@ -1011,25 +1032,33 @@ func (p *GovernancePlugin) EvaluateGovernanceRequest(ctx *schemas.BifrostContext
 	// team would return 429 team-budget-exceeded instead of 403 VK-blocked, telling
 	// an attacker the key's team structure was validated.
 
-	// Resolve the VK once; it feeds both the VK evaluation and hierarchy-ID extraction.
-	var hierarchyVK *configstoreTables.TableVirtualKey
-	if evaluationRequest.VirtualKey != "" {
-		if vk, ok := p.store.GetVirtualKey(ctx, evaluationRequest.VirtualKey); ok && vk != nil {
-			hierarchyVK = vk
-		}
+	// Resolve the VK once in the authentication block above; it feeds both the VK
+	// evaluation and hierarchy-ID extraction. When the VK is owned by a member,
+	// publish that identity on the context so downstream consumers (logging,
+	// telemetry) can attribute the request without re-reading the store.
+	if hierarchyVK != nil && hierarchyVK.UserID != nil && *hierarchyVK.UserID != "" {
+		ctx.SetValue(schemas.BifrostContextKeyGovernanceUserID, *hierarchyVK.UserID)
 	}
 
 	// Step 1: Evaluate virtual key (identity + VK-level budget/rate-limit hierarchy).
 	// Short-circuits with VirtualKeyBlocked / ProviderBlocked / ModelBlocked before
 	// we touch Customer / Team / User.
 	if result.Decision == DecisionAllow && evaluationRequest.VirtualKey != "" {
-		skipVKBudgetLimit := evaluationRequest.UserID != "" || skipBudgetsAndRateLimits
+		// User attribution is NOT a reason to skip the VK-level budget/rate limits.
+		// This step owns the ProviderConfig → VK budget hierarchy and the VK-scoped
+		// model config budget/rate limits, none of which the Customer (Step 2) or
+		// Team (Step 3) evaluations cover. Skipping them for an attributed request
+		// hands it an unmetered pass through the quota configured on its own VK.
+		skipVKBudgetLimit := skipBudgetsAndRateLimits
 		result = mergeBudgetInfo(result, p.resolver.EvaluateVirtualKeyRequest(ctx, evaluationRequest.VirtualKey, evaluationRequest.Provider, evaluationRequest.Model, requestType, skipVKBudgetLimit))
 	}
 
 	// Step 2: Customer-level budget (customer attached directly to VK, or via the VK's team).
 	// Fall back to the loaded relation IDs so VKs populated via joins without FK
-	// pointer columns still participate in customer-level enforcement.
+	// pointer columns still participate in customer-level enforcement. A member-owned
+	// VK inherits its team's customer through EffectiveTeamID; that team row comes
+	// from the in-memory cache (no DB read), and an unresolvable team simply skips
+	// this level.
 	if !skipBudgetsAndRateLimits && result.Decision == DecisionAllow && hierarchyVK != nil {
 		var customerID string
 		switch {
@@ -1037,28 +1066,20 @@ func (p *GovernancePlugin) EvaluateGovernanceRequest(ctx *schemas.BifrostContext
 			customerID = *hierarchyVK.CustomerID
 		case hierarchyVK.Customer != nil:
 			customerID = hierarchyVK.Customer.ID
-		case hierarchyVK.Team != nil && hierarchyVK.Team.CustomerID != nil:
-			customerID = *hierarchyVK.Team.CustomerID
-		case hierarchyVK.Team != nil && hierarchyVK.Team.Customer != nil:
-			customerID = hierarchyVK.Team.Customer.ID
+		default:
+			customerID = effectiveTeamCustomerID(p.store, hierarchyVK)
 		}
 		if customerID != "" {
 			result = mergeBudgetInfo(result, p.resolver.EvaluateCustomerRequest(ctx, customerID, evaluationRequest))
 		}
 	}
 
-	// Step 3: Team-level budget. Fall back to vk.Team.ID when the FK pointer is nil
-	// but the relation is populated.
+	// Step 3: Team-level budget. EffectiveTeamID returns the owned TeamID when
+	// present and the inherited ScopeTeamID otherwise, so a member-owned VK is
+	// charged against its team's budget exactly like a team-owned one.
 	if !skipBudgetsAndRateLimits && result.Decision == DecisionAllow && hierarchyVK != nil {
-		var teamID string
-		switch {
-		case hierarchyVK.TeamID != nil:
-			teamID = *hierarchyVK.TeamID
-		case hierarchyVK.Team != nil:
-			teamID = hierarchyVK.Team.ID
-		}
-		if teamID != "" {
-			result = mergeBudgetInfo(result, p.resolver.EvaluateTeamRequest(ctx, teamID, evaluationRequest))
+		if teamID := hierarchyVK.EffectiveTeamID(); teamID != nil {
+			result = mergeBudgetInfo(result, p.resolver.EvaluateTeamRequest(ctx, *teamID, evaluationRequest))
 		}
 	}
 
@@ -1269,7 +1290,7 @@ func (p *GovernancePlugin) PreRequestHook(ctx *schemas.BifrostContext, req *sche
 		}
 	}
 
-	stampGovernanceCtxFromVK(ctx, virtualKey)
+	stampGovernanceCtxFromVK(ctx, p.store, virtualKey)
 
 	if hasRoutingRules {
 		if _, err := p.applyRoutingRules(ctx, req, virtualKey); err != nil {
@@ -1372,8 +1393,12 @@ func (p *GovernancePlugin) PostLLMHook(ctx *schemas.BifrostContext, result *sche
 	// Extract governance information
 	virtualKey := bifrost.GetStringFromContext(ctx, schemas.BifrostContextKeyVirtualKey)
 	requestID := bifrost.GetStringFromContext(ctx, schemas.BifrostContextKeyRequestID)
-	// User ID for user-level governance (empty in OSS)
-	userID := ""
+	// User ID for user-level governance, resolved by EvaluateGovernanceRequest
+	// (PreLLMHook) from the virtual key's owner when the caller is a member.
+	// Keeping it wired here makes user-level and user-scoped model-config usage
+	// accumulate; without it those quotas would be enforced against a counter
+	// that never moves.
+	userID := bifrost.GetStringFromContext(ctx, schemas.BifrostContextKeyGovernanceUserID)
 
 	if requestType == schemas.ListModelsRequest && result != nil && result.ListModelsResponse != nil && virtualKey != "" {
 		// filter models which are not supported on this virtual key
@@ -1644,6 +1669,10 @@ func (p *GovernancePlugin) PreMCPConnectionHook(ctx *schemas.BifrostContext, req
 			ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerID, vk.Team.Customer.ID)
 			ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerName, vk.Team.Customer.Name)
 		}
+	} else if team := effectiveTeamForVK(p.store, vk); team != nil {
+		// Member-owned VK inheriting a team through ScopeTeamID: no gorm Team
+		// relation exists, so fan out from the in-memory team row.
+		stampTeamScopeCtx(ctx, p.store, team)
 	}
 	if vk.Customer != nil {
 		ctx.SetValue(schemas.BifrostContextKeyGovernanceCustomerID, vk.Customer.ID)

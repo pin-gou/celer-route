@@ -1805,6 +1805,67 @@ func (gs *LocalGovernanceStore) GetTeamName(ctx context.Context, teamID string) 
 	return team.Name
 }
 
+// GetTeamByID returns the in-memory team row for teamID, or nil when the team
+// is unknown. Used by the governance chain to resolve metadata for VKs that
+// govern under a team they do not own (scope_team_id), where the gorm Team
+// relation is not preloaded.
+func (gs *LocalGovernanceStore) GetTeamByID(teamID string) *configstoreTables.TableTeam {
+	if teamID == "" {
+		return nil
+	}
+	teamValue, exists := gs.teams.Load(teamID)
+	if !exists || teamValue == nil {
+		return nil
+	}
+	team, ok := teamValue.(*configstoreTables.TableTeam)
+	if !ok {
+		return nil
+	}
+	return team
+}
+
+// effectiveTeamForVK resolves the team that governs vk without a DB read: the
+// preloaded owner relation when it matches EffectiveTeamID, otherwise the
+// in-memory team row addressed by EffectiveTeamID (scope_team_id path).
+// Returns nil when the VK has no governing team or the store does not expose an
+// in-memory team cache.
+func effectiveTeamForVK(store GovernanceStore, vk *configstoreTables.TableVirtualKey) *configstoreTables.TableTeam {
+	teamID := vk.EffectiveTeamID()
+	if teamID == nil {
+		return nil
+	}
+	if vk.Team != nil && vk.Team.ID == *teamID {
+		return vk.Team
+	}
+	local, ok := store.(*LocalGovernanceStore)
+	if !ok {
+		return nil
+	}
+	return local.GetTeamByID(*teamID)
+}
+
+// teamCustomerIDOf returns the customer attached to a team, preferring the FK
+// pointer and falling back to the loaded relation. The two-column fallback
+// mirrors what the hierarchy collectors must do for team rows that were read
+// out of the in-memory map rather than preloaded through gorm.
+func teamCustomerIDOf(team *configstoreTables.TableTeam) string {
+	if team == nil {
+		return ""
+	}
+	if team.CustomerID != nil && *team.CustomerID != "" {
+		return *team.CustomerID
+	}
+	if team.Customer != nil {
+		return team.Customer.ID
+	}
+	return ""
+}
+
+// effectiveTeamCustomerID returns the customer id of vk's governing team.
+func effectiveTeamCustomerID(store GovernanceStore, vk *configstoreTables.TableVirtualKey) string {
+	return teamCustomerIDOf(effectiveTeamForVK(store, vk))
+}
+
 // GetCustomerName returns a customer's display name from the in-memory store,
 // or "" if the customer is unknown. Same fallback role as GetTeamName.
 func (gs *LocalGovernanceStore) GetCustomerName(ctx context.Context, customerID string) string {
@@ -3372,10 +3433,12 @@ func (gs *LocalGovernanceStore) collectRateLimitsFromHierarchy(ctx context.Conte
 		}
 	}
 
-	// Check Team rate limit if VK belongs to a team
+	// Check Team rate limit if VK is governed by a team. EffectiveTeamID covers
+	// both the owned team (TeamID) and the inherited team of a member-owned VK
+	// (ScopeTeamID), whose gorm Team relation is not preloaded.
 	var teamCustomerID string
-	if vk.TeamID != nil {
-		if teamValue, exists := gs.teams.Load(*vk.TeamID); exists && teamValue != nil {
+	if teamID := vk.EffectiveTeamID(); teamID != nil {
+		if teamValue, exists := gs.teams.Load(*teamID); exists && teamValue != nil {
 			if team, ok := teamValue.(*configstoreTables.TableTeam); ok && team != nil {
 				if team.RateLimitID != nil {
 					if rateLimitValue, exists := gs.rateLimits.Load(*team.RateLimitID); exists && rateLimitValue != nil {
@@ -3391,10 +3454,12 @@ func (gs *LocalGovernanceStore) collectRateLimitsFromHierarchy(ctx context.Conte
 
 				// Check if team belongs to a customer. Skip charging it when the request
 				// is scoped to a different customer (header-driven, team-VK path).
-				if team.CustomerID != nil {
-					teamCustomerID = *team.CustomerID
+				// teamCustomerIDOf also falls back to the loaded Customer relation for
+				// teams resolved from the in-memory map.
+				if customerID := teamCustomerIDOf(team); customerID != "" {
+					teamCustomerID = customerID
 					chargeTeamCustomer := scopedCustomerID == "" || scopedCustomerID == teamCustomerID
-					if customerValue, exists := gs.customers.Load(*team.CustomerID); chargeTeamCustomer && exists && customerValue != nil {
+					if customerValue, exists := gs.customers.Load(customerID); chargeTeamCustomer && exists && customerValue != nil {
 						if customer, ok := customerValue.(*configstoreTables.TableCustomer); ok && customer != nil {
 							if customer.RateLimitID != nil {
 								if rateLimitValue, exists := gs.rateLimits.Load(*customer.RateLimitID); exists && rateLimitValue != nil {
@@ -3481,8 +3546,11 @@ func (gs *LocalGovernanceStore) collectBudgetsFromHierarchy(ctx context.Context,
 		}
 	}
 	var teamCustomerID string
-	if vk.TeamID != nil {
-		if teamValue, exists := gs.teams.Load(*vk.TeamID); exists && teamValue != nil {
+	// EffectiveTeamID covers both the owned team (TeamID) and the inherited team
+	// of a member-owned VK (ScopeTeamID). The row is read from the in-memory map
+	// because a scope-team VK has no gorm Team relation to read.
+	if teamID := vk.EffectiveTeamID(); teamID != nil {
+		if teamValue, exists := gs.teams.Load(*teamID); exists && teamValue != nil {
 			if team, ok := teamValue.(*configstoreTables.TableTeam); ok && team != nil {
 				for _, tb := range team.Budgets {
 					if seen[tb.ID] {
@@ -3501,10 +3569,12 @@ func (gs *LocalGovernanceStore) collectBudgetsFromHierarchy(ctx context.Context,
 
 				// Check if team belongs to a customer. Skip charging it when the request
 				// is scoped to a different customer (header-driven, team-VK path).
-				if team.CustomerID != nil {
-					teamCustomerID = *team.CustomerID
+				// teamCustomerIDOf also falls back to the loaded Customer relation for
+				// teams resolved from the in-memory map.
+				if customerID := teamCustomerIDOf(team); customerID != "" {
+					teamCustomerID = customerID
 					chargeTeamCustomer := scopedCustomerID == "" || scopedCustomerID == teamCustomerID
-					if customerValue, exists := gs.customers.Load(*team.CustomerID); chargeTeamCustomer && exists && customerValue != nil {
+					if customerValue, exists := gs.customers.Load(customerID); chargeTeamCustomer && exists && customerValue != nil {
 						if customer, ok := customerValue.(*configstoreTables.TableCustomer); ok && customer != nil {
 							for _, cb := range customer.Budgets {
 								if budgetValue, exists := gs.budgets.Load(cb.ID); exists && budgetValue != nil {

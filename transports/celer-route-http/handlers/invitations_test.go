@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/valyala/fasthttp"
+	"gorm.io/gorm"
 )
 
 // fakeInvitationStore is a hermetic in-memory ConfigStore for the
@@ -32,6 +34,9 @@ type fakeInvitationStore struct {
 	usersByMail  map[string]*tables.TableUser
 	memberships  map[string]*tables.TableTeamMember
 	invitations  map[string]*tables.TableInvitation // by token
+	teams        map[string]*tables.TableTeam
+	virtualKeys  map[string]*tables.TableVirtualKey
+	modelConfigs map[string]*tables.TableModelConfig
 	failOnMember bool
 	failOnInv    bool
 	// Calls records the store methods the handler invoked, in order. The
@@ -382,5 +387,395 @@ func TestAcceptInvitationUnknownToken(t *testing.T) {
 
 	if ctx.Response.StatusCode() != fasthttp.StatusGone {
 		t.Fatalf("want 410, got %d", ctx.Response.StatusCode())
+	}
+}
+
+// --- P4a-1: team member role / offboarding --------------------------------
+
+// seedTeam, seedVirtualKey and seedModelConfig extend the invitation fake so
+// the member-lifecycle handlers can be exercised end to end: the membership row
+// lives in the same map the accept flow uses, and the VK / model-config maps
+// record exactly what the handlers mutate.
+func (f *fakeInvitationStore) seedTeam(team *tables.TableTeam) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.teams == nil {
+		f.teams = map[string]*tables.TableTeam{}
+	}
+	cp := *team
+	f.teams[team.ID] = &cp
+}
+
+func (f *fakeInvitationStore) seedVirtualKey(vk *tables.TableVirtualKey) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.virtualKeys == nil {
+		f.virtualKeys = map[string]*tables.TableVirtualKey{}
+	}
+	cp := *vk
+	f.virtualKeys[vk.ID] = &cp
+}
+
+func (f *fakeInvitationStore) seedModelConfig(mc *tables.TableModelConfig) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.modelConfigs == nil {
+		f.modelConfigs = map[string]*tables.TableModelConfig{}
+	}
+	cp := *mc
+	f.modelConfigs[mc.ID] = &cp
+}
+
+func (f *fakeInvitationStore) membership(teamID, userID string) *tables.TableTeamMember {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m, ok := f.memberships[teamID+"|"+userID]
+	if !ok {
+		return nil
+	}
+	cp := *m
+	return &cp
+}
+
+func (f *fakeInvitationStore) virtualKey(id string) *tables.TableVirtualKey {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	vk, ok := f.virtualKeys[id]
+	if !ok {
+		return nil
+	}
+	cp := *vk
+	return &cp
+}
+
+func (f *fakeInvitationStore) modelConfigCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.modelConfigs)
+}
+
+func (f *fakeInvitationStore) GetTeam(_ context.Context, id string) (*tables.TableTeam, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("GetTeam")
+	team, ok := f.teams[id]
+	if !ok {
+		return nil, configstore.ErrNotFound
+	}
+	cp := *team
+	return &cp, nil
+}
+
+func (f *fakeInvitationStore) UpdateTeamMemberRole(_ context.Context, teamID, userID, role string, _ ...*gorm.DB) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("UpdateTeamMemberRole")
+	m, ok := f.memberships[teamID+"|"+userID]
+	if !ok {
+		return configstore.ErrNotFound
+	}
+	m.RoleInTeam = role
+	m.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
+func (f *fakeInvitationStore) UpdateTeamMemberStatus(_ context.Context, teamID, userID, status string, _ ...*gorm.DB) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("UpdateTeamMemberStatus")
+	m, ok := f.memberships[teamID+"|"+userID]
+	if !ok {
+		return configstore.ErrNotFound
+	}
+	m.Status = status
+	m.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
+func (f *fakeInvitationStore) DeactivateTeamMemberScopedVirtualKeys(_ context.Context, teamID, userID string, _ ...*gorm.DB) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("DeactivateTeamMemberScopedVirtualKeys")
+	ids := make([]string, 0)
+	for _, vk := range f.virtualKeys {
+		if vk.UserID == nil || *vk.UserID != userID {
+			continue
+		}
+		if vk.ScopeTeamID == nil || *vk.ScopeTeamID != teamID {
+			continue
+		}
+		inactive := false
+		vk.IsActive = &inactive
+		ids = append(ids, vk.ID)
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
+func (f *fakeInvitationStore) ExecuteTransaction(_ context.Context, fn func(tx *gorm.DB) error) error {
+	f.mu.Lock()
+	f.record("ExecuteTransaction")
+	f.mu.Unlock()
+	return fn(nil)
+}
+
+// DeleteModelConfigsForScope is implemented so the "removal must not touch the
+// member's personal quota" assertion has something to observe: if the handler
+// ever starts deleting user-scope configs the fake removes the row and the test
+// goes red.
+func (f *fakeInvitationStore) DeleteModelConfigsForScope(_ context.Context, _ *gorm.DB, scope, scopeID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("DeleteModelConfigsForScope")
+	for id, mc := range f.modelConfigs {
+		if mc.Scope != scope || mc.ScopeID == nil || *mc.ScopeID != scopeID {
+			continue
+		}
+		delete(f.modelConfigs, id)
+	}
+	return nil
+}
+
+// recordingGovernanceManager records reload requests so offboarding tests can
+// prove the deactivated keys are also evicted from the in-memory governance
+// snapshot, not just written to the database.
+type recordingGovernanceManager struct {
+	GovernanceManager
+	reloaded []string
+}
+
+func (m *recordingGovernanceManager) ReloadVirtualKey(_ context.Context, id string) (*tables.TableVirtualKey, error) {
+	m.reloaded = append(m.reloaded, id)
+	return &tables.TableVirtualKey{ID: id}, nil
+}
+
+func memberCtx(teamID, userID, body string) *fasthttp.RequestCtx {
+	ctx := newTestRequestCtx(body)
+	ctx.SetUserValue("team_id", teamID)
+	ctx.SetUserValue("user_id", userID)
+	return ctx
+}
+
+func activeMember(teamID, userID, role string) *tables.TableTeamMember {
+	now := time.Now().UTC()
+	return &tables.TableTeamMember{
+		ID:         "m-" + teamID + "-" + userID,
+		TeamID:     teamID,
+		UserID:     userID,
+		RoleInTeam: role,
+		Status:     tables.TeamMemberStatusActive,
+		JoinedAt:   now,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+}
+
+func memberLifecycleStore(t *testing.T) *fakeInvitationStore {
+	t.Helper()
+	SetLogger(&mockLogger{})
+	store := newFakeInvitationStore()
+	store.seedTeam(&tables.TableTeam{ID: "team-1", Name: "Team One"})
+	return store
+}
+
+func TestUpdateTeamMemberRole_AdminToMemberAndBack(t *testing.T) {
+	store := memberLifecycleStore(t)
+	store.seedMembership(activeMember("team-1", "user-1", tables.TeamMemberRoleAdmin))
+
+	h := &InvitationHandler{store: store}
+
+	ctx := memberCtx("team-1", "user-1", `{"role_in_team":"member"}`)
+	h.updateTeamMemberRole(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("admin->member: want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if got := store.membership("team-1", "user-1").RoleInTeam; got != tables.TeamMemberRoleMember {
+		t.Fatalf("admin->member: role got %q, want member", got)
+	}
+
+	ctx = memberCtx("team-1", "user-1", `{"role_in_team":"admin"}`)
+	h.updateTeamMemberRole(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("member->admin: want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if got := store.membership("team-1", "user-1").RoleInTeam; got != tables.TeamMemberRoleAdmin {
+		t.Fatalf("member->admin: role got %q, want admin", got)
+	}
+}
+
+func TestUpdateTeamMemberRole_RejectsOwner(t *testing.T) {
+	store := memberLifecycleStore(t)
+	store.seedMembership(activeMember("team-1", "user-1", tables.TeamMemberRoleMember))
+
+	h := &InvitationHandler{store: store}
+	ctx := memberCtx("team-1", "user-1", `{"role_in_team":"owner"}`)
+	h.updateTeamMemberRole(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
+		t.Fatalf("want 400, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if body := string(ctx.Response.Body()); !strings.Contains(body, "not enabled") {
+		t.Fatalf("error should explain the owner role is not enabled, got %s", body)
+	}
+	if got := store.membership("team-1", "user-1").RoleInTeam; got != tables.TeamMemberRoleMember {
+		t.Fatalf("rejected owner change must not write the row, role is %q", got)
+	}
+	if store.called("UpdateTeamMemberRole") {
+		t.Fatalf("validation failure must not reach the store")
+	}
+}
+
+func TestUpdateTeamMemberRole_MissingTargetsReturn404(t *testing.T) {
+	store := memberLifecycleStore(t)
+	removed := activeMember("team-1", "gone-1", tables.TeamMemberRoleMember)
+	removed.Status = tables.TeamMemberStatusRemoved
+	store.seedMembership(removed)
+
+	h := &InvitationHandler{store: store}
+
+	cases := []struct {
+		name   string
+		teamID string
+		userID string
+	}{
+		{"unknown member", "team-1", "user-absent"},
+		{"removed member", "team-1", "gone-1"},
+		{"unknown team", "team-absent", "user-1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := memberCtx(tc.teamID, tc.userID, `{"role_in_team":"admin"}`)
+			h.updateTeamMemberRole(ctx)
+			if ctx.Response.StatusCode() != fasthttp.StatusNotFound {
+				t.Fatalf("want 404, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+			}
+		})
+	}
+}
+
+func boolPtr(b bool) *bool { return &b }
+
+func TestRemoveTeamMember_SoftDeletesAndDisablesTeamScopedKeys(t *testing.T) {
+	store := memberLifecycleStore(t)
+	store.seedMembership(activeMember("team-1", "user-1", tables.TeamMemberRoleMember))
+	store.seedVirtualKey(&tables.TableVirtualKey{
+		ID: "vk-a", UserID: schemas.Ptr("user-1"), ScopeTeamID: schemas.Ptr("team-1"), IsActive: boolPtr(true),
+	})
+	store.seedVirtualKey(&tables.TableVirtualKey{
+		ID: "vk-b", UserID: schemas.Ptr("user-1"), ScopeTeamID: schemas.Ptr("team-1"), IsActive: boolPtr(true),
+	})
+	// Unrelated keys: another team's scope for the same user, and a team-owned
+	// key (team_id, no scope_team_id). Neither may be disabled.
+	store.seedVirtualKey(&tables.TableVirtualKey{
+		ID: "vk-other-team", UserID: schemas.Ptr("user-1"), ScopeTeamID: schemas.Ptr("team-2"), IsActive: boolPtr(true),
+	})
+	store.seedVirtualKey(&tables.TableVirtualKey{
+		ID: "vk-team-owned", TeamID: schemas.Ptr("team-1"), IsActive: boolPtr(true),
+	})
+
+	mgr := &recordingGovernanceManager{}
+	h := &InvitationHandler{store: store, governanceManager: mgr}
+	ctx := memberCtx("team-1", "user-1", "")
+	h.removeTeamMember(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+
+	member := store.membership("team-1", "user-1")
+	if member == nil {
+		t.Fatalf("membership row must survive offboarding (soft delete)")
+	}
+	if member.Status != tables.TeamMemberStatusRemoved {
+		t.Fatalf("status got %q, want removed", member.Status)
+	}
+	for _, id := range []string{"vk-a", "vk-b"} {
+		if vk := store.virtualKey(id); vk == nil || vk.IsActiveValue() {
+			t.Fatalf("%s must be deactivated, got %+v", id, vk)
+		}
+	}
+	for _, id := range []string{"vk-other-team", "vk-team-owned"} {
+		if vk := store.virtualKey(id); vk == nil || !vk.IsActiveValue() {
+			t.Fatalf("%s must stay active (out of scope), got %+v", id, vk)
+		}
+	}
+
+	var resp struct {
+		DisabledVirtualKeys []string `json:"disabled_virtual_keys"`
+	}
+	if err := json.Unmarshal(ctx.Response.Body(), &resp); err != nil {
+		t.Fatalf("decode response: %v (body=%s)", err, ctx.Response.Body())
+	}
+	if len(resp.DisabledVirtualKeys) != 2 || resp.DisabledVirtualKeys[0] != "vk-a" || resp.DisabledVirtualKeys[1] != "vk-b" {
+		t.Fatalf("disabled_virtual_keys got %v, want [vk-a vk-b]", resp.DisabledVirtualKeys)
+	}
+
+	// The deactivated keys must be pushed out of the in-memory governance
+	// snapshot so the removed member cannot keep spending the team quota.
+	if len(mgr.reloaded) != 2 || mgr.reloaded[0] != "vk-a" || mgr.reloaded[1] != "vk-b" {
+		t.Fatalf("governance reloads got %v, want [vk-a vk-b]", mgr.reloaded)
+	}
+
+	// Offboarding must never hard-delete membership rows.
+	if !store.called("UpdateTeamMemberStatus") {
+		t.Fatalf("expected the soft-delete status update to run")
+	}
+}
+
+func TestRemoveTeamMember_KeepsUserScopedModelConfig(t *testing.T) {
+	store := memberLifecycleStore(t)
+	store.seedMembership(activeMember("team-1", "user-1", tables.TeamMemberRoleMember))
+	store.seedModelConfig(&tables.TableModelConfig{
+		ID:        "mc-user-1",
+		ModelName: "*",
+		Scope:     tables.ModelConfigScopeUser,
+		ScopeID:   schemas.Ptr("user-1"),
+	})
+
+	h := &InvitationHandler{store: store}
+	ctx := memberCtx("team-1", "user-1", "")
+	h.removeTeamMember(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if store.modelConfigCount() != 1 {
+		t.Fatalf("member quota (user-scope model config) must survive team removal, count=%d", store.modelConfigCount())
+	}
+	if store.called("DeleteModelConfigsForScope") {
+		t.Fatalf("removing a team member must not delete the member's user-scope model configs")
+	}
+}
+
+func TestRemoveTeamMember_IdempotentAndUnknownMember(t *testing.T) {
+	store := memberLifecycleStore(t)
+	removed := activeMember("team-1", "user-1", tables.TeamMemberRoleMember)
+	removed.Status = tables.TeamMemberStatusRemoved
+	store.seedMembership(removed)
+
+	h := &InvitationHandler{store: store}
+
+	// Already removed: 200, no work, empty disabled list.
+	ctx := memberCtx("team-1", "user-1", "")
+	h.removeTeamMember(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("already removed: want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if store.called("UpdateTeamMemberStatus") || store.called("DeactivateTeamMemberScopedVirtualKeys") {
+		t.Fatalf("already-removed member must be a no-op")
+	}
+
+	// Never a member: 404, nothing to converge to.
+	ctx = memberCtx("team-1", "user-never", "")
+	h.removeTeamMember(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusNotFound {
+		t.Fatalf("unknown member: want 404, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+
+	// Unknown team: 404 before touching memberships.
+	ctx = memberCtx("team-absent", "user-1", "")
+	h.removeTeamMember(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusNotFound {
+		t.Fatalf("unknown team: want 404, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
 	}
 }
