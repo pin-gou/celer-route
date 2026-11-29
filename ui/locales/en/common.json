@@ -335,7 +335,22 @@
 				"low": "low confidence",
 				"medium": "medium confidence",
 				"high": "high confidence"
-			}
+			},
+			"intervalOnly": "range only, no point estimate",
+			"rangeLabel": "Observed range: {{range}} tokens",
+			"rangeBoth": "[{{lower}} – {{upper}}]",
+			"rangeUpperOnly": "up to {{upper}}",
+			"rangeLowerOnly": "at least {{lower}}",
+			"windowConverted": "Window conversion: {{value}}/{{from}}s ≈ {{converted}}/{{to}}s",
+			"adoptScopeLabel": "Write to",
+			"adoptScopeModel": "This model only ({{model}})",
+			"adoptScopeAll": "All models of this key",
+			"targetProvider": "Target: provider-level budget",
+			"targetKey": "Target: key {{key}} (every model)",
+			"targetKeyModel": "Target: key {{key}} · model {{model}}",
+			"diff": "{{from}} → {{to}}",
+			"diffUnset": "no limit",
+			"dropsModelOverride": "The per-model override for {{model}} is removed so the credential-level limit applies to it."
 		},
 		"capacityUsage": {
 			"title": "Capacity gate water level",
@@ -347,12 +362,12 @@
 			"allModels": "all models",
 			"tokens": "Tokens",
 			"requests": "Requests",
+			"noLimit": "no limit",
 			"window": "Window {{seconds}}s",
 			"sourceDefault": "Default",
 			"sourceProvider": "This provider",
 			"summary": "{{count}} budget(s) · {{engaged}} at threshold",
 			"groupKey": "Key {{name}}",
-			"groupNoKey": "No credential (per provider / model)",
 			"retryAfter": "Releases in about {{seconds}}s",
 			"key": "Key",
 			"limitSource": {
@@ -360,7 +375,26 @@
 				"key": "key override",
 				"key_model": "key × model override"
 			},
-			"updatedAt": "Updated at {{time}}"
+			"updatedAt": "Updated at {{time}}",
+			"column": {
+				"key": "Key",
+				"model": "Model",
+				"usage": "Usage / threshold",
+				"percent": "Real %",
+				"status": "Status",
+				"limitSource": "Limit source",
+				"remaining": "Remaining"
+			},
+			"statusNormal": "Normal",
+			"remainingOver": "{{amount}} over",
+			"dimensionTokens": "tokens",
+			"dimensionRequests": "requests",
+			"filterAboveOnly": "Only over threshold",
+			"filterAboveEmpty": "No budget is at or over its threshold right now.",
+			"groupByKey": "Group by key",
+			"legend": "Limit source: default limit = the provider-level budget; key override = capacity.key_limits[key]; key × model override = capacity.key_limits[key].models[model]. The most specific configured layer wins.",
+			"summaryUnlimited": "{{count}} budget(s) with no limit",
+			"statusEngaged": "Engaged"
 		},
 		"window": {
 			"label": "Statistics window",

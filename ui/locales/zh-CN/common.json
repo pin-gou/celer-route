@@ -335,7 +335,22 @@
 				"low": "置信度低",
 				"medium": "置信度中",
 				"high": "置信度高"
-			}
+			},
+			"intervalOnly": "仅区间，无点估计",
+			"rangeLabel": "观测区间：{{range}} 词元",
+			"rangeBoth": "[{{lower}} – {{upper}}]",
+			"rangeUpperOnly": "至多 {{upper}}",
+			"rangeLowerOnly": "至少 {{lower}}",
+			"windowConverted": "窗口换算：{{value}}/{{from}}s ≈ {{converted}}/{{to}}s",
+			"adoptScopeLabel": "写入层级",
+			"adoptScopeModel": "仅本模型（{{model}}）",
+			"adoptScopeAll": "该密钥的全部模型",
+			"targetProvider": "写入目标：提供商级预算",
+			"targetKey": "写入目标：密钥 {{key}}（全部模型）",
+			"targetKeyModel": "写入目标：密钥 {{key}} · 模型 {{model}}",
+			"diff": "{{from}} → {{to}}",
+			"diffUnset": "无上限",
+			"dropsModelOverride": "会同时删除 {{model}} 的按模型覆盖，使密钥级上限对它生效。"
 		},
 		"capacityUsage": {
 			"title": "闸门实时水位",
@@ -347,12 +362,12 @@
 			"allModels": "全部模型",
 			"tokens": "词元",
 			"requests": "请求",
+			"noLimit": "无上限",
 			"window": "窗口 {{seconds}} 秒",
 			"sourceDefault": "默认值",
 			"sourceProvider": "本提供商",
 			"summary": "{{count}} 份预算 · {{engaged}} 份已达阈值",
 			"groupKey": "密钥 {{name}}",
-			"groupNoKey": "未绑定密钥（按提供商 / 模型）",
 			"retryAfter": "约 {{seconds}} 秒后放行",
 			"key": "密钥",
 			"limitSource": {
@@ -360,7 +375,26 @@
 				"key": "密钥覆盖",
 				"key_model": "密钥 × 模型覆盖"
 			},
-			"updatedAt": "更新于 {{time}}"
+			"updatedAt": "更新于 {{time}}",
+			"column": {
+				"key": "密钥",
+				"model": "模型",
+				"usage": "用量 / 阈值",
+				"percent": "真实 %",
+				"status": "状态",
+				"limitSource": "上限来源",
+				"remaining": "剩余"
+			},
+			"statusNormal": "正常",
+			"remainingOver": "超出 {{amount}}",
+			"dimensionTokens": "词元",
+			"dimensionRequests": "请求",
+			"filterAboveOnly": "只看超阈值",
+			"filterAboveEmpty": "当前没有达到或超过阈值的预算。",
+			"groupByKey": "按密钥分组",
+			"legend": "上限来源：默认上限 = 提供商级预算；密钥覆盖 = capacity.key_limits[key]；密钥 × 模型覆盖 = capacity.key_limits[key].models[model]。生效时取已配置的最具体一层。",
+			"summaryUnlimited": "{{count}} 份预算没有上限",
+			"statusEngaged": "拦截中"
 		},
 		"window": {
 			"label": "统计窗口",
