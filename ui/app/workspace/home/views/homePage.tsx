@@ -1,25 +1,21 @@
 import { useOnboardingChecklist } from "@/hooks/useOnboardingChecklist";
-import { EndpointPanel } from "@/components/integrationPanel/EndpointPanel";
 import { Navigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import FreeTierRecommendationCard from "../components/freeTierRecommendationCard";
 import ProviderTopologyCard from "../components/providerTopologyCard";
+import QuickStartCard from "../components/quickStartCard";
 import SystemHealthCard from "../components/systemHealthCard";
 
-function resolveEndpoint(): string {
-	if (typeof window === "undefined") return "http://localhost:8080/v1";
-	return `${window.location.origin}/v1`;
-}
-
+/**
+ * Home is the "is everything wired up?" surface: health, providers, getting
+ * started. Usage analytics (tokens, cost, latency, rankings) live on the
+ * Dashboard — the two used to overlap, and the endpoint snippet used to appear
+ * in three places (here, onboarding, agent setup), which made it unclear which
+ * screen was the canonical one.
+ */
 export default function HomePage() {
 	const { t } = useTranslation("common");
 	const { isFirstTimeSetup, checklistReady } = useOnboardingChecklist({});
-	const [endpoint, setEndpoint] = useState<string>("http://localhost:8080/v1");
-
-	useEffect(() => {
-		setEndpoint(resolveEndpoint());
-	}, []);
 
 	// First-run gate: send users without an admin to the onboarding wizard.
 	if (checklistReady && isFirstTimeSetup) {
@@ -35,7 +31,7 @@ export default function HomePage() {
 			<SystemHealthCard />
 			<FreeTierRecommendationCard />
 			<ProviderTopologyCard />
-			<EndpointPanel endpointUrl={endpoint} variant="card" />
+			<QuickStartCard />
 		</div>
 	);
 }

@@ -28,15 +28,15 @@
 		"connectClientCta": "Connect AI client"
 	},
 	"nav": {
-		"home": "Home",
+		"overview": "Overview",
 		"observability": "Observability",
-		"models": "Models",
+		"setup": "Setup",
 		"mcpGateway": "MCP Gateway",
 		"plugins": "Plugins",
-		"governance": "Governance",
+		"accessControl": "Access Control",
 		"webhooks": "Webhooks",
 		"evals": "Evals",
-		"settings": "Settings",
+		"system": "System",
 		"dashboard": "Dashboard",
 		"llmLogs": "LLM Logs",
 		"timeline": "Timeline",
@@ -51,7 +51,7 @@
 		"pricingOverrides": "Pricing Overrides",
 		"modelSettings": "Model Settings",
 		"agentSetup": "Agent Setup",
-		"routing": "Routing",
+		"governance": "Governance",
 		"mcpCatalog": "MCP Catalog",
 		"mcpLibrary": "MCP Library",
 		"authSessions": "Auth Sessions",
@@ -65,7 +65,9 @@
 		"performanceTuning": "Performance Tuning",
 		"featureFlags": "Feature Flags",
 		"promptRepository": "Prompt Repository",
-		"skillsRepository": "Skills Repository"
+		"skillsRepository": "Skills Repository",
+		"modelLimits": "Model Limits",
+		"extensions": "Extensions"
 	},
 	"action": {
 		"save": "Save",
@@ -473,7 +475,20 @@
 		"setupIncomplete": "Setup checklist incomplete",
 		"setupStepsLeft": "{{n}} setup step(s) left. Not completing these steps keeps your celer-route setup vulnerable.",
 		"resumeSetup": "Resume setup",
-		"releaseAvailable": "{{name}} is now available."
+		"releaseAvailable": "{{name}} is now available.",
+		"collapseSection": "Collapse {{name}} section",
+		"expandSection": "Expand {{name}} section",
+		"expandAll": "Expand all",
+		"collapseAll": "Collapse all",
+		"noResults": "No match for \"{{query}}\"",
+		"noResultsHint": "Try a feature name, a page, or an English keyword.",
+		"settingsGroups": {
+			"access": "Access & Security",
+			"model": "Models & Pricing",
+			"runtime": "Runtime",
+			"client": "Client"
+		},
+		"permissionRequired": "You need permission to view this page"
 	},
 	"table": {
 		"toggleColumns": "Toggle Columns",
@@ -554,6 +569,29 @@
 		"firstRunGate": {
 			"loading": "Checking setup state…",
 			"redirecting": "Redirecting to first-time setup…"
+		}
+	},
+	"commandPalette": {
+		"title": "Command palette",
+		"description": "Search pages, providers, keys and recent requests",
+		"open": "Open the command palette",
+		"placeholder": "Search pages, providers, keys, requests…",
+		"empty": "No matching pages, providers or requests",
+		"hint": "Items you don't have access to are not listed.",
+		"groups": {
+			"navigation": "Navigation",
+			"providers": "Providers",
+			"keys": "API Keys",
+			"virtualKeys": "Virtual Keys",
+			"routingRules": "Routing Rules",
+			"plugins": "Plugins",
+			"logs": "Recent requests"
+		},
+		"hints": {
+			"enabled": "Enabled",
+			"disabled": "Disabled",
+			"models_one": "{{count}} model",
+			"models_other": "{{count}} models"
 		}
 	}
 }

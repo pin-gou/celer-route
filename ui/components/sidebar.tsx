@@ -1,37 +1,4 @@
-import {
-	ArrowUpRight,
-	BookOpenText,
-	Boxes,
-	BoxIcon,
-	ChartColumnBig,
-	ChevronsLeftRightEllipsis,
-	Flag,
-	FlaskConical,
-	FolderGit,
-	GitCompareArrows,
-	Globe,
-	Home as HomeIcon,
-	KeyRound,
-	Landmark,
-	LayoutGrid,
-	LogOut,
-	Logs,
-	History,
-	Network,
-	PanelLeftClose,
-	PanelLeftOpen,
-	Plug,
-	Puzzle,
-	Search,
-	Settings,
-	Settings2Icon,
-	ShieldCheck,
-	SlidersHorizontal,
-	Telescope,
-	Terminal,
-	Wallet,
-	Webhook,
-} from "lucide-react";
+import { ArrowUpRight, ChevronsDownUp, ChevronsUpDown, Globe, LogOut, PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
 
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
@@ -50,15 +17,18 @@ import {
 } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HIDDEN_UNTIL_NAV_COOKIE, REMIND_LATER_COOKIE, useOnboardingChecklist } from "@/hooks/useOnboardingChecklist";
+import { useNavItems } from "@/hooks/useNavItems";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import { useBranding } from "@/lib/hooks/useBranding";
+import { openCommandPalette } from "@/lib/navigation/commandPalette";
+import { normalizeSearchText, sidebarItemMatches } from "@/lib/navigation/search";
+import { getSidebarItemHref, groupKeyOf, type SettingsGroupKey, type SidebarItem } from "@/lib/navigation/types";
 import { useGetCoreConfigQuery, useGetLatestReleaseQuery, useGetVersionQuery, useLogoutMutation } from "@/lib/store";
-import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
 import { GithubLogoIcon } from "@phosphor-icons/react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import { useTheme } from "next-themes";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, Fragment } from "react";
 import { useCookies } from "react-cookie";
 import { useTranslation } from "react-i18next";
 import { LanguageSwitcher } from "./LanguageSwitcher/LanguageSwitcher";
@@ -70,27 +40,6 @@ import { PromoCardStack } from "./ui/promoCardStack";
 // for a day — separate from the widget's own hidden/snoozed cookies, so it
 // doesn't affect whether the floating widget itself reappears on next nav.
 const ONBOARDING_CARD_DISMISSED_COOKIE = "bifrost_onboarding_card_dismissed";
-
-// Custom MCP Icon Component
-const MCPIcon = ({ className }: { className?: string }) => (
-	<svg
-		className={className}
-		fill="currentColor"
-		fillRule="evenodd"
-		height="1em"
-		style={{ flex: "none", lineHeight: 1 }}
-		viewBox="0 0 24 24"
-		width="1em"
-		xmlns="http://www.w3.org/2000/svg"
-		aria-label="MCP clients icon"
-	>
-		<title>MCP clients icon</title>
-		<path d="M15.688 2.343a2.588 2.588 0 00-3.61 0l-9.626 9.44a.863.863 0 01-1.203 0 .823.823 0 010-1.18l9.626-9.44a4.313 4.313 0 016.016 0 4.116 4.116 0 011.204 3.54 4.3 4.3 0 013.609 1.18l.05.05a4.115 4.115 0 010 5.9l-8.706 8.537a.274.274 0 000 .393l1.788 1.754a.823.823 0 010 1.18.863.863 0 01-1.203 0l-1.788-1.753a1.92 1.92 0 010-2.754l8.706-8.538a2.47 2.47 0 000-3.54l-.05-.049a2.588 2.588 0 00-3.607-.003l-7.172 7.034-.002.002-.098.097a.863.863 0 01-1.204 0 .823.823 0 010-1.18l7.273-7.133a2.47 2.47 0 00-.003-3.537z" />
-		<path d="M14.485 4.703a.823.823 0 000-1.18.863.863 0 00-1.204 0l-7.119 6.982a4.115 4.115 0 000 5.9 4.314 4.314 0 006.016 0l7.12-6.982a.823.823 0 000-1.18.863.863 0 00-1.204 0l-7.119 6.982a2.588 2.588 0 01-3.61 0 2.47 2.47 0 010-3.54l7.12-6.982z" />
-	</svg>
-);
-
-// Main navigation items
 
 // External links
 const externalLinks = [
@@ -105,25 +54,6 @@ const externalLinks = [
 		icon: GithubLogoIcon,
 	},
 ];
-
-// Sidebar item interface
-interface SidebarItem {
-	title: string;
-	url: string;
-	icon: React.ComponentType<{ className?: string }>;
-	description: string;
-	isAllowed?: boolean;
-	hasAccess: boolean;
-	subItems?: SidebarItem[];
-	tag?: string;
-	new?: boolean;
-	isExternal?: boolean;
-	queryParam?: string; // Optional: for tab-based subitems (e.g., "client-settings")
-}
-
-const getSidebarItemHref = (item: Pick<SidebarItem, "url" | "queryParam">) => {
-	return item.queryParam ? `${item.url}?tab=${item.queryParam}` : item.url;
-};
 
 const slug = (s: string) => s.toLowerCase().replace(/\s+/g, "-");
 
@@ -159,6 +89,7 @@ const SidebarItemView = ({
 	isSidebarCollapsed,
 	expandSidebar,
 	highlightedUrl,
+	onToggleParent,
 }: {
 	item: SidebarItem;
 	isActive: boolean;
@@ -171,8 +102,12 @@ const SidebarItemView = ({
 	isSidebarCollapsed: boolean;
 	expandSidebar: () => void;
 	highlightedUrl?: string;
+	onToggleParent: (key: string) => void;
 }) => {
 	const [flyoutOpen, setFlyoutOpen] = useState(false);
+	const { t } = useTranslation("common");
+	const notPermittedLabel = t("sidebar.permissionRequired");
+	const groupHeading = (key: SettingsGroupKey) => t(`sidebar.settingsGroups.${key}`);
 	const flyoutCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const openFlyout = () => {
 		if (flyoutCloseTimer.current) clearTimeout(flyoutCloseTimer.current);
@@ -206,20 +141,27 @@ const SidebarItemView = ({
 		item.subItems?.some((subItem) => {
 			return isRouteMatch(subItem.url);
 		});
-
-	const handleClick = (e: React.MouseEvent) => {
-		if (hasSubItems && item.hasAccess) {
-			e.preventDefault();
-			// If sidebar is collapsed, expand it first then toggle the submenu
-			if (isSidebarCollapsed) {
-				expandSidebar();
-				// Small delay to allow sidebar to expand before toggling submenu
-				setTimeout(() => {
-					if (onToggle) onToggle();
-				}, 100);
-			} else if (onToggle) {
-				onToggle();
-			}
+	// Parents are real destinations too: clicking the label navigates to the
+	// section's first sub-route (or the parent URL), while the chevron on the
+	// right is the only thing that toggles the sub-tree. Previously the whole
+	// row was a toggle, so users who expected "click parent → open section
+	// overview" got nothing.
+	const parentHref = item.subItems?.find((sub) => sub.hasAccess !== false)?.url ?? item.url;
+	const clickTimeExpanded = useRef(isExpanded);
+	clickTimeExpanded.current = isExpanded;
+	const handleToggleClick = (e: React.MouseEvent) => {
+		e.preventDefault();
+		e.stopPropagation();
+		if (!item.hasAccess) return;
+		// If sidebar is collapsed, expand it first then toggle the submenu
+		if (isSidebarCollapsed) {
+			expandSidebar();
+			// Small delay to allow sidebar to expand before toggling submenu
+			setTimeout(() => {
+				if (onToggle) onToggle();
+			}, 100);
+		} else if (onToggle) {
+			onToggle();
 		}
 	};
 
@@ -235,25 +177,79 @@ const SidebarItemView = ({
 					: "hover:bg-destructive/5 hover:text-muted-foreground text-muted-foreground cursor-not-allowed border-transparent"
 	} `;
 
+	const groupHeadingKey = (sub: SidebarItem, index: number): SettingsGroupKey | null => {
+		const key = groupKeyOf(sub.group);
+		if (!key) return null;
+		const prev = index > 0 ? item.subItems?.[index - 1] : undefined;
+		return key === groupKeyOf(prev?.group) ? null : key;
+	};
+
+	const renderSubItem = (subItem: SidebarItem) => {
+		const baseHref = getSidebarItemHref(subItem);
+		const href = preserveTimeFilters(baseHref, subItem.url, pathname, search);
+		const isSubItemActive = subItem.queryParam ? pathname === subItem.url : isRouteMatch(subItem.url);
+		const SubItemIcon = subItem.icon;
+		const subSlug = slug(subItem.title);
+		const inner = (
+			<div className="flex items-center gap-2">
+				{SubItemIcon && <SubItemIcon className={`h-3.5 w-3.5 ${isSubItemActive ? "text-primary" : "text-muted-foreground"}`} />}
+				<span className={`text-sm ${isSubItemActive ? "text-primary font-medium" : "text-slate-500 dark:text-zinc-400"}`}>
+					{subItem.title}
+				</span>
+				{subItem.tag && (
+					<Badge variant="secondary" className="text-muted-foreground ml-auto text-xs">
+						{subItem.tag}
+					</Badge>
+				)}
+			</div>
+		);
+		return (
+			<div key={subItem.title} data-testid={`sidebar-flyout-subitem-${subSlug}`} onClick={() => setFlyoutOpen(false)}>
+				{subItem.hasAccess === false ? (
+					<div
+						data-testid={`sidebar-subitem-disabled-${subSlug}`}
+						title={notPermittedLabel}
+						className="text-muted-foreground hover:bg-destructive/5 flex h-7 cursor-not-allowed items-center rounded-sm px-2 opacity-60"
+					>
+						{inner}
+					</div>
+				) : (
+					<Link
+						to={href}
+						preload="intent"
+						data-testid={`sidebar-subitem-link-${subSlug}`}
+						data-nav-url={href}
+						data-nav-subitem="true"
+						className={`flex h-7 items-center rounded-sm px-2 ${isSubItemActive ? "bg-sidebar-accent" : "hover:bg-sidebar-accent"}`}
+					>
+						{inner}
+					</Link>
+				)}
+			</div>
+		);
+	};
+
+	// Collapsed (icon rail) state: an unreachable page shouldn't open a flyout
+	// with nothing clickable in it, so the row stays a tooltipped marker.
+	const parentTooltip = !item.hasAccess ? notPermittedLabel : isSidebarCollapsed ? undefined : item.title;
+	// The row itself must not be a button: it wraps a <Link> and a toggle
+	// <button>, and nesting either inside a <button> is invalid HTML (and turns
+	// the accessible name into "模型 折叠「模型」" for every screen reader).
+	const parentRowClassName = buttonClassName.replace("h-7.5", "h-7.5 flex");
+
+	// Leaf rows (single destination). Parents render their own label + chevron.
 	const innerContent = (
 		<div className="flex w-full items-center justify-between">
 			<div className="flex w-full items-center gap-2">
-				<item.icon className={`h-4 w-4 shrink-0 ${isActive || isAnySubItemActive ? "text-primary" : "text-muted-foreground"}`} />
-				<span className={`text-sm group-data-[collapsible=icon]:hidden ${isActive || isAnySubItemActive ? "font-medium" : "font-normal"}`}>
-					{item.title}
-				</span>
+				<item.icon className={`h-4 w-4 shrink-0 ${isActive ? "text-primary" : "text-muted-foreground"}`} />
+				<span className={`text-sm group-data-[collapsible=icon]:hidden ${isActive ? "font-medium" : "font-normal"}`}>{item.title}</span>
 				{item.tag && (
 					<Badge variant="secondary" className="text-muted-foreground ml-auto text-xs group-data-[collapsible=icon]:hidden">
 						{item.tag}
 					</Badge>
 				)}
 			</div>
-			{hasSubItems && (
-				<ChevronRight
-					className={`h-4 w-4 transition-transform duration-200 group-data-[collapsible=icon]:hidden ${isExpanded ? "rotate-90" : ""}`}
-				/>
-			)}
-			{!hasSubItems && item.url === "/logs" && isWebSocketConnected && (
+			{!hasSubItems && isWebSocketConnected && item.url === "/workspace/logs" && (
 				<div className="h-2 w-2 animate-pulse rounded-full bg-green-800 dark:bg-green-200" />
 			)}
 			{isExternal && <ArrowUpRight className="text-muted-foreground h-4 w-4 group-data-[collapsible=icon]:hidden" size={16} />}
@@ -261,25 +257,79 @@ const SidebarItemView = ({
 	);
 
 	// Render strategy:
-	//   - Items with sub-items: <button> (toggle, not navigation)
+	//   - Items with sub-items: label part is a <Link> to the section landing
+	//     route; the trailing chevron is a real expand/collapse <button>
 	//   - Leaf items, no access: <button> (disabled-style, non-clickable)
 	//   - Leaf items, external:  <a target="_blank">
 	//   - Leaf items, internal:  TanStack <Link> with preload-on-hover
 	let menuButton: React.ReactNode;
 	if (hasSubItems) {
 		menuButton = (
-			<SidebarMenuButton
-				tooltip={isSidebarCollapsed ? undefined : item.title}
-				className={buttonClassName}
-				onClick={handleClick}
+			<div
+				role="presentation"
+				className={parentRowClassName}
 				data-testid={`sidebar-item-btn-${slug(item.title)}`}
+				// Popovers/tooltips key off the surrounding menu button normally;
+				// this row is a plain container now, so pass the label explicitly.
+				aria-label={item.title}
 			>
-				{innerContent}
-			</SidebarMenuButton>
+				{item.hasAccess ? (
+					<Link
+						to={parentHref}
+						preload="intent"
+						title={isSidebarCollapsed ? item.title : undefined}
+						data-nav-url={parentHref}
+						data-nav-section-link="true"
+						className="flex min-w-0 flex-1 items-center gap-2 group-data-[collapsible=icon]:justify-center"
+						onClick={() => {
+							// Navigating a collapsed rail to a parent first unfurls it —
+							// the sub-tree is the only way to see where you landed.
+							if (isSidebarCollapsed) expandSidebar();
+							// Landing on the section while it is already open would
+							// otherwise feel like a dead click; collapse it so the user
+							// gets visible feedback.
+							if (clickTimeExpanded.current && parentHref === pathname) onToggleParent(item.url);
+						}}
+					>
+						<item.icon className={`h-4 w-4 shrink-0 ${isActive || isAnySubItemActive ? "text-primary" : "text-muted-foreground"}`} />
+						<span
+							className={`text-sm group-data-[collapsible=icon]:hidden ${isActive || isAnySubItemActive ? "font-medium" : "font-normal"}`}
+						>
+							{item.title}
+						</span>
+					</Link>
+				) : (
+					<span className="flex min-w-0 flex-1 items-center gap-2 group-data-[collapsible=icon]:justify-center">
+						<item.icon className="text-muted-foreground h-4 w-4 shrink-0" />
+						<span className="text-sm group-data-[collapsible=icon]:hidden">{item.title}</span>
+					</span>
+				)}
+				{item.tag && (
+					<Badge variant="secondary" className="text-muted-foreground ml-auto text-xs group-data-[collapsible=icon]:hidden">
+						{item.tag}
+					</Badge>
+				)}
+				{item.hasAccess && (
+					<button
+						type="button"
+						onClick={handleToggleClick}
+						aria-expanded={!!isExpanded}
+						aria-label={isExpanded ? t("sidebar.collapseSection", { name: item.title }) : t("sidebar.expandSection", { name: item.title })}
+						data-testid={`sidebar-item-toggle-${slug(item.title)}`}
+						// Stable, locale-independent handle: the section's own url.
+						// Test ids below are slugged from the *translated* title, so
+						// they change with the language — this one does not.
+						data-nav-url={parentHref}
+						className="text-muted-foreground hover:text-foreground hover:bg-sidebar-border/60 -mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-sm transition-colors group-data-[collapsible=icon]:hidden"
+					>
+						<ChevronRight className={`h-4 w-4 transition-transform duration-200 ${isExpanded ? "rotate-90" : ""}`} />
+					</button>
+				)}
+			</div>
 		);
 	} else if (!item.hasAccess) {
 		menuButton = (
-			<SidebarMenuButton tooltip={item.title} data-nav-url={item.url} className={buttonClassName}>
+			<SidebarMenuButton tooltip={notPermittedLabel} data-nav-url={item.url} className={buttonClassName}>
 				{innerContent}
 			</SidebarMenuButton>
 		);
@@ -314,7 +364,7 @@ const SidebarItemView = ({
 
 	return (
 		<SidebarMenuItem key={item.title}>
-			{isSidebarCollapsed && hasSubItems ? (
+			{isSidebarCollapsed && hasSubItems && item.hasAccess ? (
 				<Popover open={flyoutOpen} onOpenChange={setFlyoutOpen}>
 					<PopoverTrigger asChild onMouseEnter={openFlyout} onMouseLeave={closeFlyout}>
 						<div data-testid={`sidebar-flyout-trigger-${slug(item.title)}`}>{menuButton}</div>
@@ -323,53 +373,32 @@ const SidebarItemView = ({
 						side="right"
 						align="start"
 						sideOffset={8}
-						className="w-48 p-1"
+						className="w-52 p-1"
 						onMouseEnter={openFlyout}
 						onMouseLeave={closeFlyout}
 						data-testid={`sidebar-flyout-content-${slug(item.title)}`}
 					>
-						<div className="text-muted-foreground px-2 py-1.5 text-xs font-medium">{item.title}</div>
-						{item.subItems?.map((subItem) => {
-							const baseHref = getSidebarItemHref(subItem);
-							const href = preserveTimeFilters(baseHref, subItem.url, pathname, search);
-							const isSubItemActive = subItem.queryParam ? pathname === subItem.url : isRouteMatch(subItem.url);
-							const SubItemIcon = subItem.icon;
-							const subSlug = slug(subItem.title);
-							const inner = (
-								<div className="flex items-center gap-2">
-									{SubItemIcon && <SubItemIcon className={`h-3.5 w-3.5 ${isSubItemActive ? "text-primary" : "text-muted-foreground"}`} />}
-									<span className={`text-sm ${isSubItemActive ? "text-primary font-medium" : "text-slate-500 dark:text-zinc-400"}`}>
-										{subItem.title}
-									</span>
-									{subItem.tag && (
-										<Badge variant="secondary" className="text-muted-foreground ml-auto text-xs">
-											{subItem.tag}
-										</Badge>
-									)}
-								</div>
-							);
-							return (
-								<div key={subItem.title} data-testid={`sidebar-flyout-subitem-${subSlug}`} onClick={() => setFlyoutOpen(false)}>
-									{subItem.hasAccess === false ? (
-										<div
-											data-testid={`sidebar-subitem-disabled-${subSlug}`}
-											className="text-muted-foreground hover:bg-destructive/5 flex h-7 cursor-not-allowed items-center rounded-sm px-2"
-										>
-											{inner}
-										</div>
-									) : (
-										<Link
-											to={href}
-											preload="intent"
-											data-testid={`sidebar-subitem-link-${subSlug}`}
-											className={`flex h-7 items-center rounded-sm px-2 ${isSubItemActive ? "bg-sidebar-accent" : "hover:bg-sidebar-accent"}`}
-										>
-											{inner}
-										</Link>
-									)}
-								</div>
-							);
-						})}
+						<Link
+							to={parentHref}
+							preload="intent"
+							onClick={() => setFlyoutOpen(false)}
+							className="text-muted-foreground hover:text-foreground block rounded-sm px-2 py-1.5 text-xs font-medium"
+						>
+							{item.title}
+						</Link>
+						{item.subItems?.map((subItem, index) => (
+							<Fragment key={subItem.title}>
+								{groupHeadingKey(subItem, index) && (
+									<div
+										data-testid={`sidebar-flyout-group-${groupHeadingKey(subItem, index)}`}
+										className="text-muted-foreground/70 mt-1 border-t px-2 pt-2 pb-1 text-[11px] font-medium tracking-wide uppercase"
+									>
+										{groupHeading(groupHeadingKey(subItem, index)!)}
+									</div>
+								)}
+								{renderSubItem(subItem)}
+							</Fragment>
+						))}
 					</PopoverContent>
 				</Popover>
 			) : (
@@ -377,7 +406,7 @@ const SidebarItemView = ({
 			)}
 			{hasSubItems && isExpanded && (
 				<SidebarMenuSub className="border-sidebar-border mt-1 ml-4 space-y-0.5 border-l pl-2">
-					{item.subItems?.map((subItem: SidebarItem) => {
+					{item.subItems?.map((subItem: SidebarItem, index: number) => {
 						const baseHref = getSidebarItemHref(subItem);
 						const subItemHref = preserveTimeFilters(baseHref, subItem.url, pathname, search);
 						// For query param based subitems, check if tab matches
@@ -390,7 +419,7 @@ const SidebarItemView = ({
 								: isSubItemActive
 									? "bg-sidebar-accent text-primary font-medium"
 									: subItem.hasAccess === false
-										? "hover:bg-destructive/5 hover:text-muted-foreground text-muted-foreground cursor-not-allowed border-transparent"
+										? "hover:bg-destructive/5 hover:text-muted-foreground text-muted-foreground cursor-not-allowed border-transparent opacity-60"
 										: "hover:bg-sidebar-accent hover:text-accent-foreground text-slate-500 dark:text-zinc-400"
 						}`;
 						const subInner = (
@@ -405,28 +434,41 @@ const SidebarItemView = ({
 							</div>
 						);
 						return (
-							<SidebarMenuSubItem key={subItem.title}>
-								{subItem.hasAccess === false ? (
-									<SidebarMenuSubButton
-										data-nav-url={subItemHref}
-										data-testid={`sidebar-subitem-disabled-${slug(subItem.title)}`}
-										className={subItemClassName}
+							<Fragment key={subItem.title}>
+								{groupHeadingKey(subItem, index) && (
+									<li
+										data-testid={`sidebar-subitem-group-${groupHeadingKey(subItem, index)}`}
+										className="text-muted-foreground/70 list-none pt-2 pb-1 pl-2 text-[11px] font-medium tracking-wide uppercase"
 									>
-										{subInner}
-									</SidebarMenuSubButton>
-								) : (
-									<SidebarMenuSubButton asChild className={subItemClassName}>
-										<Link
-											to={subItemHref}
-											preload="intent"
+										{groupHeading(groupHeadingKey(subItem, index)!)}
+									</li>
+								)}
+								<SidebarMenuSubItem>
+									{subItem.hasAccess === false ? (
+										<SidebarMenuSubButton
 											data-nav-url={subItemHref}
-											data-testid={`sidebar-subitem-link-${slug(subItem.title)}`}
+											data-nav-subitem="true"
+											data-testid={`sidebar-subitem-disabled-${slug(subItem.title)}`}
+											title={notPermittedLabel}
+											className={subItemClassName}
 										>
 											{subInner}
-										</Link>
-									</SidebarMenuSubButton>
-								)}
-							</SidebarMenuSubItem>
+										</SidebarMenuSubButton>
+									) : (
+										<SidebarMenuSubButton asChild className={subItemClassName}>
+											<Link
+												to={subItemHref}
+												preload="intent"
+												data-nav-url={subItemHref}
+												data-nav-subitem="true"
+												data-testid={`sidebar-subitem-link-${slug(subItem.title)}`}
+											>
+												{subInner}
+											</Link>
+										</SidebarMenuSubButton>
+									)}
+								</SidebarMenuSubItem>
+							</Fragment>
 						);
 					})}
 				</SidebarMenuSub>
@@ -482,7 +524,7 @@ export default function AppSidebar() {
 	// Wrapper that accepts arbitrary string URLs (TanStack Router's `to` is
 	// strictly typed, but our sidebar items come from a runtime config).
 	const navigate = useCallback((url: string) => tsNavigate({ to: url as string }), [tsNavigate]);
-	const { state: sidebarState, toggleSidebar } = useSidebar();
+	const { state: sidebarState, toggleSidebar, setOpen: setSidebarOpen } = useSidebar();
 	const [mounted, setMounted] = useState(false);
 	const [expandedItems, setExpandedItems] = useState<Set<string>>(new Set());
 	const [areCardsEmpty, setAreCardsEmpty] = useState(false);
@@ -494,13 +536,6 @@ export default function AppSidebar() {
 	const { data: latestRelease } = useGetLatestReleaseQuery(undefined, {
 		skip: !mounted, // Only fetch after component is mounted
 	});
-	const hasLogsAccess = useRbac(RbacResource.Logs, RbacOperation.View);
-	const hasDashboardAccess = useRbac(RbacResource.Dashboard, RbacOperation.View);
-	const hasModelProvidersAccess = useRbac(RbacResource.ModelProvider, RbacOperation.View);
-	const hasPluginsAccess = useRbac(RbacResource.Plugins, RbacOperation.View);
-	const hasRoutingRulesAccess = useRbac(RbacResource.RoutingRules, RbacOperation.View);
-	const hasSettingsAccess = useRbac(RbacResource.Settings, RbacOperation.View);
-	const hasVirtualKeysAccess = useRbac(RbacResource.VirtualKeys, RbacOperation.View);
 	const { data: coreConfig } = useGetCoreConfigQuery({});
 	const isDbConnected = coreConfig?.is_db_connected ?? false;
 	const envLabel = coreConfig?.env_label ?? null;
@@ -529,318 +564,44 @@ export default function AppSidebar() {
 		removeCookie(REMIND_LATER_COOKIE, { path: "/" });
 	}, [removeCookie]);
 
-	const items = useMemo(
-		() => [
-			{
-				title: t("nav.home"),
-				url: "/workspace/home",
-				icon: HomeIcon,
-				description: "Home",
-				hasAccess: true,
-			},
-			{
-				title: t("nav.models"),
-				url: "/workspace/providers",
-				icon: BoxIcon,
-				description: "Configure models",
-				hasAccess: true,
-				subItems: [
-					{
-						title: t("nav.modelProviders"),
-						url: "/workspace/providers",
-						icon: Boxes,
-						description: "Configure models",
-						hasAccess: hasModelProvidersAccess,
-					},
-					{
-						title: t("nav.modelCatalog"),
-						url: "/workspace/model-catalog",
-						icon: LayoutGrid,
-						description: "Overview of providers, keys, and usage",
-						hasAccess: hasModelProvidersAccess,
-					},
-					{
-						title: t("nav.agentSetup"),
-						url: "/workspace/agent-setup",
-						icon: Terminal,
-						description: "Connect an AI client",
-						hasAccess: hasModelProvidersAccess,
-					},
-				],
-			},
-			{
-				title: t("nav.routing"),
-				url: "/workspace/routing-rules",
-				icon: Network,
-				description: "Route configuration",
-				hasAccess: true,
-				subItems: [
-					{
-						title: t("nav.routingRules"),
-						url: "/workspace/routing-rules",
-						icon: Network,
-						description: "Intelligent routing rules",
-						hasAccess: hasRoutingRulesAccess,
-					},
-					{
-						title: t("nav.complexityRouter"),
-						url: "/workspace/complexity-router",
-						icon: GitCompareArrows,
-						description: "Complexity tier routing",
-						hasAccess: hasRoutingRulesAccess,
-					},
-				],
-			},
-			{
-				title: t("nav.observability"),
-				url: "/workspace/logs",
-				icon: Telescope,
-				description: "Request logs & monitoring",
-				hasAccess: hasLogsAccess,
-				subItems: [
-					{
-						title: t("nav.dashboard"),
-						url: "/workspace/dashboard",
-						icon: ChartColumnBig,
-						description: "Dashboard",
-						hasAccess: hasDashboardAccess,
-					},
-					{
-						title: t("nav.llmLogs"),
-						url: "/workspace/logs",
-						icon: Logs,
-						description: "LLM request logs & monitoring",
-						hasAccess: hasLogsAccess,
-					},
-					{
-						title: t("nav.timeline"),
-						url: "/workspace/logs/timeline",
-						icon: History,
-						description: "Request timeline & Gantt chart",
-						hasAccess: hasLogsAccess,
-					},
-					{
-						title: t("nav.mcpLogs"),
-						url: "/workspace/mcp-logs",
-						icon: MCPIcon,
-						description: "MCP tool execution logs",
-						hasAccess: false, // hidden
-					},
-					{
-						title: t("nav.connectors"),
-						url: "/workspace/observability",
-						icon: ChevronsLeftRightEllipsis,
-						description: "Log connectors",
-						hasAccess: false, // hidden
-					},
-				],
-			},
-			{
-				title: t("nav.mcpGateway"),
-				icon: MCPIcon,
-				description: "MCP configuration",
-				url: "/workspace/mcp-gateway",
-				hasAccess: false, // hidden
-				subItems: [
-					{
-						title: t("nav.mcpCatalog"),
-						url: "/workspace/mcp-registry",
-						icon: LayoutGrid,
-						description: "MCP tool catalog",
-						hasAccess: false, // hidden
-					},
-					{
-						title: t("nav.mcpLibrary"),
-						url: "/workspace/mcp-registry/library",
-						icon: Boxes,
-						description: "Install curated MCP servers",
-						hasAccess: false, // hidden
-					},
-					{
-						title: t("nav.authSessions"),
-						url: "/workspace/mcp-sessions",
-						icon: KeyRound,
-						description: "Per-user OAuth sessions",
-						hasAccess: false, // hidden
-					},
-					{
-						title: t("nav.oauthGrants"),
-						url: "/workspace/oauth-grants",
-						icon: ShieldCheck,
-						description: "Downstream OAuth grants",
-						hasAccess: false, // hidden
-					},
-					{
-						title: t("nav.mcpSettings"),
-						url: "/workspace/mcp-settings",
-						icon: Settings,
-						description: "MCP configuration",
-						hasAccess: false, // hidden
-					},
-				],
-			},
-			{
-				title: t("nav.plugins"),
-				url: "/workspace/plugins",
-				icon: Puzzle,
-				description: "Manage custom plugins",
-				hasAccess: hasPluginsAccess,
-			},
-			{
-				title: t("nav.governance"),
-				url: "/workspace/governance",
-				icon: Landmark,
-				description: "Virtual keys & access",
-				hasAccess: false, // hidden
-				subItems: [
-					{
-						title: t("nav.virtualKeys"),
-						url: "/workspace/governance/virtual-keys",
-						icon: KeyRound,
-						description: "Manage virtual keys & access",
-						hasAccess: false, // hidden
-					},
-				],
-			},
-			{
-				title: t("nav.webhooks"),
-				url: "/workspace/webhooks",
-				icon: Webhook,
-				description: "Async job webhook endpoints",
-				hasAccess: false, // hidden
-			},
-			...(isDbConnected
-				? [
-						{
-							title: t("nav.promptRepository"),
-							url: "/workspace/prompt-repo",
-							icon: FolderGit,
-							description: "Prompt repository",
-							hasAccess: false, // hidden
-						},
-						{
-							title: t("nav.skillsRepository"),
-							url: "/workspace/skills-repo",
-							icon: BookOpenText,
-							description: "Skills repository",
-							hasAccess: false, // hidden
-						},
-					]
-				: []),
-			{
-				title: t("nav.evals"),
-				url: "https://www.getmaxim.ai",
-				icon: FlaskConical,
-				isExternal: true,
-				description: "Evaluations",
-				hasAccess: false, // hidden
-			},
-			{
-				title: t("nav.settings"),
-				url: "/workspace/config",
-				icon: Settings2Icon,
-				description: "celer-route settings",
-				hasAccess: hasSettingsAccess,
-				subItems: [
-					{
-						title: t("nav.virtualKeys"),
-						url: "/workspace/config/api-keys",
-						icon: KeyRound,
-						description: "Manage virtual keys & access",
-						hasAccess: hasVirtualKeysAccess,
-					},
-					{
-						title: t("nav.security"),
-						url: "/workspace/config/security",
-						icon: ShieldCheck,
-						description: "Security settings",
-						hasAccess: hasSettingsAccess,
-					},
-					{
-						title: t("nav.modelSettings"),
-						url: "/workspace/custom-pricing",
-						icon: Settings,
-						description: "Model and routing configuration",
-						hasAccess: hasSettingsAccess,
-					},
-					{
-						title: t("nav.logsSettings"),
-						url: "/workspace/config/logging",
-						icon: Settings,
-						description: "Logs configuration",
-						hasAccess: hasSettingsAccess,
-					},
-					{
-						title: t("nav.clientSettings"),
-						url: "/workspace/config/client-settings",
-						icon: Settings,
-						description: "Client configuration settings",
-						hasAccess: hasSettingsAccess,
-					},
-					{
-						title: t("nav.compatibility"),
-						url: "/workspace/config/compatibility",
-						icon: Plug,
-						description: "Compatibility conversion settings",
-						hasAccess: hasSettingsAccess,
-					},
-					{
-						title: t("nav.featureFlags"),
-						url: "/workspace/config/feature-flags",
-						icon: Flag,
-						description: "Toggle feature flags",
-						hasAccess: false, // hidden
-					},
-				],
-			},
-		],
-		[
-			hasLogsAccess,
-			hasVirtualKeysAccess,
-			hasDashboardAccess,
-			hasModelProvidersAccess,
-			hasPluginsAccess,
-			hasRoutingRulesAccess,
-			hasSettingsAccess,
-			isDbConnected,
-			t,
-		],
-	);
-
-	const accessibleItems: SidebarItem[] = useMemo(() => {
-		return items
-			.map((item) => {
-				const hadSubItems = !!item.subItems?.length;
-				if (hadSubItems) {
-					const visibleSubItems = item.subItems!.filter((sub) => sub.hasAccess !== false);
-					if (visibleSubItems.length === 0) return null;
-					return { ...item, subItems: visibleSubItems, hasAccess: true };
-				}
-				if (item.hasAccess === false) return null;
-				return item;
-			})
-			.filter(Boolean) as SidebarItem[];
-	}, [items]);
+	// The navigation tree is shared with the global command palette so both
+	// surfaces describe the same pages, in the same words.
+	const { items, accessibleItems } = useNavItems();
 
 	const filteredItems: SidebarItem[] = useMemo(() => {
-		const query = searchQuery.trim().toLowerCase();
+		const query = normalizeSearchText(searchQuery);
 		if (!query) return accessibleItems;
 
-		return accessibleItems
-			.map((item) => {
-				const parentMatches = item.title.toLowerCase().includes(query);
-				if (parentMatches) return item;
+		const matched: SidebarItem[] = [];
+		for (const item of accessibleItems) {
+			if (sidebarItemMatches(item, query)) {
+				matched.push(item);
+				continue;
+			}
+			if (!item.subItems) continue;
+			const matchingSubItems = item.subItems.filter((sub) => sidebarItemMatches(sub, query));
+			if (matchingSubItems.length > 0) matched.push({ ...item, subItems: matchingSubItems });
+		}
 
-				if (item.subItems) {
-					const matchingSubItems = item.subItems.filter((sub) => sub.title.toLowerCase().includes(query));
-					if (matchingSubItems.length > 0) {
-						return { ...item, subItems: matchingSubItems };
-					}
+		// No match at all: reveal the denied entries whose label matched, so a
+		// search tells the user "this exists, you just lack the permission"
+		// instead of returning a blank sidebar.
+		if (matched.length === 0) {
+			for (const item of items) {
+				if (item.hidden) continue;
+				const deniedSubItems = (item.subItems ?? []).filter(
+					(sub) => !sub.hidden && sub.hasAccess === false && sidebarItemMatches(sub, query),
+				);
+				if (deniedSubItems.length > 0) {
+					matched.push({ ...item, hasAccess: true, subItems: deniedSubItems.map((sub) => ({ ...sub, hasAccess: false })) });
+				} else if (item.hasAccess === false && !item.subItems?.length && sidebarItemMatches(item, query)) {
+					matched.push(item);
 				}
-				return null;
-			})
-			.filter(Boolean) as SidebarItem[];
-	}, [accessibleItems, searchQuery]);
+			}
+		}
+
+		return matched;
+	}, [accessibleItems, items, searchQuery]);
 
 	const { data: version } = useGetVersionQuery();
 	const { resolvedTheme } = useTheme();
@@ -862,21 +623,48 @@ export default function AppSidebar() {
 		setMounted(true);
 	}, []);
 
-	// Expand all parent items with subitems by default on initial load
-	const initialExpandRef = useRef(false);
+	// Expansion state is remembered across reloads, but only after the user has
+	// touched it — a fresh install still opens everything so the whole surface
+	// is discoverable on day one.
+	const EXPANDED_STORAGE_KEY = "bifrost.sidebar.expanded.v2";
+	const expandedRestoredRef = useRef(false);
 	useEffect(() => {
-		if (initialExpandRef.current) return;
-		initialExpandRef.current = true;
-		setExpandedItems((prev) => {
-			const next = new Set(prev);
-			items.forEach((item) => {
-				if (item.subItems?.length) {
-					next.add(item.title);
+		if (expandedRestoredRef.current || typeof window === "undefined") return;
+		expandedRestoredRef.current = true;
+		let stored: string | null = null;
+		try {
+			stored = window.localStorage.getItem(EXPANDED_STORAGE_KEY);
+		} catch {
+			stored = null;
+		}
+		// The first paint seeds every section (below) before this effect runs, so
+		// anything missing from `stored` was collapsed by the user — an empty
+		// array means "all collapsed", not "nothing saved yet".
+		if (stored !== null) {
+			try {
+				const parsed = JSON.parse(stored);
+				if (Array.isArray(parsed)) {
+					setExpandedItems(new Set(parsed.filter((value): value is string => typeof value === "string")));
+					return;
 				}
-			});
-			return next;
-		});
+			} catch {
+				// Fall through to "expand everything".
+			}
+		}
+		setExpandedItems(new Set(items.filter((item) => item.subItems?.length).map((item) => item.url)));
 	}, [items]);
+
+	// Persist only after the restore above has run, so the first paint can't
+	// overwrite the stored preference with the default.
+	const expandedRestored = expandedRestoredRef.current;
+	useEffect(() => {
+		if (!expandedRestored || typeof window === "undefined") return;
+		try {
+			window.localStorage.setItem(EXPANDED_STORAGE_KEY, JSON.stringify([...expandedItems]));
+		} catch {
+			// Storage can be unavailable (private mode / quota) — navigation still works.
+		}
+	}, [expandedItems, expandedRestored]);
 
 	// Auto-expand items when their subitems are active
 	useEffect(() => {
@@ -891,7 +679,7 @@ export default function AppSidebar() {
 		};
 		items.forEach((item) => {
 			if (item.subItems?.some((subItem) => isRouteMatch(subItem.url))) {
-				newExpandedItems.add(item.title);
+				newExpandedItems.add(item.url);
 			}
 		});
 		if (newExpandedItems.size > 0) {
@@ -901,16 +689,15 @@ export default function AppSidebar() {
 
 	// Auto-expand parents when search matches their subItems
 	useEffect(() => {
-		const query = searchQuery.trim().toLowerCase();
+		const query = normalizeSearchText(searchQuery);
 		if (!query) return;
 		const toExpand = new Set<string>();
 		items.forEach((item) => {
 			if (!item.subItems?.length) return;
-			const parentMatches = item.title.toLowerCase().includes(query);
-			if (parentMatches) return;
-			const hasMatchingChild = item.subItems.some((sub) => sub.title.toLowerCase().includes(query));
+			if (sidebarItemMatches(item, query)) return;
+			const hasMatchingChild = item.subItems.some((sub) => sidebarItemMatches(sub, query));
 			if (hasMatchingChild) {
-				toExpand.add(item.title);
+				toExpand.add(item.url);
 			}
 		});
 		if (toExpand.size > 0) {
@@ -922,17 +709,25 @@ export default function AppSidebar() {
 		}
 	}, [searchQuery, items]);
 
-	// Cmd+K to focus search input
-	useEffect(() => {
-		const handleKeyDown = (event: KeyboardEvent) => {
-			if (event.key === "k" && (event.metaKey || event.ctrlKey)) {
-				event.preventDefault();
-				searchInputRef.current?.focus();
-			}
-		};
-		window.addEventListener("keydown", handleKeyDown);
-		return () => window.removeEventListener("keydown", handleKeyDown);
-	}, []);
+	// Bulk expand/collapse — the answer to "everything is open and I only care
+	// about one section".
+	const allSectionsExpanded = useMemo(
+		() => filteredItems.filter((item) => item.subItems?.length).every((item) => expandedItems.has(item.url)),
+		[filteredItems, expandedItems],
+	);
+	const toggleAllSections = useCallback(() => {
+		const sectionKeys = filteredItems.filter((item) => item.subItems?.length).map((item) => item.url);
+		setExpandedItems((prev) => {
+			const allOpen = sectionKeys.every((key) => prev.has(key));
+			const next = new Set(prev);
+			sectionKeys.forEach((key) => (allOpen ? next.delete(key) : next.add(key)));
+			return next;
+		});
+	}, [filteredItems]);
+
+	// ⌘K / Ctrl+K opens the global command palette (owned by the palette
+	// component itself, so the shortcut also works on pages that render
+	// without the sidebar). The box below still filters the navigation tree.
 
 	// Flat list of navigable items for keyboard navigation
 	const navigableItems = useMemo(() => {
@@ -950,7 +745,7 @@ export default function AppSidebar() {
 			const hasSubItems = item.subItems && item.subItems.length > 0;
 			if (hasSubItems) {
 				// When search is active or parent is expanded, include visible subItems
-				if (searchQuery.trim() || expandedItems.has(item.title)) {
+				if (searchQuery.trim() || expandedItems.has(item.url)) {
 					for (const sub of item.subItems!) {
 						if (sub.hasAccess === false) continue;
 						result.push({
@@ -1010,13 +805,15 @@ export default function AppSidebar() {
 		el?.scrollIntoView({ block: "nearest" });
 	}, [focusedIndex, navigableItems]);
 
-	const toggleItem = (title: string) => {
+	// Keyed by URL, not by translated title: switching language must not
+	// collapse every section (the titles change, the URLs do not).
+	const toggleItem = (key: string) => {
 		setExpandedItems((prev) => {
 			const next = new Set(prev);
-			if (next.has(title)) {
-				next.delete(title);
+			if (next.has(key)) {
+				next.delete(key);
 			} else {
-				next.add(title);
+				next.add(key);
 			}
 			return next;
 		});
@@ -1138,14 +935,6 @@ export default function AppSidebar() {
 		}
 	}, [promoCards]);
 
-	// The promo card stack is hidden via CSS when collapsed (icon rail), so it
-	// shouldn't reserve vertical space there — otherwise the nav icon list
-	// gets squeezed into a shorter scroll area for a card nobody can see.
-	const hasPromoCards = promoCards.length > 0 && !areCardsEmpty && sidebarState !== "collapsed";
-	// When cards are present: 13rem (header 3rem + bottom section ~10rem)
-	// When no cards: 8rem (header 3rem + bottom section without cards ~5rem)
-	const sidebarGroupHeight = hasPromoCards ? "h-[calc(100vh-13rem)]" : "h-[calc(100vh-8rem)]";
-
 	const handleCardsEmpty = () => {
 		setAreCardsEmpty(true);
 	};
@@ -1184,7 +973,7 @@ export default function AppSidebar() {
 	};
 
 	return (
-		<Sidebar collapsible="icon" className="overflow-y-clip border-none bg-transparent">
+		<Sidebar collapsible="icon" className="border-none bg-transparent">
 			<SidebarHeader className="mt-1 ml-2 flex justify-between px-0 group-data-[collapsible=icon]:ml-0 group-data-[collapsible=icon]:h-auto">
 				{/* Expanded state: horizontal layout */}
 				<div className="flex h-10 w-full items-center justify-between px-1.5 group-data-[collapsible=icon]:hidden">
@@ -1245,15 +1034,35 @@ export default function AppSidebar() {
 						onKeyDown={handleSearchKeyDown}
 						className="border-input text-foreground placeholder:text-shadow-muted-foreground focus:ring-ring h-8 w-full rounded-sm border bg-transparent pr-14 pl-8 text-sm outline-none focus:bg-transparent"
 					/>
-					<kbd className="text-muted-foreground pointer-events-none absolute top-1/2 right-2 flex -translate-y-1/2 gap-0.5 text-[10px]">
+					<button
+						type="button"
+						onClick={openCommandPalette}
+						data-testid="sidebar-open-command-palette"
+						aria-label={t("commandPalette.open")}
+						title={t("commandPalette.open")}
+						className="text-muted-foreground hover:text-foreground pointer-events-auto absolute top-1/2 right-2 flex -translate-y-1/2 gap-0.5 text-[10px]"
+					>
 						<span className="border-border bg-muted rounded-sm px-1 font-mono shadow-sm">⌘</span>
 						<span className="border-border bg-muted rounded-sm px-1 font-mono shadow-sm">K</span>
-					</kbd>
+					</button>
 				</div>
 			</div>
-			<SidebarContent className="overflow-hidden pb-4">
-				<SidebarGroup className={`custom-scrollbar ${sidebarGroupHeight} overflow-scroll`}>
+			<SidebarContent className="min-h-0 overflow-hidden pb-4">
+				<SidebarGroup className="custom-scrollbar min-h-0 flex-1 overflow-y-auto">
 					<SidebarGroupContent>
+						{filteredItems.some((item) => item.subItems?.length) && (
+							<div className="mb-1 flex justify-end">
+								<button
+									type="button"
+									onClick={toggleAllSections}
+									data-testid="sidebar-toggle-all-sections"
+									className="text-muted-foreground hover:text-foreground flex items-center gap-1 rounded-sm px-2 py-1 text-[11px] transition-colors"
+								>
+									{allSectionsExpanded ? <ChevronsDownUp className="h-3 w-3" /> : <ChevronsUpDown className="h-3 w-3" />}
+									{allSectionsExpanded ? t("sidebar.collapseAll") : t("sidebar.expandAll")}
+								</button>
+							</div>
+						)}
 						<SidebarMenu className="space-y-0.5">
 							{filteredItems.map((item) => {
 								const isActive = isActiveRoute(item.url);
@@ -1266,17 +1075,28 @@ export default function AppSidebar() {
 										isActive={isActive}
 										isExternal={item.isExternal ?? false}
 										isWebSocketConnected={isWebSocketConnected}
-										isExpanded={expandedItems.has(item.title)}
-										onToggle={() => toggleItem(item.title)}
+										isExpanded={expandedItems.has(item.url)}
+										onToggle={() => toggleItem(item.url)}
 										pathname={pathname}
 										search={search}
 										isSidebarCollapsed={sidebarState === "collapsed"}
-										expandSidebar={() => toggleSidebar()}
+										expandSidebar={() => setSidebarOpen(true)}
 										highlightedUrl={highlightedUrl}
+										onToggleParent={toggleItem}
 									/>
 								);
 							})}
 						</SidebarMenu>
+						{searchQuery.trim() && filteredItems.length === 0 && (
+							<div
+								className="text-muted-foreground flex flex-col items-center gap-1 px-3 py-6 text-center"
+								data-testid="sidebar-search-empty"
+							>
+								<Search className="mb-1 h-4 w-4 opacity-60" />
+								<p className="text-xs">{t("sidebar.noResults", { query: searchQuery.trim() })}</p>
+								<p className="text-[11px] opacity-70">{t("sidebar.noResultsHint")}</p>
+							</div>
+						)}
 					</SidebarGroupContent>
 				</SidebarGroup>
 				<div className="flex flex-col gap-4 px-3 group-data-[collapsible=icon]:px-1">

@@ -3,6 +3,7 @@ import NotAvailableBanner from "@/components/notAvailableBanner";
 import OnboardingWidget from "@/components/onboardingWidget";
 import ProgressProvider from "@/components/progressBar";
 import Sidebar from "@/components/sidebar";
+import CommandPalette from "@/components/commandPalette";
 import { Button } from "@/components/ui/button";
 import { SidebarProvider, useSidebar } from "@/components/ui/sidebar";
 import { ThemeProvider } from "@/components/themeProvider";
@@ -214,6 +215,10 @@ export function ClientLayout({ children }: { children: React.ReactNode }) {
 						<NuqsAdapter>
 							<RbacProvider>
 								<AppContent>{children}</AppContent>
+								{/* Global command palette (⌘K). Mounted here so the
+								    shortcut works on every workspace route, including
+								    the ones that render without the sidebar. */}
+								<CommandPalette />
 								{process.env.NODE_ENV === "development" && !process.env.BIFROST_DISABLE_PROFILER && <DevProfiler />}
 							</RbacProvider>
 						</NuqsAdapter>
