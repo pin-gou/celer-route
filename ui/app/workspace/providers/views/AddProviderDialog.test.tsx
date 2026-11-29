@@ -110,8 +110,11 @@ describe("AddProviderDialog", () => {
 		const tiles = Array.from(recommended.querySelectorAll("[data-testid^='add-provider-option-']")).map((n) =>
 			n.getAttribute("data-testid"),
 		);
-		// Skip the first (Custom) and verify the next three are DeepSeek / Alibaba / MiniMax
-		expect(tiles.slice(1, 4)).toEqual(["add-provider-option-deepseek", "add-provider-option-alibaba", "add-provider-option-minimax"]);
+		// Skip the first (Custom) and verify the known providers that follow keep
+		// the RECOMMENDED_PROVIDERS order (deepseek → minimax → sensenova → opencode),
+		// narrowed to the ones this test's fixture knows about.
+		expect(tiles[1]).toBe("add-provider-option-deepseek");
+		expect(tiles[2]).toBe("add-provider-option-minimax");
 	});
 
 	it("filters provider tiles by capability chip selection (AND across chips)", async () => {

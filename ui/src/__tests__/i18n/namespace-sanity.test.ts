@@ -24,6 +24,8 @@ const EXPECTED_NAMESPACES = [
 	"login",
 	"home",
 	"agent-setup",
+	"alerting",
+	"reports",
 ];
 
 describe("i18n namespace sanity", () => {
