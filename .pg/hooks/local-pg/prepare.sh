@@ -7,8 +7,16 @@
 #     指向 Postgres（默认专用 docker 容器 celer-pg-local-pg，端口 55432，可 LOCAL_PG_* 覆盖）
 #   - fixture 与 seed.py 复用 local 环境（数据经 API 写入，落到 Postgres）
 set -uo pipefail
-SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+# .pg/hooks/local-pg → ../../skills = .pg/skills（hook-helpers.sh 就在 src/runtime/lib 下）
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../skills" && pwd)"
 export PG_SKILLS_PATH="${PG_SKILLS_PATH:-$SELF_DIR}"
+# 手工执行时路径错会让 pg_* 助手变成 "command not found" 而脚本继续跑完并「看起来成功」，
+# 最终症状是 provider/key 全空。fail-fast 比静默空转好。
+if [[ ! -f "$PG_SKILLS_PATH/src/runtime/lib/hook-helpers.sh" ]]; then
+    echo "ERROR: hook-helpers.sh not found under PG_SKILLS_PATH=$PG_SKILLS_PATH" >&2
+    echo "       请通过 .pg/skills/src/runtime/bin/pg-invoke-hook.py 调用本 hook" >&2
+    exit 1
+fi
 source "$PG_SKILLS_PATH/src/runtime/lib/hook-helpers.sh"
 trap 'pg_fail_on_error $? $LINENO' ERR
 
@@ -153,8 +161,13 @@ echo "种子化环境数据..."
 SEED_RESULT=0
 python3 "$SEED_PY" "$FIXTURE_DIR" "$PORT" "$HOST" || SEED_RESULT=$?
 
+# 种子化失败必须 fail-fast：只打 WARN 会让 provider/key 全空的环境被判定为 pass。
 if [ "$SEED_RESULT" -ne 0 ]; then
-    echo "WARN: seed 过程有错误（$SEED_RESULT），但已有数据已持久化"
+    pg_stop_bg "$PID_DIR/bifrost-prepare.pid" "bifrost-prepare" 2>&1 || true
+    pg_fail --category=dependency_not_ready --code=PG-E-0900 \
+        --message="fixture 种子化失败（exit $SEED_RESULT），环境数据不完整" \
+        --hint="查看上方 seed.py 输出（✗/ERROR 行）；确认 $FIXTURE_DIR 下的 fixture 与 seed.py 的 API 路由一致" \
+        --agent-recoverable=true
 fi
 
 # 关闭 celer-route
