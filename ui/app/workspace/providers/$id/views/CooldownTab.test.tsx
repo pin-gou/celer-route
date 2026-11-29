@@ -1,20 +1,17 @@
 // @vitest-environment jsdom
 /**
- * CooldownTab — the provider cooldown tab's information architecture.
+ * CooldownTab — the 冷却策略 half of the provider stability page.
  *
  * The regressions this pins down:
- *   - the observation window is owned by the TAB. Usage, error shapes and the
- *     error→rule flow must all describe the SAME window, otherwise the page
- *     shows two error lists computed over different windows and they read as
- *     contradictory data;
- *   - the error shapes are rendered ONCE. The old "baseline: top 3" block was
- *     a second rendering of the very same endpoint, which cost a duplicate
- *     request and a misleading "baseline" name for a single-period list;
- *   - one empty state for "no requests" (the tab notice), while each block
- *     still states its own result ("no errors", "no traffic in the gate") —
- *     those are different facts and must not be swallowed;
- *   - the configuration zone (errors → rules) comes before the supporting
- *     observation detail.
+ *   - the observation window is owned by the TAB (via the shared URL hook).
+ *     Usage, error shapes and the error→rule flow must all describe the SAME
+ *     window, otherwise the page shows two error lists computed over different
+ *     windows and they read as contradictory data;
+ *   - the error shapes are rendered ONCE, directly above the rules they feed;
+ *   - the tab starts with "what is cooling down right now" — an empty list is
+ *     a healthy result and says so;
+ *   - the per-key usage table lives on the CAPACITY tab now: the cooldown tab
+ *     is about what happens after a 429, not about budget distribution.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
@@ -26,7 +23,10 @@ const mocks = vi.hoisted(() => ({
 	usageLoading: false,
 	errorPatternArgs: [] as Array<{ provider: string; window: string; limit?: number }>,
 	errorPatterns: [] as Array<Record<string, unknown>>,
+	cooldownState: [] as Array<Record<string, unknown>>,
 	capacityEntries: [] as Array<Record<string, unknown>>,
+	statsData: undefined as unknown,
+	statsError: undefined as unknown,
 }));
 
 vi.mock("react-i18next", () => ({
@@ -36,6 +36,19 @@ vi.mock("react-i18next", () => ({
 	}),
 	initReactI18next: { type: "3rdParty", init: () => {} },
 }));
+
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }));
+
+// The window is URL state in production (nuqs). A local state stands in for it
+// here so clicking a window button re-renders without an adapter.
+vi.mock("nuqs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("nuqs")>();
+	const React = await import("react");
+	return {
+		...actual,
+		useQueryState: () => React.useState<string>("1h"),
+	};
+});
 
 vi.mock("@/lib/store", () => ({
 	useAppDispatch: () => vi.fn(),
@@ -50,9 +63,10 @@ vi.mock("@/lib/store/apis/providerUsageApi", async (importOriginal) => {
 		useGetProviderUsageQuery: (args: { provider: string; windowMinutes: number }) => {
 			mocks.usageArgs.push(args);
 			return {
-				data: mocks.usageError
-					? undefined
-					: { provider: args.provider, window_minutes: args.windowMinutes, start_time: "", end_time: "", entries: mocks.usageEntries },
+				data:
+					mocks.usageError || mocks.usageLoading
+						? undefined
+						: { provider: args.provider, window_minutes: args.windowMinutes, start_time: "", end_time: "", entries: mocks.usageEntries },
 				error: mocks.usageError,
 				isLoading: mocks.usageLoading,
 				fulfilledTimeStamp: 1_700_000_000_000,
@@ -81,6 +95,12 @@ vi.mock("@/lib/store/apis/pluginsApi", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@/lib/store/apis/pluginsApi")>();
 	return {
 		...actual,
+		useGetCooldownStateQuery: () => ({
+			data: { state: mocks.cooldownState },
+			error: undefined,
+			isLoading: false,
+		}),
+		useGetCooldownStatsQuery: () => ({ data: mocks.statsData, error: mocks.statsError, isLoading: false }),
 		useGetCapacityUsageQuery: () => ({
 			data: { plugin: "provider-cooldown", count: mocks.capacityEntries.length, entries: mocks.capacityEntries },
 			error: undefined,
@@ -97,8 +117,8 @@ vi.mock("@/lib/store/apis/providersApi", async (importOriginal) => {
 	return {
 		...actual,
 		useUpdateProviderMutation: () => [vi.fn(), { isLoading: false }],
-		// The cooldown form's per-key capacity editor reads the provider's keys.
 		useGetProviderKeysQuery: () => ({ data: [], isLoading: false, error: undefined }),
+		useGetModelsQuery: () => ({ data: { models: [], total: 0 }, isLoading: false, error: undefined }),
 	};
 });
 
@@ -141,6 +161,17 @@ const usageEntry = (overrides: Record<string, unknown> = {}) => ({
 	...overrides,
 });
 
+const coolingEntry = (overrides: Record<string, unknown> = {}) => ({
+	provider: "openai",
+	keyId: "key-1",
+	keyName: "key-1",
+	model: "gpt-4o",
+	expireAt: "2026-01-01T00:01:05Z",
+	remaining: 65_500_000_000,
+	reason: "rate_limit",
+	...overrides,
+});
+
 describe("CooldownTab", () => {
 	beforeEach(() => {
 		mocks.usageArgs = [];
@@ -149,7 +180,10 @@ describe("CooldownTab", () => {
 		mocks.usageLoading = false;
 		mocks.errorPatternArgs = [];
 		mocks.errorPatterns = [];
+		mocks.cooldownState = [];
 		mocks.capacityEntries = [];
+		mocks.statsData = undefined;
+		mocks.statsError = undefined;
 	});
 
 	it("drives usage and error-shape queries from the SAME tab-level window", () => {
@@ -163,6 +197,15 @@ describe("CooldownTab", () => {
 
 		expect(mocks.usageArgs.at(-1)).toEqual({ provider: "openai", windowMinutes: 1440 });
 		expect(mocks.errorPatternArgs.at(-1)).toMatchObject({ provider: "openai", window: "24h" });
+	});
+
+	it("renders the shared observation bar and the cooling list", () => {
+		mocks.usageEntries = [usageEntry()];
+		render(<CooldownTab provider={provider} />);
+
+		expect(screen.getByTestId("providers2-cooldown-observability-bar")).toBeTruthy();
+		expect(screen.getByTestId("providers2-cooldown-summary")).toBeTruthy();
+		expect(screen.getByTestId("providers2-cooling-list")).toBeTruthy();
 	});
 
 	it("renders the error shapes exactly once — no second 'baseline' list", () => {
@@ -187,53 +230,93 @@ describe("CooldownTab", () => {
 		expect(browser.compareDocumentPosition(rule) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	});
 
-	it("puts the configuration zone before the observation detail", () => {
+	it("puts the cooling list before the configuration card", () => {
 		mocks.usageEntries = [usageEntry()];
 		render(<CooldownTab provider={provider} />);
 
+		const coolingList = screen.getByTestId("providers2-cooling-list");
 		const policyCard = screen.getByTestId("providers2-cooldown-policy-card");
-		const usageCard = screen.getByTestId("providers2-usage-card");
-		expect(policyCard.compareDocumentPosition(usageCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(coolingList.compareDocumentPosition(policyCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+
+	it("does not render the per-key usage table here — that is the capacity tab's job", () => {
+		mocks.usageEntries = [usageEntry()];
+		render(<CooldownTab provider={provider} />);
+
+		expect(screen.queryByTestId("providers2-usage-card")).toBeNull();
+	});
+
+	it("lists the keys that are cooling down, with remaining seconds floored", () => {
+		mocks.cooldownState = [coolingEntry()];
+		render(<CooldownTab provider={provider} />);
+
+		const row = screen.getByTestId("providers2-cooling-row-key-1|gpt-4o");
+		// 65.5s remaining is "65s": rounding up would claim a second of
+		// protection that no longer exists.
+		expect(screen.getByTestId("providers2-cooling-remaining-key-1|gpt-4o").textContent).toContain("65");
+		expect(row.textContent).toContain("gpt-4o");
+		// The reason chip says which rule cooled the key.
+		expect(row.textContent).toContain("fragments.cooldownPolicy.rate_limit.label");
+	});
+
+	it("says so when nothing is cooling down", () => {
+		render(<CooldownTab provider={provider} />);
+
+		expect(screen.getByTestId("providers2-cooling-empty").textContent).toContain("stability.coolingEmpty");
+	});
+
+	it("only lists entries belonging to this provider", () => {
+		mocks.cooldownState = [coolingEntry(), coolingEntry({ provider: "anthropic", keyId: "key-9" })];
+		render(<CooldownTab provider={provider} />);
+
+		expect(screen.getByTestId("providers2-cooling-row-key-1|gpt-4o")).toBeTruthy();
+		expect(screen.queryByTestId("providers2-cooling-row-key-9|gpt-4o")).toBeNull();
 	});
 
 	it("keeps the SAME page structure in both windows", () => {
-		// The window is a FILTER, not a layout switch. The summary strip and the
-		// usage card must exist in every window; an empty window changes their
-		// numbers, not whether they are on the page. This is the regression the
-		// "1h shows no numbers at all" report was about.
+		// The window is a FILTER, not a layout switch: the summary strip, the
+		// cooling list and the rule editor must all exist in every window.
 		const structure = () =>
 			({
 				summary: !!screen.queryByTestId("providers2-cooldown-summary"),
-				usageCard: !!screen.queryByTestId("providers2-usage-card"),
+				cooling: !!screen.queryByTestId("providers2-cooling-list"),
+				rules: !!screen.queryByTestId("provider-cooldown-rate_limit-enable-switch"),
 			}) as Record<string, boolean>;
 
 		mocks.usageEntries = [];
 		render(<CooldownTab provider={provider} />);
 		const emptyWindow = structure();
-		expect(emptyWindow.summary).toBe(true);
-		expect(emptyWindow.usageCard).toBe(true);
+		expect(emptyWindow).toEqual({ summary: true, cooling: true, rules: true });
 
 		fireEvent.click(screen.getByTestId("providers2-cooldown-window-24h"));
 		expect(structure()).toEqual(emptyWindow);
 	});
 
-	it("shows zeros (and an undefined error rate) for an empty window", () => {
+	it("shows zeros (and an undefined error rate) for an empty, loaded window", () => {
 		mocks.usageEntries = [];
 		render(<CooldownTab provider={provider} />);
 
 		const strip = screen.getByTestId("providers2-cooldown-summary");
 		expect(strip.textContent).toContain("0");
 		expect(strip.textContent).toContain("—");
-		// The usage card explains the empty window inside itself rather than
-		// disappearing.
-		expect(screen.getByTestId("providers2-usage-empty")).toBeTruthy();
+	});
+
+	it("never renders a first-load snapshot as 0", () => {
+		// "0 requests" and "not fetched yet" are different facts. The strip used
+		// to print 0 while the very first fetch was in flight, which reads as an
+		// empty window.
+		mocks.usageLoading = true;
+		render(<CooldownTab provider={provider} />);
+
+		const strip = screen.getByTestId("providers2-cooldown-summary");
+		expect(strip.textContent).not.toContain("0");
+		expect(strip.textContent).toContain("—");
+		expect(screen.queryByTestId("providers2-cooldown-updated-at")).toBeNull();
 	});
 
 	it("keeps the error shapes' own 'no errors' message in BOTH windows", () => {
 		// "no errors" is a different fact from "no requests": a window can hold
-		// traffic and still have nothing to turn into a rule. The error block
-		// must therefore explain itself whatever the window, otherwise it looks
-		// blank on one window and populated on the other.
+		// traffic and still have nothing to turn into a rule.
 		mocks.usageEntries = [];
 		render(<CooldownTab provider={provider} />);
 		expect(screen.getByText("fragments.cooldownPolicy.errorSample.noErrors")).toBeTruthy();
@@ -242,21 +325,33 @@ describe("CooldownTab", () => {
 		expect(screen.getByText("fragments.cooldownPolicy.errorSample.noErrors")).toBeTruthy();
 	});
 
-	it("keeps the summary numbers in the tab strip and the breakdown in the table", () => {
+	it("keeps the summary numbers in the tab strip", () => {
 		mocks.usageEntries = [usageEntry({ requests: 10, errors: 1, total_tokens: 1000 })];
 		render(<CooldownTab provider={provider} />);
 
 		const strip = screen.getByTestId("providers2-cooldown-summary");
 		expect(strip.textContent).toContain("10");
 		expect(strip.textContent).toContain("10.0%");
-		expect(screen.getAllByTestId("providers2-usage-row")).toHaveLength(1);
 	});
 
-	it("shows when the observation data was fetched", () => {
+	it("shows when the observation data was fetched and the live counters", () => {
 		mocks.usageEntries = [usageEntry()];
+		mocks.cooldownState = [coolingEntry()];
+		mocks.capacityEntries = [{ provider: "openai", model: "gpt-4o", keyId: "key-1", retryAfterSeconds: 12 }];
 		render(<CooldownTab provider={provider} />);
 
 		expect(screen.getByTestId("providers2-cooldown-updated-at")).toBeTruthy();
-		expect(screen.getByTestId("providers2-capacity-updated-at")).toBeTruthy();
+		expect(screen.getByTestId("providers2-stability-active-cooling").textContent).toContain("1");
+		expect(screen.getByTestId("providers2-stability-active-capacity").textContent).toContain("1");
+	});
+
+	it("leads with the cooldown rules' own north-star strip, above the shared window header", () => {
+		render(<CooldownTab provider={provider} />);
+
+		const metrics = screen.getByTestId("providers2-cooldown-metrics");
+		const bar = screen.getByTestId("providers2-cooldown-observability-bar");
+		expect(metrics.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		// The capacity gate's strip never appears here.
+		expect(screen.queryByTestId("providers2-capacity-metrics")).toBeNull();
 	});
 });

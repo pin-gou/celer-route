@@ -7,29 +7,24 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { getErrorMessage, setProviderFormDirtyState, useAppDispatch } from "@/lib/store";
-import { useGetModelsQuery, useUpdateProviderMutation } from "@/lib/store/apis/providersApi";
-import { useGetProviderKeysQuery } from "@/lib/store/apis/providersApi";
+import { useGetProviderErrorCatalogQuery } from "@/lib/store/apis/providerErrorCatalogApi";
+import { useUpdateProviderMutation } from "@/lib/store/apis/providersApi";
+import type { ErrorPattern } from "@/lib/store/apis/errorPatternsApi";
+import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
 import {
 	cooldownPolicySchema,
 	type CooldownPolicyFormSchema,
 	type CooldownPolicyMatchFormSchema,
 	type CooldownPolicyRuleFormSchema,
 } from "@/lib/types/schemas";
-import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { HelpCircle, PencilIcon, PlusIcon, Trash2Icon, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFieldArray, useForm, useFormContext, useWatch, type Control, type Resolver } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { buildProviderUpdatePayload } from "../views/utils";
-import type { CooldownPolicy, ModelProvider } from "@/lib/types/config";
-import type { CooldownCapacityConfig } from "@/lib/types/config";
-import type { LearnedLimitEntry } from "@/lib/types/plugins";
-import { useGetProviderErrorCatalogQuery } from "@/lib/store/apis/providerErrorCatalogApi";
-import { ErrorSampleBrowser } from "./errorSampleBrowser";
-import { LearnedLimitsPanel } from "./learnedLimitsPanel";
-import type { ErrorPattern } from "@/lib/store/apis/errorPatternsApi";
+import type { ModelProvider } from "@/lib/types/config";
 import {
 	cooldownCapabilityMode,
 	resolveEffectiveCapabilities,
@@ -40,9 +35,12 @@ import type { CooldownWindowKey } from "@/components/providerCooldown/cooldownWi
 import { useCooldownCapabilityDefaults } from "@/components/providerCooldown/useCooldownCapabilityDefaults";
 import { CapabilityOverrideCard } from "@/components/providerCooldown/capabilityOverrideCard";
 import { EscalationFields } from "@/components/providerCooldown/escalationFields";
-import { CapacityFields } from "@/components/providerCooldown/capacityFields";
-import { LearningFields } from "@/components/providerCooldown/learningFields";
-import { limiterDimensionOfMatch, type LimiterDimension } from "@/lib/utils/limiterDimension";
+import { limiterDimensionOfMatch } from "@/lib/utils/limiterDimension";
+import { ErrorSampleBrowser } from "./errorSampleBrowser";
+import { findCoverageInRule, isCooldownCandidate, type CoverageVerdict } from "./matchCoverage";
+import { COOLDOWN_RULE_SECTIONS, mergeOwnedSections, remainingPolicyAfterRemoving } from "./cooldownPolicyModel";
+import { summarizePolicyForRemoval } from "./policyRemovalSummary";
+import { RestoreDefaultDialog } from "./restoreDefaultDialog";
 
 interface CooldownPolicyFormFragmentProps {
 	provider: ModelProvider;
@@ -57,20 +55,6 @@ interface CooldownPolicyFormFragmentProps {
 
 const RULE_FIELDS = ["rate_limit", "quota"] as const;
 type RuleField = (typeof RULE_FIELDS)[number];
-
-// Every top-level key the form knows about. Anything else found on the stored
-// policy (e.g. a section added by a newer backend) is carried over untouched,
-// and any of THESE keys that resolves to undefined is deleted from the payload
-// rather than sent — `JSON.stringify` would drop it anyway, but the spread of
-// the stored policy keeps the old value, which is exactly how the previous
-// implementation wiped sections it didn't know about.
-//
-// `health` is deliberately NOT in this list: the form has no editor for it, so
-// leaving it out of both the overwrite set and the delete loop is what makes a
-// stored health section survive an unrelated save.
-const COOLDOWN_POLICY_KEYS = ["rate_limit", "quota", "capacity", "escalation", "learning"] as const;
-
-type CapabilityModes = Record<CooldownCapabilityKey, CooldownCapabilityMode>;
 
 const DEFAULT_RATE_LIMIT_RULE = (ttlSeconds: number): NonNullable<CooldownPolicyFormSchema["rate_limit"]> => ({
 	match: [{ status_code: 429 }],
@@ -101,65 +85,67 @@ function isValidStatusCode(value: unknown): value is number {
 	return typeof value === "number" && Number.isInteger(value) && value >= STATUS_CODE_MIN && value <= STATUS_CODE_MAX;
 }
 
-const modesFromValues = (values: CooldownPolicyFormSchema): CapabilityModes => ({
-	escalation: cooldownCapabilityMode(values.escalation),
-	capacity: cooldownCapabilityMode(values.capacity),
-	learning: cooldownCapabilityMode(values.learning),
-});
-
-function formatInt(value: number): string {
-	return value.toLocaleString("en-US");
+/**
+ * Initial form state, derived from what the provider stores.
+ *
+ * No custom policy → show the built-in default rate_limit rule (enabled).
+ * Explicit policy (even empty) → reflect exactly what is stored, so a stored
+ * `{}` (no cooldown rules) shows both rate_limit AND quota OFF instead of
+ * re-injecting the default rate_limit rule.
+ *
+ * `escalation` is NEVER defaulted: `undefined` is the wire-level signal for
+ * "inherit the plugin default", and injecting values would silently turn an
+ * inherit into an override on the next save.
+ */
+function buildDefaultValues(provider: ModelProvider): CooldownPolicyFormSchema {
+	const policy = provider.cooldown_policy;
+	const hasPolicy = policy != null;
+	return {
+		rate_limit: hasPolicy ? policy?.rate_limit : DEFAULT_RATE_LIMIT_RULE(60),
+		quota: policy?.quota ?? undefined,
+		escalation: policy?.escalation,
+	} as CooldownPolicyFormSchema;
 }
 
+const EMPTY_RESTORE_VALUES = (): CooldownPolicyFormSchema =>
+	({
+		rate_limit: DEFAULT_RATE_LIMIT_RULE(60),
+		quota: undefined,
+		escalation: undefined,
+	}) as CooldownPolicyFormSchema;
+
+/**
+ * 冷却策略 form — the AFTER-the-fact half of self-healing.
+ *
+ * It owns `rate_limit` / `quota` / `escalation` only. The capacity gate
+ * (`capacity` + `learning`) is edited by `CapacityGateFormFragment`; both forms
+ * write the same stored `cooldown_policy` object but never each other's keys,
+ * so saving one never erases the other.
+ *
+ * The error shapes above the rule editor are this form's evidence: a 429 from
+ * upstream is exactly what a cooldown rule reacts to.
+ */
 export function CooldownPolicyFormFragment({ provider, onCancel, window }: CooldownPolicyFormFragmentProps) {
 	const { t } = useTranslation("providers");
 	const { t: tc } = useTranslation("common");
 	const dispatch = useAppDispatch();
 	const hasUpdateProviderAccess = useRbac(RbacResource.ModelProvider, RbacOperation.Update);
 	const [updateProvider, { isLoading: isUpdatingProvider }] = useUpdateProviderMutation();
-	// The provider payload does not embed its keys; the per-key capacity editor
-	// needs their names, which is what capacity.key_limits is keyed by.
-	const { data: providerKeys = [] } = useGetProviderKeysQuery(String(provider.name));
-	// The model catalog drives two things on the capacity card: the budget-count
-	// preview (N models × M keys) and the per-model override picker. It is the
-	// same query the default-parameters tab already uses, and it only runs for
-	// the provider being edited.
-	const { data: modelsData } = useGetModelsQuery({ provider: String(provider.name), unfiltered: true }, { skip: !provider.name });
-	const modelOptions = useMemo(() => (modelsData?.models ?? []).filter((m) => !m.is_deprecated).map((m) => m.name), [modelsData]);
 	const pluginDefaults = useCooldownCapabilityDefaults();
 
-	const buildDefaultValues = () => {
-		const policy = provider.cooldown_policy;
-		// No custom policy → show the built-in default rate_limit rule (enabled).
-		// Explicit policy (even empty) → reflect exactly what's stored, so a
-		// stored `{}` (no cooldown rules) shows both rate_limit AND quota OFF
-		// instead of re-injecting the default rate_limit rule.
-		//
-		// The capability sections are NEVER defaulted here: `undefined` is the
-		// wire-level signal for "inherit the plugin default". Injecting values
-		// would silently turn an inherit into an override on the next save.
-		const hasPolicy = policy != null;
-		return {
-			rate_limit: hasPolicy ? policy?.rate_limit : DEFAULT_RATE_LIMIT_RULE(60),
-			quota: policy?.quota ?? undefined,
-			capacity: policy?.capacity,
-			escalation: policy?.escalation,
-			learning: policy?.learning,
-		} as CooldownPolicyFormSchema;
-	};
-
-	const form = useForm<CooldownPolicyFormSchema, any, CooldownPolicyFormSchema>({
-		resolver: zodResolver(cooldownPolicySchema) as Resolver<CooldownPolicyFormSchema, any, CooldownPolicyFormSchema>,
+	const form = useForm<CooldownPolicyFormSchema, unknown, CooldownPolicyFormSchema>({
+		resolver: zodResolver(cooldownPolicySchema) as Resolver<CooldownPolicyFormSchema, unknown, CooldownPolicyFormSchema>,
 		mode: "onChange",
 		reValidateMode: "onChange",
-		defaultValues: buildDefaultValues(),
+		defaultValues: buildDefaultValues(provider),
 	});
 
-	const initialValuesRef = useRef<CooldownPolicyFormSchema>(buildDefaultValues());
-	const [modes, setModes] = useState<CapabilityModes>(() => modesFromValues(buildDefaultValues()));
-	// All capability sections start collapsed — the tab already carries two
-	// large blocks above (usage + water level) and these three are opt-in.
+	const initialValuesRef = useRef<CooldownPolicyFormSchema>(buildDefaultValues(provider));
+	const [escalationMode, setEscalationMode] = useState<CooldownCapabilityMode>(() =>
+		cooldownCapabilityMode(buildDefaultValues(provider).escalation),
+	);
 	const [openSections, setOpenSections] = useState<string[]>([]);
+	const [restoreDialogOpen, setRestoreDialogOpen] = useState(false);
 
 	const watchedFormValues = useWatch({ control: form.control }) as CooldownPolicyFormSchema;
 
@@ -170,46 +156,61 @@ export function CooldownPolicyFormFragment({ provider, onCancel, window }: Coold
 		[provider.cooldown_policy, pluginDefaults],
 	);
 
+	// Mirrors the dirty flag into the store so the surrounding page can refuse
+	// to switch tabs mid-edit. It is cleared explicitly after every successful
+	// write and on unmount, so a stale `true` can never block navigation.
+	//
+	// Two forms now write the same single flag; Radix mounts only the active
+	// tab, so at most one of them is alive at a time. The unmount cleanup is
+	// what keeps "discard and switch" honest: without it the flag would stay
+	// `true` after the form is gone and re-entering a tab would be blocked by a
+	// form that no longer exists.
 	useEffect(() => {
 		dispatch(setProviderFormDirtyState(isFormChanged));
+		return () => {
+			dispatch(setProviderFormDirtyState(false));
+		};
 	}, [isFormChanged, dispatch]);
 
+	// A reload/close with unsaved edits loses them silently otherwise: the tab
+	// switch guard only covers in-page navigation. `globalThis.window` is used
+	// because the `window` prop (observation window) shadows the global here.
 	useEffect(() => {
-		const next = buildDefaultValues();
+		if (!isFormChanged) return;
+		const win = globalThis.window;
+		if (!win) return;
+		const handler = (event: BeforeUnloadEvent) => {
+			event.preventDefault();
+			// Chrome requires returnValue to be set for the prompt to appear.
+			event.returnValue = "";
+		};
+		win.addEventListener("beforeunload", handler);
+		return () => win.removeEventListener("beforeunload", handler);
+	}, [isFormChanged]);
+
+	// The undo action outlives this render (it lives in a toast), so it reads
+	// the freshest provider from a ref instead of a stale closure.
+	const providerRef = useRef(provider);
+	providerRef.current = provider;
+
+	useEffect(() => {
+		const next = buildDefaultValues(provider);
 		initialValuesRef.current = next;
-		setModes(modesFromValues(next));
+		setEscalationMode(cooldownCapabilityMode(next.escalation));
 		form.reset(next);
+		// Re-derive only when the stored policy changes (e.g. after the tag
+		// invalidation that follows a save) — not on every provider object.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [form, provider.name, provider.cooldown_policy]);
 
 	/**
-	 * Builds the submitted policy. Starts from the stored policy so unknown
-	 * keys survive, then overwrites the five keys the form owns and deletes any
-	 * of them that is `undefined` (i.e. "inherit" / "not configured").
+	 * Builds the submitted policy. Starts from the stored policy so the OTHER
+	 * half's sections (capacity / learning), `health`, and unknown keys survive,
+	 * then overwrites only the sections this form owns and deletes a stored one
+	 * when it resolves to undefined ("inherit" / "not configured").
 	 */
-	const buildCooldownPolicy = (data: CooldownPolicyFormSchema): CooldownPolicy => {
-		const policy: Record<string, unknown> = {
-			...(provider.cooldown_policy ?? {}),
-			rate_limit: data.rate_limit,
-			quota: data.quota,
-			capacity: data.capacity,
-			escalation: data.escalation,
-			learning: data.learning,
-		};
-		for (const key of COOLDOWN_POLICY_KEYS) {
-			if (policy[key] === undefined) delete policy[key];
-		}
-		// Per-key limits only exist under the "key" scope; sending them under
-		// another scope would make the backend reject the whole policy. The form
-		// keeps the values so switching back restores them.
-		const capacity = policy.capacity as Record<string, unknown> | undefined;
-		if (capacity && typeof capacity === "object") {
-			const scope = capacity.scope ?? effective.capacity.scope;
-			if (scope !== "key") {
-				const cleaned = { ...capacity };
-				delete cleaned.key_limits;
-				policy.capacity = cleaned;
-			}
-		}
+	const buildCooldownPolicy = (data: CooldownPolicyFormSchema) => {
+		const policy = { ...mergeOwnedSections(provider.cooldown_policy, COOLDOWN_RULE_SECTIONS, data) } as Record<string, unknown>;
 		// The dimension TTLs (rpm_ttl_seconds / tpm_ttl_seconds) select a
 		// cooldown for a RATE-LIMIT dimension, so the backend rejects them on a
 		// quota rule. The form only offers them on the rate_limit rule, but a
@@ -222,57 +223,24 @@ export function CooldownPolicyFormFragment({ provider, onCancel, window }: Coold
 			delete cleaned.tpm_ttl_seconds;
 			policy.quota = cleaned;
 		}
-		return policy as unknown as CooldownPolicy;
+		return policy;
 	};
 
 	const onCapabilityModeChange = (key: CooldownCapabilityKey, next: CooldownCapabilityMode) => {
-		setModes((prev) => ({ ...prev, [key]: next }));
+		if (key !== "escalation") return;
+		setEscalationMode(next);
 		const options = { shouldDirty: true, shouldValidate: true };
 		if (next === "inherit") {
-			form.setValue(key, undefined as never, options);
+			form.setValue("escalation", undefined as never, options);
 			return;
 		}
 		if (next === "disabled") {
-			form.setValue(key, { enabled: false } as never, options);
+			form.setValue("escalation", { enabled: false } as never, options);
 			return;
 		}
 		// Custom starts from what the provider actually gets today, so the
 		// operator edits a meaningful baseline instead of empty inputs.
-		form.setValue(key, { ...effective[key], enabled: true } as never, options);
-	};
-
-	const onAdoptLearnedLimit = (limit: LearnedLimitEntry) => {
-		const token = limit.estimatedTokenLimit;
-		const request = limit.estimatedRequestLimit;
-		if (token === null && request === null) return;
-		// Never mix learning levels. A key_model estimate is one credential's
-		// budget; writing it into a model-wide gate (or the reverse) is the
-		// "N times the budget" mistake the scope field exists to prevent.
-		const expectedScope = limit.scope === "key_model" ? "key" : "provider_model";
-		if (capacityScope !== expectedScope) return;
-		const current = form.getValues("capacity");
-		const base = current ?? { ...effective.capacity, enabled: true };
-		const next = { ...base, enabled: true };
-		if (limit.scope === "key_model") {
-			// The estimate belongs to ONE credential. Writing it into the shared
-			// token_limit would grant every other key the same budget, so it goes
-			// to that credential's override (the most specific layer the gate
-			// applies to it). Without a key name there is nothing to attach it
-			// to — refuse instead of silently widening the budget.
-			const keyName = limit.keyName;
-			if (!keyName) return;
-			const keyEntry = { ...(next.key_limits?.[keyName] ?? {}) };
-			if (token !== null) keyEntry.token_limit = token;
-			if (request !== null) keyEntry.request_limit = request;
-			next.key_limits = { ...(next.key_limits ?? {}), [keyName]: keyEntry };
-		} else {
-			if (token !== null) next.token_limit = token;
-			if (request !== null) next.request_limit = request;
-		}
-		form.setValue("capacity", next, { shouldDirty: true, shouldValidate: true });
-		setModes((prev) => ({ ...prev, capacity: "custom" }));
-		setOpenSections((prev) => (prev.includes("capacity") ? prev : [...prev, "capacity"]));
-		void form.trigger("capacity");
+		form.setValue("escalation", { ...effective.escalation, enabled: true } as never, options);
 	};
 
 	const onSubmit = (data: CooldownPolicyFormSchema) => {
@@ -285,8 +253,9 @@ export function CooldownPolicyFormFragment({ provider, onCancel, window }: Coold
 			.then(() => {
 				toast.success(t("fragments.cooldownPolicy.toast.updated"));
 				initialValuesRef.current = JSON.parse(JSON.stringify(data)) as CooldownPolicyFormSchema;
-				setModes(modesFromValues(data));
+				setEscalationMode(cooldownCapabilityMode(data.escalation));
 				form.reset(data);
+				dispatch(setProviderFormDirtyState(false));
 			})
 			.catch((err: unknown) => {
 				toast.error(t("fragments.cooldownPolicy.toast.failedToUpdate"), {
@@ -295,28 +264,52 @@ export function CooldownPolicyFormFragment({ provider, onCancel, window }: Coold
 			});
 	};
 
-	const onRestoreDefault = () => {
+	/**
+	 * Clears the sections THIS form owns and nothing else. The capacity gate's
+	 * budgets belong to the other form, so they are written back untouched
+	 * (a whole-policy `null` would drop them, which is exactly the
+	 * collateral damage the split exists to prevent).
+	 *
+	 * Destructive within its half, so it is guarded by a dialog that lists
+	 * exactly what disappears, and the success toast can undo it once.
+	 */
+	const onConfirmRestoreDefault = () => {
+		const snapshot = providerRef.current.cooldown_policy ?? null;
+		const remaining = remainingPolicyAfterRemoving(snapshot, COOLDOWN_RULE_SECTIONS);
+		setRestoreDialogOpen(false);
 		updateProvider(
 			buildProviderUpdatePayload(provider, {
-				cooldown_policy: null,
+				cooldown_policy: remaining,
 			}),
 		)
 			.unwrap()
 			.then(() => {
-				toast.success(t("fragments.cooldownPolicy.toast.cleared"));
-				// Provider props still carry the old policy until the update
-				// invalidates the tag, so reset to the "no custom policy" shape
-				// explicitly instead of re-deriving it from `provider`.
-				const resetValues = {
-					rate_limit: DEFAULT_RATE_LIMIT_RULE(60),
-					quota: undefined,
-					capacity: undefined,
-					escalation: undefined,
-					learning: undefined,
-				} as CooldownPolicyFormSchema;
+				const resetValues = EMPTY_RESTORE_VALUES();
 				initialValuesRef.current = JSON.parse(JSON.stringify(resetValues)) as CooldownPolicyFormSchema;
-				setModes(modesFromValues(resetValues));
+				setEscalationMode(cooldownCapabilityMode(resetValues.escalation));
 				form.reset(resetValues);
+				dispatch(setProviderFormDirtyState(false));
+				toast.success(t("fragments.cooldownPolicy.toast.cleared"), {
+					action: {
+						label: t("fragments.cooldownPolicy.toast.undo"),
+						onClick: () => {
+							// Put the snapshot back verbatim — the same object that
+							// was stored, so nothing is re-derived or re-defaulted.
+							updateProvider(
+								buildProviderUpdatePayload(providerRef.current, {
+									cooldown_policy: snapshot,
+								}),
+							)
+								.unwrap()
+								.then(() => toast.success(t("fragments.cooldownPolicy.toast.restored")))
+								.catch((err: unknown) => {
+									toast.error(t("fragments.cooldownPolicy.toast.failedToUpdate"), {
+										description: getErrorMessage(err),
+									});
+								});
+						},
+					},
+				});
 			})
 			.catch((err: unknown) => {
 				toast.error(t("fragments.cooldownPolicy.toast.failedToUpdate"), {
@@ -325,40 +318,11 @@ export function CooldownPolicyFormFragment({ provider, onCancel, window }: Coold
 			});
 	};
 
-	const noLimitLabel = tc("cooldownCapability.capacity.noLimit");
 	const escalationSummary = effective.escalation.enabled
 		? tc("cooldownCapability.escalation.effectiveSummary", { multiplier: effective.escalation.max_multiplier })
 		: tc("cooldownCapability.summaryDisabled");
-	const capacitySummary = effective.capacity.enabled
-		? tc("cooldownCapability.capacity.effectiveSummary", {
-				tokens: effective.capacity.token_limit > 0 ? formatInt(effective.capacity.token_limit) : noLimitLabel,
-				requests: effective.capacity.request_limit > 0 ? formatInt(effective.capacity.request_limit) : noLimitLabel,
-				window: effective.capacity.window_seconds,
-				headroom: effective.capacity.headroom,
-				scope: tc(`cooldownCapability.capacity.scope.${effective.capacity.scope}`),
-				action: tc(`cooldownCapability.capacity.action.${effective.capacity.action}`),
-			})
-		: tc("cooldownCapability.summaryDisabled");
-	const learningSummary = effective.learning.enabled
-		? tc("cooldownCapability.learning.effectiveSummary", {
-				window: effective.learning.window_seconds,
-				min: effective.learning.min_samples,
-				max: effective.learning.max_samples,
-			})
-		: tc("cooldownCapability.summaryDisabled");
-	const capabilitySummaries: Record<CooldownCapabilityKey, string> = {
-		escalation: escalationSummary,
-		capacity: capacitySummary,
-		learning: learningSummary,
-	};
 
 	const updateDisabled = !hasUpdateProviderAccess || isUpdatingProvider;
-	// Both are read from the watched form state (not getValues) so the learning
-	// panel re-filters as soon as the operator changes the gate's scope/window.
-	const capacityWindowSeconds = watchedFormValues.capacity?.window_seconds ?? effective.capacity.window_seconds;
-	const capacityScope = (watchedFormValues.capacity?.scope ?? effective.capacity.scope ?? "provider") as NonNullable<
-		CooldownCapacityConfig["scope"]
-	>;
 
 	return (
 		<Form {...form}>
@@ -377,14 +341,14 @@ export function CooldownPolicyFormFragment({ provider, onCancel, window }: Coold
 					<InnerFields provider={String(provider.name)} />
 				</div>
 
-				{/* Three per-provider capability overrides — inherit / custom / off. */}
+				{/* Adaptive TTL escalation — the only capability this half owns. */}
 				<div data-testid="providercooldown-capabilities" className="rounded-md border px-3">
 					<Accordion type="multiple" value={openSections} onValueChange={setOpenSections}>
 						<AccordionItem value="escalation">
 							<AccordionTrigger data-testid="providercooldown-escalation-accordion-trigger">
 								<span className="flex items-center gap-2 text-sm font-medium">
 									{tc("cooldownCapability.escalation.title")}
-									<span className="text-muted-foreground text-xs font-normal">{tc(`cooldownCapability.mode.${modes.escalation}`)}</span>
+									<span className="text-muted-foreground text-xs font-normal">{tc(`cooldownCapability.mode.${escalationMode}`)}</span>
 								</span>
 							</AccordionTrigger>
 							<AccordionContent className="pt-0">
@@ -392,9 +356,9 @@ export function CooldownPolicyFormFragment({ provider, onCancel, window }: Coold
 									testId="providercooldown-escalation-card"
 									title={tc("cooldownCapability.escalation.title")}
 									description={tc("cooldownCapability.escalation.description")}
-									value={modes.escalation}
+									value={escalationMode}
 									onChange={(next) => onCapabilityModeChange("escalation", next)}
-									inheritedSummary={capabilitySummaries.escalation}
+									inheritedSummary={escalationSummary}
 									disabled={updateDisabled}
 								>
 									<EscalationFields
@@ -405,79 +369,18 @@ export function CooldownPolicyFormFragment({ provider, onCancel, window }: Coold
 								</CapabilityOverrideCard>
 							</AccordionContent>
 						</AccordionItem>
-
-						<AccordionItem value="capacity">
-							<AccordionTrigger data-testid="providercooldown-capacity-accordion-trigger">
-								<span className="flex items-center gap-2 text-sm font-medium">
-									{tc("cooldownCapability.capacity.title")}
-									<span className="text-muted-foreground text-xs font-normal">{tc(`cooldownCapability.mode.${modes.capacity}`)}</span>
-								</span>
-							</AccordionTrigger>
-							<AccordionContent className="pt-0">
-								<CapabilityOverrideCard
-									testId="providercooldown-capacity-card"
-									title={tc("cooldownCapability.capacity.title")}
-									description={tc("cooldownCapability.capacity.description")}
-									value={modes.capacity}
-									onChange={(next) => onCapabilityModeChange("capacity", next)}
-									inheritedSummary={capabilitySummaries.capacity}
-									disabled={updateDisabled}
-								>
-									<CapacityFields
-										value={form.watch("capacity") ?? {}}
-										onChange={(next) => form.setValue("capacity", next, { shouldDirty: true, shouldValidate: true })}
-										disabled={updateDisabled}
-										keys={providerKeys}
-										modelOptions={modelOptions}
-									/>
-								</CapabilityOverrideCard>
-							</AccordionContent>
-						</AccordionItem>
-
-						<AccordionItem value="learning">
-							<AccordionTrigger data-testid="providercooldown-learning-accordion-trigger">
-								<span className="flex items-center gap-2 text-sm font-medium">
-									{tc("cooldownCapability.learning.title")}
-									<span className="text-muted-foreground text-xs font-normal">{tc(`cooldownCapability.mode.${modes.learning}`)}</span>
-								</span>
-							</AccordionTrigger>
-							<AccordionContent className="pt-0">
-								<CapabilityOverrideCard
-									testId="providercooldown-learning-card"
-									title={tc("cooldownCapability.learning.title")}
-									description={tc("cooldownCapability.learning.description")}
-									value={modes.learning}
-									onChange={(next) => onCapabilityModeChange("learning", next)}
-									inheritedSummary={capabilitySummaries.learning}
-									disabled={updateDisabled}
-									panel={
-										<LearnedLimitsPanel
-											provider={String(provider.name)}
-											capacityWindowSeconds={capacityWindowSeconds}
-											capacityScope={capacityScope}
-											onAdopt={onAdoptLearnedLimit}
-											disabled={updateDisabled}
-										/>
-									}
-								>
-									<LearningFields
-										value={form.watch("learning") ?? {}}
-										onChange={(next) => form.setValue("learning", next, { shouldDirty: true, shouldValidate: true })}
-										disabled={updateDisabled}
-									/>
-								</CapabilityOverrideCard>
-							</AccordionContent>
-						</AccordionItem>
 					</Accordion>
 				</div>
 
-				<div className="flex flex-wrap items-center justify-between gap-2 pb-6">
+				{/* Sticky so the destructive "restore default" button and the save
+				    button stay reachable while the (long) policy form scrolls. */}
+				<div className="bg-background/95 sticky bottom-0 -mx-6 mt-2 flex flex-wrap items-center justify-between gap-2 border-t px-6 py-3 backdrop-blur">
 					<div className="flex flex-wrap items-center gap-2">
 						<Button
 							type="button"
 							variant="outline"
 							size="sm"
-							onClick={onRestoreDefault}
+							onClick={() => setRestoreDialogOpen(true)}
 							disabled={updateDisabled}
 							data-testid="provider-cooldown-clear-button"
 						>
@@ -502,6 +405,20 @@ export function CooldownPolicyFormFragment({ provider, onCancel, window }: Coold
 					</div>
 				</div>
 			</form>
+
+			<RestoreDefaultDialog
+				open={restoreDialogOpen}
+				onOpenChange={setRestoreDialogOpen}
+				summary={summarizePolicyForRemoval(provider.cooldown_policy, COOLDOWN_RULE_SECTIONS)}
+				onConfirm={onConfirmRestoreDefault}
+				isLoading={isUpdatingProvider}
+				testIds={{
+					dialog: "provider-cooldown-clear-dialog",
+					list: "provider-cooldown-clear-list",
+					cancel: "provider-cooldown-clear-cancel",
+					confirm: "provider-cooldown-clear-confirm",
+				}}
+			/>
 		</Form>
 	);
 }
@@ -514,6 +431,10 @@ export function CooldownPolicyFormFragment({ provider, onCancel, window }: Coold
 function ErrorSampleBrowserBridge({ provider, window }: { provider: ModelProvider["name"]; window?: CooldownWindowKey }) {
 	const { t } = useTranslation("providers");
 	const { control, getValues, setValue } = useFormContext<CooldownPolicyFormSchema>();
+	// Watch the rules so "already covered" flips the moment the operator edits
+	// a match, instead of describing the last render's rules.
+	const rateLimit = useWatch({ control, name: "rate_limit" }) as CooldownPolicyRuleFormSchema | undefined;
+	const quota = useWatch({ control, name: "quota" }) as CooldownPolicyRuleFormSchema | undefined;
 
 	const [pendingPattern, setPendingPattern] = useState<ErrorPattern | null>(null);
 	const [dialogOpen, setDialogOpen] = useState(false);
@@ -523,9 +444,54 @@ function ErrorSampleBrowserBridge({ provider, window }: { provider: ModelProvide
 		setDialogOpen(true);
 	};
 
+	/**
+	 * A shape is "already applied" when either rule's matches cover it. The
+	 * returned label names the rule so the badge says WHERE it is covered.
+	 */
+	const coverageOf = useCallback(
+		(pattern: ErrorPattern): { verdict: CoverageVerdict; rule: RuleField } | null => {
+			for (const rule of RULE_FIELDS) {
+				const verdict = findCoverageInRule(pattern, rule === "rate_limit" ? rateLimit : quota);
+				if (verdict.covered) return { verdict, rule };
+			}
+			return null;
+		},
+		[rateLimit, quota],
+	);
+
+	const isApplied = (_rank: number, pattern: ErrorPattern): string | undefined => {
+		const hit = coverageOf(pattern);
+		if (!hit) return undefined;
+		return t("fragments.cooldownPolicy.errorSample.coveredDetail", {
+			rule: t(`fragments.cooldownPolicy.${hit.rule}.label`),
+			index: (hit.verdict.matchIndex ?? 0) + 1,
+		});
+	};
+
 	const handleConfirmApply = (targetRule: RuleField) => {
 		const pattern = pendingPattern;
 		if (!pattern) return;
+
+		// The list was rendered from an older form state; re-check right before
+		// writing so a stale row cannot insert a duplicate match.
+		const staleCoverage = findCoverageInRule(pattern, getValues(targetRule));
+		if (staleCoverage.covered) {
+			setDialogOpen(false);
+			setPendingPattern(null);
+			toast.info(
+				t("fragments.cooldownPolicy.errorSample.toast.alreadyCovered", {
+					rule: t(`fragments.cooldownPolicy.${targetRule}.label`),
+					index: (staleCoverage.matchIndex ?? 0) + 1,
+				}),
+			);
+			return;
+		}
+		if (!isCooldownCandidate(pattern)) {
+			setDialogOpen(false);
+			setPendingPattern(null);
+			toast.warning(t("fragments.cooldownPolicy.errorSample.toast.notApplicable"));
+			return;
+		}
 
 		const newMatch: CooldownPolicyMatchFormSchema = {};
 
@@ -564,7 +530,7 @@ function ErrorSampleBrowserBridge({ provider, window }: { provider: ModelProvide
 
 	return (
 		<div className="flex flex-col gap-3">
-			<ErrorSampleBrowser provider={String(provider)} onApply={handleApply} window={window} />
+			<ErrorSampleBrowser provider={String(provider)} onApply={handleApply} window={window} isApplied={isApplied} />
 
 			<Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
 				<DialogContent data-testid="error-sample-apply-dialog">
@@ -1072,7 +1038,7 @@ function MatchEditor({
 			{/* Last by design: the dimension governs which TTL the match cools
 			    with, so it is filled in once the predicate is known — and 自动
 			    echoes what the classifier would decide for that predicate. */}
-			{ruleKey === "rate_limit" && <DimensionField ruleKey={ruleKey} index={index} control={control} />}
+			{ruleKey === "rate_limit" && <DimensionField ruleKey={ruleKey} index={index} />}
 		</div>
 	);
 }
@@ -1091,7 +1057,7 @@ function MatchEditor({
  * this match's own predicates, so the operator can see the effect without
  * sending a request.
  */
-function DimensionField({ ruleKey, index, control }: { ruleKey: RuleField; index: number; control: Control<CooldownPolicyFormSchema> }) {
+function DimensionField({ ruleKey, index }: { ruleKey: RuleField; index: number }) {
 	const { t } = useTranslation("providers");
 	const { setValue, watch } = useFormContext<CooldownPolicyFormSchema>();
 	const baseName = `${ruleKey}.match.${index}` as const;

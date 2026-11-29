@@ -3,11 +3,12 @@
  * @file OverviewTab component tests
  *
  * OverviewTab is now a read-only dashboard showing key counts, model counts,
- * cooldown summary, retry policy, and configuration suggestions. Editing
- * lives in dedicated tabs (Cooldown, Network, Advanced).
+ * the capacity gate, the cooldown rules summary, retry policy and
+ * configuration suggestions. Editing lives in dedicated tabs (Capacity gate,
+ * Cooldown, Network, Advanced).
  */
-import { describe, it, expect, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { beforeEach, describe, it, expect, vi } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
 
 vi.mock("react-i18next", () => ({
 	useTranslation: () => ({
@@ -21,6 +22,42 @@ vi.mock("nuqs", () => ({
 	useQueryState: () => [null, vi.fn()],
 	parseAsString: {},
 }));
+
+// The overview's two stability cards read live counters from the
+// provider-cooldown plugin. Missing data renders "—", so the default here is
+// an empty snapshot.
+const mocks = vi.hoisted(() => ({
+	usageEntries: [] as Array<Record<string, unknown>>,
+	usageError: undefined as unknown,
+}));
+
+vi.mock("@/lib/store/apis/providerUsageApi", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@/lib/store/apis/providerUsageApi")>();
+	return {
+		...actual,
+		useGetProviderUsageQuery: (args: { provider: string; windowMinutes: number }) => ({
+			data: mocks.usageError
+				? undefined
+				: { provider: args.provider, window_minutes: args.windowMinutes, start_time: "", end_time: "", entries: mocks.usageEntries },
+			error: mocks.usageError,
+			isLoading: false,
+			fulfilledTimeStamp: 1_700_000_000_000,
+		}),
+	};
+});
+
+vi.mock("@/lib/store/apis/pluginsApi", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@/lib/store/apis/pluginsApi")>();
+	return {
+		...actual,
+		useGetCooldownStateQuery: () => ({ data: { state: [] }, error: undefined, isLoading: false }),
+		useGetCapacityUsageQuery: () => ({
+			data: { plugin: "provider-cooldown", count: 0, entries: [] },
+			error: undefined,
+			isLoading: false,
+		}),
+	};
+});
 
 import { OverviewTab } from "./OverviewTab";
 import type { OverviewTabProps } from "./OverviewTab";
@@ -73,13 +110,59 @@ const providerWithManyKeys: OverviewTabProps["provider"] = {
 };
 
 describe("OverviewTab", () => {
-	it("should render the four read-only cards", () => {
+	beforeEach(() => {
+		mocks.usageEntries = [];
+		mocks.usageError = undefined;
+	});
+
+	it("should render the read-only cards, including the capacity gate", () => {
 		render(<OverviewTab provider={mockProvider} />);
 
 		expect(screen.getByTestId("providers2-overview-keys")).not.toBeNull();
 		expect(screen.getByTestId("providers2-overview-models")).not.toBeNull();
+		expect(screen.getByTestId("providers2-overview-capacity")).not.toBeNull();
 		expect(screen.getByTestId("providers2-overview-cooldown-policy")).not.toBeNull();
 		expect(screen.getByTestId("providers2-overview-retry")).not.toBeNull();
+	});
+
+	it("shows the capacity gate's configured unit and window", () => {
+		const withGate: OverviewTabProps["provider"] = {
+			...mockProvider,
+			cooldown_policy: {
+				capacity: { enabled: true, scope: "key", window_seconds: 120, token_limit: 1000 },
+			},
+		};
+		render(<OverviewTab provider={withGate} />);
+
+		const card = screen.getByTestId("providers2-overview-capacity");
+		expect(card.textContent).toContain("providers2.overview.capacityEnabled");
+		// The enum is translated, not printed raw ("key" used to leak through).
+		expect(card.textContent).toContain("cooldownCapability.capacity.scope.key");
+		expect(card.textContent).toContain("120s");
+	});
+
+	it("says the capacity gate inherits when nothing is configured", () => {
+		render(<OverviewTab provider={{ ...mockProvider, cooldown_policy: undefined }} />);
+
+		const card = screen.getByTestId("providers2-overview-capacity");
+		expect(card.textContent).toContain("providers2.overview.capacityUsingDefault");
+	});
+
+	it("adds a 'manage' jump to the capacity tab", () => {
+		const navigate = vi.fn();
+		render(<OverviewTab provider={mockProvider} onNavigateTab={navigate} />);
+
+		fireEvent.click(screen.getByTestId("providers2-overview-capacity-manage"));
+		expect(navigate).toHaveBeenCalledWith("capacity");
+	});
+
+	it("shows the cooldown card's live cooling count", () => {
+		render(<OverviewTab provider={mockProvider} />);
+
+		const card = screen.getByTestId("providers2-overview-cooldown-policy");
+		expect(card.textContent).toContain("providers2.overview.cooldownActiveLabel");
+		// Empty snapshot → a real 0, not "—".
+		expect(screen.getByTestId("providers2-overview-cooldown-active").textContent).toContain("0");
 	});
 
 	it("should display API Key count", () => {
@@ -154,5 +237,24 @@ describe("OverviewTab", () => {
 		manageBtn.click();
 
 		expect(navigate).toHaveBeenCalledWith("keys");
+	});
+
+	it("puts a drillable health line above the rest of the overview", () => {
+		const navigate = vi.fn();
+		mocks.usageEntries = [{ model: "gpt-4o", key_id: "key-1", requests: 100, errors: 5, total_tokens: 0 }];
+		render(<OverviewTab provider={mockProvider} onNavigateTab={navigate} />);
+
+		const health = screen.getByTestId("providers2-overview-health");
+		const suggestions = screen.getByTestId("providers2-overview-tab").firstElementChild;
+		expect(health).toBe(suggestions);
+
+		// Gate / cooling drill into their tabs; the error rate links to the logs.
+		fireEvent.click(screen.getByTestId("providers2-overview-health-gate"));
+		expect(navigate).toHaveBeenCalledWith("capacity");
+		fireEvent.click(screen.getByTestId("providers2-overview-health-cooling"));
+		expect(navigate).toHaveBeenCalledWith("cooldown");
+		const link = screen.getByTestId("providers2-overview-health-error-rate");
+		expect(link.textContent).toContain("5.0%");
+		expect(link.getAttribute("href")).toBe("/workspace/logs?providers=openai");
 	});
 });

@@ -2,9 +2,11 @@ import type { CooldownCapacityConfig, CooldownCapacityKeyLimit, CooldownCapacity
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { DEFAULT_CAPACITY_ACTION, DEFAULT_CAPACITY_SCOPE } from "./defaults";
 import { CooldownNumberField, CooldownSelectField, CooldownSwitchRow } from "./fieldPrimitives";
+import { cn } from "@/lib/utils";
 
 type CapacityScope = NonNullable<CooldownCapacityConfig["scope"]>;
 type CapacityAction = NonNullable<CooldownCapacityConfig["action"]>;
@@ -13,6 +15,18 @@ type CapacityAction = NonNullable<CooldownCapacityConfig["action"]>;
 export interface CapacityKeyOption {
 	id: string;
 	name: string;
+}
+
+/**
+ * The budget row that a just-adopted learned limit landed in.
+ *
+ * The editor highlights it briefly so the operator sees WHERE the number went
+ * instead of hunting for it in a list of credentials.
+ */
+export interface CapacityHighlight {
+	layer: "provider" | "key" | "keyModel";
+	keyName?: string;
+	model?: string;
 }
 
 interface CapacityFieldsProps {
@@ -31,6 +45,21 @@ interface CapacityFieldsProps {
 	 * disables adding model overrides.
 	 */
 	modelOptions?: ReadonlyArray<string>;
+	/** Row to highlight (and scroll to) after an adoption. */
+	highlight?: CapacityHighlight | null;
+}
+
+/**
+ * The test id of the row a highlight refers to.
+ *
+ * The provider-level budget has no per-key row, so it maps to the shared
+ * token-limit field instead.
+ */
+function capacityHighlightTestId(highlight: CapacityHighlight): string | null {
+	if (highlight.layer === "provider") return "providercooldown-capacity-token-limit";
+	if (highlight.layer === "key") return highlight.keyName ? `providercooldown-capacity-key-limit-${highlight.keyName}` : null;
+	if (!highlight.keyName || !highlight.model) return null;
+	return `providercooldown-capacity-key-model-row-${highlight.keyName}-${highlight.model}`;
 }
 
 /**
@@ -47,12 +76,27 @@ interface CapacityFieldsProps {
  * Step 1 multiplies step 2 — a limit is per budget unit, not a total — so the
  * consequence is spelled out in between instead of being left to arithmetic.
  */
-export function CapacityFields({ value, onChange, disabled, keys = [], modelOptions = [] }: CapacityFieldsProps) {
+export function CapacityFields({ value, onChange, disabled, keys = [], modelOptions = [], highlight = null }: CapacityFieldsProps) {
 	const { t } = useTranslation("common");
 	const enabled = value.enabled ?? false;
 	const scope = value.scope ?? DEFAULT_CAPACITY_SCOPE;
 	const keyLimits = value.key_limits ?? {};
 	const fieldsDisabled = disabled || !enabled;
+
+	// Scroll the highlighted row into view once it exists. The row is rendered
+	// by this component, so the DOM lookup stays local to whoever owns the rows.
+	const rootRef = useRef<HTMLDivElement | null>(null);
+	useEffect(() => {
+		if (!highlight) return;
+		const root = rootRef.current;
+		if (!root) return;
+		const testId = capacityHighlightTestId(highlight);
+		if (!testId) return;
+		const node = root.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+		// jsdom (unit tests) has no scrollIntoView; the highlight itself is what
+		// the test asserts, so a missing scroll implementation is not an error.
+		if (typeof node?.scrollIntoView === "function") node.scrollIntoView({ behavior: "smooth", block: "center" });
+	}, [highlight]);
 
 	const setKeyLimit = (name: string, patch: Partial<CooldownCapacityKeyLimit>) => {
 		const current = keyLimits[name] ?? {};
@@ -150,7 +194,7 @@ export function CapacityFields({ value, onChange, disabled, keys = [], modelOpti
 	const showExplosionWarning = unitCount !== null && unitCount >= 16;
 
 	return (
-		<div className="space-y-3">
+		<div className="space-y-3" ref={rootRef}>
 			<CooldownSwitchRow
 				label={t("cooldownCapability.capacity.title")}
 				description={t("cooldownCapability.capacity.description")}
@@ -290,11 +334,12 @@ export function CapacityFields({ value, onChange, disabled, keys = [], modelOpti
 								const modelOverrides = override?.models ?? {};
 								const usedModels = Object.keys(modelOverrides);
 								const availableModels = modelOptions.filter((m) => !usedModels.includes(m));
+								const isHighlighted = highlight?.layer === "key" && highlight.keyName === key.name;
 								return (
 									<div
 										key={key.id || key.name}
 										data-testid={`providercooldown-capacity-key-limit-${key.name}`}
-										className="rounded-md border p-2.5"
+										className={cn("rounded-md border p-2.5", isHighlighted && "ring-2 ring-primary ring-offset-2")}
 									>
 										<div className="mb-2 flex items-center justify-between gap-2">
 											<span className="font-mono text-xs break-all">{key.name}</span>
@@ -366,11 +411,16 @@ export function CapacityFields({ value, onChange, disabled, keys = [], modelOpti
 														const modelEntry = modelOverrides[model] ?? {};
 														const rowId = `${key.name}-${model}`;
 														const rowModels = modelOptions.includes(model) ? modelOptions : [model, ...modelOptions];
+														const isModelHighlighted =
+															highlight?.layer === "keyModel" && highlight.keyName === key.name && highlight.model === model;
 														return (
 															<div
 																key={model}
 																data-testid={`providercooldown-capacity-key-model-row-${rowId}`}
-																className="bg-muted/30 space-y-2 rounded-md border border-dashed p-2"
+																className={cn(
+																	"bg-muted/30 space-y-2 rounded-md border border-dashed p-2",
+																	isModelHighlighted && "ring-2 ring-primary ring-offset-2",
+																)}
 															>
 																<div className="flex items-center justify-between gap-2">
 																	<Select
