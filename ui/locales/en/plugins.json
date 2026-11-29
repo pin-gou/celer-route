@@ -40,6 +40,8 @@
 		"editPluginSequence": "Edit Plugin Sequence"
 	},
 	"pluginForm": {
+		"saving": "Saving...",
+		"formErrorToast": "Please fix the form errors before saving",
 		"title": "Plugin Configuration",
 		"nameRequiredValidation": "Name is required",
 		"nameLabel": "Name",
@@ -94,6 +96,7 @@
 		"configLabel": "Configuration (JSON)"
 	},
 	"sequence": {
+		"savedToast": "Plugin order saved",
 		"title": "Edit Plugin Sequence",
 		"description": "Drag plugins above or below the built-in plugins block to control execution order.",
 		"builtinPlugins": "Built-in Plugins",
@@ -110,6 +113,12 @@
 		"errorToast": "Failed to delete plugin"
 	},
 	"rtk": {
+		"monitoringTitle": "Monitoring",
+		"saveConfiguration": "Save Configuration",
+		"saving": "Saving...",
+		"savedToast": "RTK settings saved",
+		"saveFailedToast": "Failed to save RTK settings",
+		"formErrorToast": "Please fix the form errors before saving",
 		"cavemanEngineTitle": "Caveman engine (user prose)",
 		"tabShared": "Shared config",
 		"tabRtk": "RTK config",
@@ -555,6 +564,10 @@
 		"jsonparser": "JSON Parser"
 	},
 	"loggingConfig": {
+		"saveConfiguration": "Save Configuration",
+		"saving": "Saving...",
+		"savedToast": "Logging settings saved",
+		"saveFailedToast": "Failed to save logging settings",
 		"settingsTitle": "Logging Settings",
 		"disableContentLoggingLabel": "Disable Content Logging",
 		"disableContentLoggingDescription": "When enabled, request/response content is not written to logs.",
@@ -567,6 +580,10 @@
 		"loggingHeadersPlaceholder": "e.g. x-bf-vk"
 	},
 	"semanticCacheConfig": {
+		"saveConfiguration": "Save Configuration",
+		"saving": "Saving...",
+		"savedToast": "Semantic cache settings saved",
+		"saveFailedToast": "Failed to save semantic cache settings",
 		"settingsTitle": "Semantic Cache Settings",
 		"providerLabel": "Provider",
 		"providerDescription": "Embedding provider used to vectorize cache keys.",
@@ -595,6 +612,10 @@
 		"excludeSystemPromptDescription": "When enabled, the system prompt is not part of the cache key."
 	},
 	"mockerConfig": {
+		"saveConfiguration": "Save Configuration",
+		"saving": "Saving...",
+		"savedToast": "Mocker settings saved",
+		"saveFailedToast": "Failed to save mocker settings",
 		"settingsTitle": "Mocker Settings",
 		"invalidJsonError": "Invalid JSON or schema validation failed",
 		"editorDescription": "Edit the mocker plugin configuration as JSON."

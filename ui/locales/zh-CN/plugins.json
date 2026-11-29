@@ -40,6 +40,8 @@
 		"editPluginSequence": "编辑插件执行顺序"
 	},
 	"pluginForm": {
+		"saving": "保存中…",
+		"formErrorToast": "请先修正表单错误再提交",
 		"title": "插件配置",
 		"nameRequiredValidation": "名称必填",
 		"nameLabel": "名称",
@@ -94,6 +96,7 @@
 		"configLabel": "配置（JSON）"
 	},
 	"sequence": {
+		"savedToast": "插件顺序已保存",
 		"title": "编辑插件执行顺序",
 		"description": "将插件拖到内置插件块的上方或下方，以控制执行顺序。",
 		"builtinPlugins": "内置插件",
@@ -110,6 +113,12 @@
 		"errorToast": "删除插件失败"
 	},
 	"rtk": {
+		"monitoringTitle": "监控",
+		"saveConfiguration": "保存配置",
+		"saving": "保存中…",
+		"savedToast": "RTK 配置已保存",
+		"saveFailedToast": "保存 RTK 配置失败",
+		"formErrorToast": "请先修正表单错误再保存",
 		"cavemanEngineTitle": "Caveman 引擎（用户散文）",
 		"tabShared": "共享配置",
 		"tabRtk": "RTK 配置",
@@ -555,6 +564,10 @@
 		"jsonparser": "JSON 解析器"
 	},
 	"loggingConfig": {
+		"saveConfiguration": "保存配置",
+		"saving": "保存中…",
+		"savedToast": "日志配置已保存",
+		"saveFailedToast": "保存日志配置失败",
 		"settingsTitle": "日志记录设置",
 		"disableContentLoggingLabel": "禁用内容日志记录",
 		"disableContentLoggingDescription": "启用后，请求/响应内容不会写入日志。",
@@ -567,6 +580,10 @@
 		"loggingHeadersPlaceholder": "例如 x-bf-vk"
 	},
 	"semanticCacheConfig": {
+		"saveConfiguration": "保存配置",
+		"saving": "保存中…",
+		"savedToast": "语义缓存配置已保存",
+		"saveFailedToast": "保存语义缓存配置失败",
 		"settingsTitle": "语义缓存设置",
 		"providerLabel": "提供方",
 		"providerDescription": "用于对缓存键向量化的嵌入提供方。",
@@ -595,6 +612,10 @@
 		"excludeSystemPromptDescription": "启用后系统提示词不计入缓存键。"
 	},
 	"mockerConfig": {
+		"saveConfiguration": "保存配置",
+		"saving": "保存中…",
+		"savedToast": "Mocker 配置已保存",
+		"saveFailedToast": "保存 Mocker 配置失败",
 		"settingsTitle": "Mocker 设置",
 		"invalidJsonError": "JSON 无效或未通过模式校验",
 		"editorDescription": "以 JSON 格式编辑 mocker 插件配置。"
