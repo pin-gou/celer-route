@@ -296,7 +296,20 @@
 			},
 			"tooltip": {
 				"edit": "编辑",
-				"delete": "删除"
+				"delete": "删除",
+				"rotate": "轮换凭证"
+			},
+			"rotate": {
+				"title": "轮换 Provider 凭证",
+				"description": "替换该密钥已保存的凭证。密钥 ID 与名称保持不变，因此引用它的所有虚拟密钥无需修改。",
+				"valueLabel": "新凭证",
+				"valuePlaceholder": "粘贴新的密钥",
+				"warning": "关联该 provider 的所有团队密钥将立即使用新凭证。",
+				"confirm": "轮换",
+				"cancel": "取消",
+				"success": "Provider 凭证已轮换",
+				"successHint": "关联该 provider 的所有团队密钥现已使用新凭证。",
+				"failed": "轮换 Provider 凭证失败"
 			},
 			"toast": {
 				"keyEnabled": "密钥已启用",

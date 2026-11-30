@@ -63,7 +63,13 @@
 		"featureFlags": "Feature Flags",
 		"promptRepository": "Prompt Repository",
 		"skillsRepository": "Skills Repository",
-		"extensions": "Extensions"
+		"extensions": "Extensions",
+		"members": "Members",
+		"teams": "Teams",
+		"alerting": "Alerting",
+		"reports": "Reports",
+		"reportsStandardPrices": "Standard Prices",
+		"reportsGatewayDelta": "Gateway Delta"
 	},
 	"action": {
 		"save": "Save",

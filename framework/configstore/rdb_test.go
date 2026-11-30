@@ -1119,12 +1119,8 @@ func TestUpdateRateLimitPreservesRuntimeCounters(t *testing.T) {
 // user filters compose. A virtual key is assigned to at most one of the three, so
 // supplying several ORs them rather than narrowing to nothing.
 //
-// UserID is unresolvable in the OSS build — the VK↔user link lives in an
-// enterprise-only table — so it contributes a never-true disjunct here: a
-// user-only filter matches nothing instead of silently returning every key. It
-// deliberately does NOT suppress a customer/team disjunct supplied alongside it;
-// those are still resolvable, and dropping them would diverge from the enterprise
-// store, which returns exactly that union.
+// user_id filters the VK's own ownership column (member-owned VKs added in P3b),
+// so it is a real disjunct alongside customer/team rather than a never-true one.
 func TestGetVirtualKeysPaginated_AssignmentFilters(t *testing.T) {
 	store := setupRDBTestStore(t)
 	ctx := context.Background()
@@ -1132,10 +1128,11 @@ func TestGetVirtualKeysPaginated_AssignmentFilters(t *testing.T) {
 	require.NoError(t, store.CreateCustomer(ctx, &tables.TableCustomer{ID: "cust-1", Name: "Customer One"}))
 	require.NoError(t, store.CreateTeam(ctx, &tables.TableTeam{ID: "team-1", Name: "Team One"}))
 
-	custID, teamID := "cust-1", "team-1"
+	custID, teamID, userID := "cust-1", "team-1", "user-1"
 	seed := []*tables.TableVirtualKey{
 		{ID: "vk-cust", Name: "Customer Key", Value: *schemas.NewSecretVar("vk-cust-val"), IsActive: schemas.Ptr(true), CustomerID: &custID},
 		{ID: "vk-team", Name: "Team Key", Value: *schemas.NewSecretVar("vk-team-val"), IsActive: schemas.Ptr(true), TeamID: &teamID},
+		{ID: "vk-user", Name: "User Key", Value: *schemas.NewSecretVar("vk-user-val"), IsActive: schemas.Ptr(true), UserID: &userID},
 		{ID: "vk-none", Name: "Unassigned Key", Value: *schemas.NewSecretVar("vk-none-val"), IsActive: schemas.Ptr(true)},
 	}
 	for _, vk := range seed {
@@ -1150,7 +1147,7 @@ func TestGetVirtualKeysPaginated_AssignmentFilters(t *testing.T) {
 		{
 			name:    "no filters returns every key",
 			params:  VirtualKeyQueryParams{},
-			wantIDs: []string{"vk-cust", "vk-none", "vk-team"},
+			wantIDs: []string{"vk-cust", "vk-none", "vk-team", "vk-user"},
 		},
 		{
 			name:    "customer only",
@@ -1168,26 +1165,29 @@ func TestGetVirtualKeysPaginated_AssignmentFilters(t *testing.T) {
 			wantIDs: []string{"vk-cust", "vk-team"},
 		},
 		{
-			// Fail closed: OSS cannot resolve the assignment, so it matches nothing
-			// rather than falling through to an unfiltered list.
-			name:    "user only matches nothing in OSS",
+			name:    "user only",
 			params:  VirtualKeyQueryParams{UserID: "user-1"},
-			wantIDs: nil,
+			wantIDs: []string{"vk-user"},
 		},
 		{
-			name:    "user plus customer keeps the resolvable customer disjunct",
+			name:    "user plus customer unions both owners",
 			params:  VirtualKeyQueryParams{UserID: "user-1", CustomerID: "cust-1"},
-			wantIDs: []string{"vk-cust"},
+			wantIDs: []string{"vk-cust", "vk-user"},
 		},
 		{
-			name:    "user plus team keeps the resolvable team disjunct",
+			name:    "user plus team unions both owners",
 			params:  VirtualKeyQueryParams{UserID: "user-1", TeamID: "team-1"},
-			wantIDs: []string{"vk-team"},
+			wantIDs: []string{"vk-team", "vk-user"},
 		},
 		{
-			name:    "user plus customer and team keeps both resolvable disjuncts",
+			name:    "user plus customer and team keeps all three disjuncts",
 			params:  VirtualKeyQueryParams{UserID: "user-1", CustomerID: "cust-1", TeamID: "team-1"},
-			wantIDs: []string{"vk-cust", "vk-team"},
+			wantIDs: []string{"vk-cust", "vk-team", "vk-user"},
+		},
+		{
+			name:    "unknown user matches nothing",
+			params:  VirtualKeyQueryParams{UserID: "user-absent"},
+			wantIDs: nil,
 		},
 		{
 			name:    "user filter never widens a non-matching search",
@@ -1523,6 +1523,56 @@ func TestDeleteVirtualKey_CleansUpMultiBudgetScopedModelConfigs(t *testing.T) {
 	var rlCount int64
 	require.NoError(t, store.DB().Model(&tables.TableRateLimit{}).Where("id = ?", "rl-mb").Count(&rlCount).Error)
 	assert.Equal(t, int64(0), rlCount, "owned rate limit should be deleted")
+}
+
+// TestDeleteUser_CleansUpUserScopedModelConfigs pins the member-quota cascade:
+// a user-scoped model config (scope=user, scope_id=<user id>) has no FK on
+// scope_id, so deleting the user must sweep the config and its owned budget
+// explicitly. Without this the quota row survives its owner, is unreachable
+// through the API, and keeps consuming budget rows on every boot.
+func TestDeleteUser_CleansUpUserScopedModelConfigs(t *testing.T) {
+	// OSS seeds only global + virtual_key scopes; the governance plugin registers
+	// "user" at startup. Unit tests in this package don't import that plugin, so
+	// register it here to exercise the real BeforeSave validation.
+	tables.RegisterModelConfigScope(tables.ModelConfigScopeUser)
+
+	store := setupRDBTestStore(t)
+	ctx := context.Background()
+
+	require.NoError(t, store.DB().AutoMigrate(&tables.TableUser{}))
+
+	user := &tables.TableUser{ID: "u-scoped", Email: "quota@example.com", Status: tables.UserStatusActive, Role: tables.UserRoleMember}
+	require.NoError(t, store.CreateUser(ctx, user))
+
+	mc := &tables.TableModelConfig{
+		ID:        "mc-user-scoped",
+		ModelName: tables.ModelConfigAllModels,
+		Scope:     tables.ModelConfigScopeUser,
+		ScopeID:   schemas.Ptr(user.ID),
+	}
+	require.NoError(t, store.CreateModelConfig(ctx, mc))
+	require.NoError(t, store.CreateBudget(ctx, &tables.TableBudget{
+		ID:            "b-user-scoped",
+		MaxLimit:      50,
+		ResetDuration: "1M",
+		ModelConfigID: &mc.ID,
+	}))
+
+	require.NoError(t, store.DeleteUser(ctx, user.ID))
+
+	_, err := store.GetModelConfigByID(ctx, "mc-user-scoped")
+	assert.Error(t, err, "user-scoped model config should be deleted with the user")
+
+	var budgetCount int64
+	require.NoError(t, store.DB().Model(&tables.TableBudget{}).Where("id = ?", "b-user-scoped").Count(&budgetCount).Error)
+	assert.Equal(t, int64(0), budgetCount, "owned budget should be deleted")
+
+	gone, err := store.GetUserByID(ctx, user.ID)
+	require.NoError(t, err)
+	assert.Nil(t, gone, "user row should be deleted")
+
+	// Deleting an already-missing user stays a no-op rather than returning ErrNotFound.
+	require.NoError(t, store.DeleteUser(ctx, user.ID))
 }
 
 // TestCreateModelConfig_RejectsMissingScopeOwner verifies the scope-owner lock in

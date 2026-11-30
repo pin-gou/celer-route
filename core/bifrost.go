@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -746,6 +747,15 @@ func (bifrost *Bifrost) ListAllModels(ctx *schemas.BifrostContext, req *schemas.
 
 				if response == nil || len(response.Data) == 0 {
 					break
+				}
+
+				// Stamp provider attribution before merging. Below, every provider's
+				// models are concatenated into one flat list and schemas.Model carries
+				// no provider on the wire, so this is the last point at which the
+				// origin is unambiguously known. Per-provider policy consumers (the
+				// transport's team ACL narrowing) depend on it.
+				for i := range response.Data {
+					response.Data[i].Provider = providerKey
 				}
 
 				providerModels = append(providerModels, response.Data...)
@@ -7067,6 +7077,26 @@ func clearAnthropicPassthroughForNonNativeProvider(ctx *schemas.BifrostContext, 
 // It manages retries, error handling, and response processing.
 func (bifrost *Bifrost) requestWorker(provider schemas.Provider, config *schemas.ProviderConfig, pq *ProviderQueue, waitGroup *sync.WaitGroup) {
 	defer waitGroup.Done()
+	bifrost.requestWorkerServe(provider, config, pq)
+}
+
+// requestWorkerServe runs the worker's serve loop. requestWorker owns the
+// waitGroup.Done(); this helper only keeps the loop alive. A panic escaping
+// the loop (e.g. from a plugin post-hook or a provider converter) is recovered
+// here so it cannot crash the whole process, and the loop restarts so the
+// provider's queue stays serviced instead of being abandoned to a dead channel.
+func (bifrost *Bifrost) requestWorkerServe(provider schemas.Provider, config *schemas.ProviderConfig, pq *ProviderQueue) {
+	defer func() {
+		if r := recover(); r != nil {
+			bifrost.logger.Error("requestWorker for provider %s panicked: %v\n%s", provider.GetProviderKey(), r, debug.Stack())
+			if !pq.isClosing() {
+				// The provider is still live — keep serving its queue. The stack
+				// has already unwound before this defer runs, so this recursion
+				// restarts at a fresh frame rather than growing the stack.
+				bifrost.requestWorkerServe(provider, config, pq)
+			}
+		}
+	}()
 
 	for {
 		var req *ChannelMessage

@@ -3976,3 +3976,101 @@ func TestReorderRoutingRules_AtomicallySwapsPriorities(t *testing.T) {
 	handler.reorderRoutingRules(reqCtx)
 	assert.Equal(t, fasthttp.StatusBadRequest, reqCtx.Response.StatusCode())
 }
+
+// mockUserScopeConfigStore embeds the interface so only GetUserByID is live.
+// The user-scope path rejects before touching any other store method, so this
+// is all a rejection test needs.
+type mockUserScopeConfigStore struct {
+	configstore.ConfigStore
+	user *configstoreTables.TableUser
+	err  error
+}
+
+func (m *mockUserScopeConfigStore) GetUserByID(_ context.Context, _ string) (*configstoreTables.TableUser, error) {
+	return m.user, m.err
+}
+
+// TestCreateModelConfigValidatesUserScopeID pins the P1-6b contract: the user
+// scope is accepted by the handler, but its scope_id must reference a real
+// member. A dangling id is a 400, not a silently unmatchable config row.
+func TestCreateModelConfigValidatesUserScopeID(t *testing.T) {
+	SetLogger(&mockLogger{})
+
+	t.Run("unknown user is rejected", func(t *testing.T) {
+		h := &GovernanceHandler{configStore: &mockUserScopeConfigStore{}}
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.SetBodyString(`{"model_name":"gpt-4o","scope":"user","scope_id":"user-missing"}`)
+
+		h.createModelConfig(ctx)
+
+		assert.Equal(t, fasthttp.StatusBadRequest, ctx.Response.StatusCode())
+		assert.Contains(t, string(ctx.Response.Body()), "User 'user-missing' not found")
+	})
+
+	t.Run("store failure is a 500", func(t *testing.T) {
+		h := &GovernanceHandler{configStore: &mockUserScopeConfigStore{err: errors.New("db down")}}
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.SetBodyString(`{"model_name":"gpt-4o","scope":"user","scope_id":"user-1"}`)
+
+		h.createModelConfig(ctx)
+
+		assert.Equal(t, fasthttp.StatusInternalServerError, ctx.Response.StatusCode())
+		assert.Contains(t, string(ctx.Response.Body()), "Failed to verify user")
+	})
+
+	t.Run("user scope itself is accepted", func(t *testing.T) {
+		// A missing user reaches the existence check; an unrecognized scope
+		// would instead be rejected earlier with "Invalid scope".
+		h := &GovernanceHandler{configStore: &mockUserScopeConfigStore{}}
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.SetBodyString(`{"model_name":"gpt-4o","scope":"user","scope_id":"user-missing"}`)
+
+		h.createModelConfig(ctx)
+
+		assert.NotContains(t, string(ctx.Response.Body()), "Invalid scope")
+	})
+}
+
+// TestApplyVirtualKeyOwnershipUpdateUserAndScopeTeam covers the P3b additions:
+// user_id joins the mutually exclusive ownership dimensions, while scope_team_id
+// is set and cleared independently.
+func TestApplyVirtualKeyOwnershipUpdateUserAndScopeTeam(t *testing.T) {
+	t.Run("setting user clears team and customer", func(t *testing.T) {
+		vk := &configstoreTables.TableVirtualKey{ID: "vk-1", TeamID: schemas.Ptr("team-1"), CustomerID: schemas.Ptr("cust-1")}
+		var req UpdateVirtualKeyRequest
+		require.NoError(t, json.Unmarshal([]byte(`{"user_id":"member-1"}`), &req))
+		require.NoError(t, applyVirtualKeyOwnershipUpdate(vk, &req))
+		require.NotNil(t, vk.UserID)
+		assert.Equal(t, "member-1", *vk.UserID)
+		assert.Nil(t, vk.TeamID)
+		assert.Nil(t, vk.CustomerID)
+	})
+
+	t.Run("user plus team is rejected", func(t *testing.T) {
+		vk := &configstoreTables.TableVirtualKey{ID: "vk-1"}
+		var req UpdateVirtualKeyRequest
+		require.NoError(t, json.Unmarshal([]byte(`{"user_id":"member-1","team_id":"team-1"}`), &req))
+		err := applyVirtualKeyOwnershipUpdate(vk, &req)
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, errVirtualKeyDualAssociation))
+	})
+
+	t.Run("scope team is independent of ownership", func(t *testing.T) {
+		vk := &configstoreTables.TableVirtualKey{ID: "vk-1", UserID: schemas.Ptr("member-1")}
+		var req UpdateVirtualKeyRequest
+		require.NoError(t, json.Unmarshal([]byte(`{"scope_team_id":"team-1"}`), &req))
+		require.NoError(t, applyVirtualKeyOwnershipUpdate(vk, &req))
+		require.NotNil(t, vk.ScopeTeamID)
+		assert.Equal(t, "team-1", *vk.ScopeTeamID)
+		require.NotNil(t, vk.UserID, "scope_team_id must not clear ownership")
+	})
+
+	t.Run("null scope team clears it", func(t *testing.T) {
+		vk := &configstoreTables.TableVirtualKey{ID: "vk-1", UserID: schemas.Ptr("member-1"), ScopeTeamID: schemas.Ptr("team-1")}
+		var req UpdateVirtualKeyRequest
+		require.NoError(t, json.Unmarshal([]byte(`{"scope_team_id":null}`), &req))
+		require.NoError(t, applyVirtualKeyOwnershipUpdate(vk, &req))
+		assert.Nil(t, vk.ScopeTeamID)
+		require.NotNil(t, vk.UserID)
+	})
+}

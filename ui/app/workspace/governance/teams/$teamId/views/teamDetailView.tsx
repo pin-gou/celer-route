@@ -1,0 +1,146 @@
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { getErrorMessage, useGetTeamQuery, useGetVirtualKeysQuery } from "@/lib/store";
+import { Link, useParams } from "@tanstack/react-router";
+import { ArrowLeft, ArrowRight, KeyRound, Loader2, UserPlus, Users } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import TeamBudgetSection from "./teamBudgetSection";
+import TeamMemberUsageSection from "./teamMemberUsageSection";
+import TeamModelPoliciesSection from "./teamModelPoliciesSection";
+
+// A team-owned virtual key (TeamID set, no UserID) is how administrators
+// express a "team package": its provider configs carry the provider keys the
+// team purchased, and member self-service keys inherit them. Listing them
+// here makes the prerequisite for member key creation visible.
+function TeamSharedKeysSection({ teamId }: { teamId: string }) {
+	const { t } = useTranslation("governance-ui");
+	const { data, isLoading, isError, error } = useGetVirtualKeysQuery({ team_id: teamId, limit: 100 });
+
+	const sharedKeys = (data?.virtual_keys ?? []).filter((vk) => vk.team_id === teamId && !vk.user_id);
+
+	return (
+		<Card data-testid="team-shared-keys">
+			<CardHeader>
+				<CardTitle className="flex items-center gap-2 text-base">
+					<KeyRound className="h-4 w-4" />
+					{t("teams.sharedKeys.title")}
+				</CardTitle>
+				<CardDescription>{t("teams.sharedKeys.description")}</CardDescription>
+			</CardHeader>
+			<CardContent className="space-y-3">
+				{isLoading ? (
+					<div className="text-muted-foreground flex items-center gap-2 text-sm">
+						<Loader2 className="h-4 w-4 animate-spin" />
+						{t("teams.loading")}
+					</div>
+				) : isError ? (
+					<p className="text-muted-foreground text-sm">{getErrorMessage(error)}</p>
+				) : sharedKeys.length === 0 ? (
+					<div className="border-border bg-muted/40 space-y-3 rounded-sm border border-dashed p-4" data-testid="team-shared-keys-empty">
+						<p className="text-sm">{t("teams.sharedKeys.empty")}</p>
+						<p className="text-muted-foreground text-xs">{t("teams.sharedKeys.emptyHint")}</p>
+						<Button asChild size="sm" data-testid="team-shared-keys-create">
+							<Link to="/workspace/config/api-keys">
+								{t("teams.sharedKeys.create")}
+								<ArrowRight className="ml-1 h-3 w-3" />
+							</Link>
+						</Button>
+					</div>
+				) : (
+					<ul className="divide-border divide-y">
+						{sharedKeys.map((vk) => (
+							<li key={vk.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+								<div className="min-w-0">
+									<p className="truncate text-sm font-medium">{vk.name}</p>
+									<p className="text-muted-foreground font-mono text-xs">{vk.id}</p>
+								</div>
+								<Button asChild variant="outline" size="sm" data-testid={`team-shared-key-${vk.id}`}>
+									<Link to="/workspace/config/api-keys" search={{ selected_vk: vk.id }}>
+										{t("teams.sharedKeys.configure")}
+									</Link>
+								</Button>
+							</li>
+						))}
+					</ul>
+				)}
+			</CardContent>
+		</Card>
+	);
+}
+
+// TeamDetailView — the /workspace/governance/teams/$teamId landing.
+// Used to also host the members + invitations + InviteSheet; those
+// moved to the dedicated /members subroute so the model-policies
+// editor (US21) and the member-management surface can evolve
+// independently. A "Manage members" link keeps the deep-link obvious.
+export default function TeamDetailView() {
+	const { teamId } = useParams({ from: "/workspace/governance/teams/$teamId" });
+	const { t } = useTranslation("governance-ui");
+
+	const { data: teamResp, isLoading: teamLoading, error: teamError } = useGetTeamQuery(teamId);
+	const team = teamResp?.team;
+
+	if (teamLoading) {
+		return (
+			<div className="flex min-h-[40vh] items-center justify-center" data-testid="team-detail-loading">
+				<Loader2 className="text-muted-foreground h-6 w-6 animate-spin" />
+			</div>
+		);
+	}
+
+	if (teamError || !team) {
+		return (
+			<div className="p-8">
+				<Card>
+					<CardHeader>
+						<CardTitle>{t("teams.loadFailed")}</CardTitle>
+						<CardDescription>{teamError ? getErrorMessage(teamError) : t("teams.teamNotFound")}</CardDescription>
+					</CardHeader>
+					<CardContent>
+						<Button asChild variant="outline">
+							<Link to="/workspace/config/api-keys" data-testid="team-detail-back-redirect">
+								{t("teams.back")}
+							</Link>
+						</Button>
+					</CardContent>
+				</Card>
+			</div>
+		);
+	}
+
+	return (
+		<div className="flex h-full flex-col gap-4 p-6" data-testid={`team-detail-${teamId}`}>
+			<header className="flex flex-wrap items-end justify-between gap-3">
+				<div className="flex items-center gap-3">
+					<Button asChild variant="ghost" size="icon">
+						<Link to="/workspace/config/api-keys" data-testid="team-detail-back">
+							<ArrowLeft className="h-4 w-4" />
+						</Link>
+					</Button>
+					<div>
+						<h1 className="text-foreground text-2xl font-semibold">{team.name}</h1>
+						<p className="text-muted-foreground mt-1 font-mono text-xs">{team.id}</p>
+					</div>
+				</div>
+				<div className="flex items-center gap-2">
+					{team.customer && <Badge variant="outline">{t("teams.customer", { name: team.customer.name })}</Badge>}
+					<Button asChild variant="outline" data-testid="team-detail-manage-members">
+						<Link to="/workspace/governance/teams/$teamId/members" params={{ teamId }}>
+							<Users className="mr-1 h-4 w-4" /> {t("teams.manageMembers")}
+							<UserPlus className="ml-1 h-3 w-3 opacity-60" />
+						</Link>
+					</Button>
+				</div>
+			</header>
+
+			<TeamBudgetSection team={team} />
+
+			<TeamMemberUsageSection teamId={teamId} />
+
+			<TeamSharedKeysSection teamId={teamId} />
+
+			<TeamModelPoliciesSection teamID={teamId} />
+		</div>
+	);
+}

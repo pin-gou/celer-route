@@ -14,6 +14,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { ConfigSyncAlert } from "@/components/ui/configSyncAlert";
 import { DateTimePicker } from "@/components/ui/datePickerWithRange";
+import { TeamSelector } from "@/components/entitySelectors/teamSelector";
+import { UserSelector } from "@/components/entitySelectors/userSelector";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -36,6 +38,7 @@ import {
 	getErrorMessage,
 	useCreateVirtualKeyMutation,
 	useGetAllKeysQuery,
+	useGetCustomersQuery,
 	useGetMCPClientsQuery,
 	useGetProvidersQuery,
 	useRemoveVirtualKeyBudgetOverrideMutation,
@@ -115,32 +118,59 @@ const mcpConfigSchema = (t: (key: string) => string) =>
 
 // Main form schema
 const formSchema = (t: (key: string) => string) =>
-	z.object({
-		name: z.string().min(1, t("virtualKeySheet.nameRequired")),
-		description: z.string().optional(),
-		providerConfigs: z.array(providerConfigSchema(t)).optional(),
-		mcpConfigs: z.array(mcpConfigSchema(t)).optional(),
-		isActive: z.boolean(),
-		expiresAt: z.string().nullable().optional(), // ISO 8601 datetime-local string, or null to clear
-		// Budget
-		budgetCalendarAligned: z.boolean(),
-		budgets: z
-			.array(
-				z.object({
-					id: z.string().optional(),
-					max_limit: z.number().nonnegative().optional(),
-					reset_duration: z.string(),
-					reset_config: z.object({ quarter_start_month: z.number().int().min(1).max(12).optional() }).optional(),
-				}),
-			)
-			.optional(),
-		// Token limits
-		tokenMaxLimit: z.number().int().nonnegative().optional(),
-		tokenResetDuration: z.string().optional(),
-		// Request limits
-		requestMaxLimit: z.number().int().nonnegative().optional(),
-		requestResetDuration: z.string().optional(),
-	});
+	z
+		.object({
+			name: z.string().min(1, t("virtualKeySheet.nameRequired")),
+			description: z.string().optional(),
+			providerConfigs: z.array(providerConfigSchema(t)).optional(),
+			mcpConfigs: z.array(mcpConfigSchema(t)).optional(),
+			isActive: z.boolean(),
+			expiresAt: z.string().nullable().optional(), // ISO 8601 datetime-local string, or null to clear
+			// Ownership — one dimension at a time (mirrors the backend's
+			// mutually exclusive user/team/customer constraints).
+			ownerType: z.enum(["none", "user", "team", "customer"]),
+			ownerUserId: z.string().optional(),
+			ownerTeamId: z.string().optional(),
+			ownerCustomerId: z.string().optional(),
+			// Independent governance relation: the team whose budgets, rate
+			// limits and model policies apply to this key.
+			scopeTeamId: z.string().optional(),
+			// Budget
+			budgetCalendarAligned: z.boolean(),
+			budgets: z
+				.array(
+					z.object({
+						id: z.string().optional(),
+						max_limit: z.number().nonnegative().optional(),
+						reset_duration: z.string(),
+						reset_config: z.object({ quarter_start_month: z.number().int().min(1).max(12).optional() }).optional(),
+					}),
+				)
+				.optional(),
+			// Token limits
+			tokenMaxLimit: z.number().int().nonnegative().optional(),
+			tokenResetDuration: z.string().optional(),
+			// Request limits
+			requestMaxLimit: z.number().int().nonnegative().optional(),
+			requestResetDuration: z.string().optional(),
+		})
+		.superRefine((data, ctx) => {
+			const owners = [data.ownerUserId, data.ownerTeamId, data.ownerCustomerId].filter((id) => !!id);
+			if (owners.length > 1) {
+				ctx.addIssue({ code: "custom", path: ["ownerType"], message: t("virtualKeySheet.ownerExclusive") });
+			}
+			const requiredId =
+				data.ownerType === "user"
+					? data.ownerUserId
+					: data.ownerType === "team"
+						? data.ownerTeamId
+						: data.ownerType === "customer"
+							? data.ownerCustomerId
+							: "ok";
+			if (!requiredId) {
+				ctx.addIssue({ code: "custom", path: ["ownerType"], message: t("virtualKeySheet.ownerRequired") });
+			}
+		});
 
 type FormData = z.infer<ReturnType<typeof formSchema>>;
 
@@ -261,6 +291,7 @@ export default function VirtualKeySheet({ virtualKey, onSave, onCancel }: Virtua
 	const { data: providersData, error: providersError } = useGetProvidersQuery();
 	const { data: keysData, error: keysError } = useGetAllKeysQuery();
 	const { data: mcpClientsResponse, error: mcpClientsError } = useGetMCPClientsQuery();
+	const { data: customersData } = useGetCustomersQuery({ limit: 100 });
 	const [createVirtualKey, { isLoading: isCreating }] = useCreateVirtualKeyMutation();
 	const [updateVirtualKey, { isLoading: isUpdating }] = useUpdateVirtualKeyMutation();
 	const [rotateVirtualKey, { isLoading: isRotating }] = useRotateVirtualKeyMutation();
@@ -292,12 +323,25 @@ export default function VirtualKeySheet({ virtualKey, onSave, onCancel }: Virtua
 	const availableKeys = keysData || [];
 	const availableProviders = providersData || [];
 
+	const initialOwnerType: "none" | "user" | "team" | "customer" = virtualKey?.user_id
+		? "user"
+		: virtualKey?.team_id
+			? "team"
+			: virtualKey?.customer_id
+				? "customer"
+				: "none";
+
 	// Form setup
 	const form = useForm<z.input<ReturnType<typeof formSchema>>, unknown, FormData>({
 		resolver: zodResolver(formSchema(t)),
 		defaultValues: {
 			name: virtualKey?.name || "",
 			description: virtualKey?.description || "",
+			ownerType: initialOwnerType,
+			ownerUserId: virtualKey?.user_id || "",
+			ownerTeamId: virtualKey?.team_id || "",
+			ownerCustomerId: virtualKey?.customer_id || "",
+			scopeTeamId: virtualKey?.scope_team_id || "",
 			providerConfigs:
 				virtualKey?.provider_configs?.map((config) => ({
 					id: config.id,
@@ -395,6 +439,46 @@ export default function VirtualKeySheet({ virtualKey, onSave, onCancel }: Virtua
 	const watchedTokenResetDuration = form.watch("tokenResetDuration");
 	const watchedRequestResetDuration = form.watch("requestResetDuration");
 	const watchedBudgetCalendarAligned = form.watch("budgetCalendarAligned");
+	const watchedOwnerType = form.watch("ownerType") ?? "none";
+	const watchedOwnerUserId = form.watch("ownerUserId") ?? "";
+	const watchedOwnerTeamId = form.watch("ownerTeamId") ?? "";
+	const watchedOwnerCustomerId = form.watch("ownerCustomerId") ?? "";
+	const watchedScopeTeamId = form.watch("scopeTeamId") ?? "";
+
+	// Switching ownership dimension clears the other two so the mutual
+	// exclusivity rule can never be tripped by a value picked earlier.
+	const handleOwnerTypeChange = (next: "none" | "user" | "team" | "customer") => {
+		form.setValue("ownerType", next, { shouldDirty: true });
+		if (next !== "user") form.setValue("ownerUserId", "", { shouldDirty: true });
+		if (next !== "team") form.setValue("ownerTeamId", "", { shouldDirty: true });
+		if (next !== "customer") form.setValue("ownerCustomerId", "", { shouldDirty: true });
+		form.clearErrors("ownerType");
+	};
+
+	// Customer selection is deliberately a plain list + native Select — the
+	// task only needs a minimal picker here, not a new entity selector.
+	const customerOptions = (() => {
+		const list = (customersData?.customers ?? []).map((customer) => ({ value: customer.id, label: customer.name }));
+		if (virtualKey?.customer && !list.some((option) => option.value === virtualKey.customer?.id)) {
+			list.unshift({ value: virtualKey.customer.id, label: virtualKey.customer.name });
+		}
+		return list;
+	})();
+
+	// Pre-selected ids render as UUIDs unless a label is handed in; the
+	// selectors' own resolvers then fetch anything still missing.
+	const ownerTeamFallback = virtualKey?.team
+		? { value: virtualKey.team.id, label: virtualKey.team.name }
+		: virtualKey?.team_id
+			? { value: virtualKey.team_id, label: virtualKey.team_id }
+			: null;
+	const scopeTeamFallback = virtualKey?.scope_team
+		? { value: virtualKey.scope_team.id, label: virtualKey.scope_team.name }
+		: virtualKey?.scope_team_id && virtualKey.scope_team_id === virtualKey.team_id && virtualKey.team
+			? { value: virtualKey.team.id, label: virtualKey.team.name }
+			: virtualKey?.scope_team_id
+				? { value: virtualKey.scope_team_id, label: virtualKey.scope_team_id }
+				: null;
 
 	// Calendar alignment is VK-wide and applies to both budgets and rate limits: show the
 	// toggle when any configured budget or rate-limit uses a calendar-alignable duration.
@@ -749,6 +833,35 @@ export default function VirtualKeySheet({ virtualKey, onSave, onCancel }: Virtua
 				? normalizeProviderConfigs(data.providerConfigs, virtualKey?.provider_configs)
 				: [];
 
+			// Ownership is presence-aware on the wire: on update, send the
+			// selected dimension (null clears the other two) only when the user
+			// actually touched that block, so untouched keys are left alone.
+			const ownershipDirty = !!(
+				form.formState.dirtyFields.ownerType ||
+				form.formState.dirtyFields.ownerUserId ||
+				form.formState.dirtyFields.ownerTeamId ||
+				form.formState.dirtyFields.ownerCustomerId
+			);
+			const scopeDirty = !!form.formState.dirtyFields.scopeTeamId;
+
+			const createOwnership: Pick<CreateVirtualKeyRequest, "user_id" | "team_id" | "customer_id"> =
+				data.ownerType === "user" && data.ownerUserId
+					? { user_id: data.ownerUserId, team_id: undefined, customer_id: undefined }
+					: data.ownerType === "team" && data.ownerTeamId
+						? { user_id: undefined, team_id: data.ownerTeamId, customer_id: undefined }
+						: data.ownerType === "customer" && data.ownerCustomerId
+							? { user_id: undefined, team_id: undefined, customer_id: data.ownerCustomerId }
+							: { user_id: undefined, team_id: undefined, customer_id: undefined };
+
+			const updateOwnership: Pick<UpdateVirtualKeyRequest, "user_id" | "team_id" | "customer_id"> =
+				data.ownerType === "user"
+					? { user_id: data.ownerUserId || null, team_id: null, customer_id: null }
+					: data.ownerType === "team"
+						? { user_id: null, team_id: data.ownerTeamId || null, customer_id: null }
+						: data.ownerType === "customer"
+							? { user_id: null, team_id: null, customer_id: data.ownerCustomerId || null }
+							: { user_id: null, team_id: null, customer_id: null };
+
 			if (isEditing && virtualKey) {
 				// Update existing virtual key
 				// Only include expires_at when the user actually changed the expiry field
@@ -772,6 +885,8 @@ export default function VirtualKeySheet({ virtualKey, onSave, onCancel }: Virtua
 					is_active: data.isActive,
 					calendar_aligned: data.budgetCalendarAligned,
 					reset_budget_usage: resetBudgetUsage,
+					...(ownershipDirty ? updateOwnership : {}),
+					...(scopeDirty ? { scope_team_id: data.scopeTeamId || null } : {}),
 					...expiryPayload,
 				};
 
@@ -816,6 +931,8 @@ export default function VirtualKeySheet({ virtualKey, onSave, onCancel }: Virtua
 					provider_configs: normalizedProviderConfigs,
 					mcp_configs: data.mcpConfigs,
 					is_active: data.isActive,
+					...createOwnership,
+					...(data.scopeTeamId ? { scope_team_id: data.scopeTeamId } : {}),
 					// VK-level setting that governs both budget and rate-limit calendar alignment.
 					calendar_aligned: data.budgetCalendarAligned,
 					// Optional expiry: send as UTC ISO string, or omit for no expiry
@@ -944,6 +1061,93 @@ export default function VirtualKeySheet({ virtualKey, onSave, onCancel }: Virtua
 								inert={isManagedByProfile ? true : undefined}
 								className={isManagedByProfile ? "pointer-events-none space-y-4 opacity-50" : "space-y-4"}
 							>
+								{/* Ownership + governance scope */}
+								<div className="space-y-4" data-testid="vk-owner-section">
+									<div className="space-y-2">
+										<Label className="text-sm font-medium">{t("virtualKeySheet.ownerTitle")}</Label>
+										<Select value={watchedOwnerType} onValueChange={(value) => handleOwnerTypeChange(value as typeof watchedOwnerType)}>
+											<SelectTrigger className="w-full" data-testid="vk-owner-type">
+												<SelectValue placeholder={t("virtualKeySheet.ownerNone")} />
+											</SelectTrigger>
+											<SelectContent>
+												<SelectItem value="none">{t("virtualKeySheet.ownerNone")}</SelectItem>
+												<SelectItem value="user">{t("virtualKeySheet.ownerUser")}</SelectItem>
+												<SelectItem value="team">{t("virtualKeySheet.ownerTeam")}</SelectItem>
+												<SelectItem value="customer">{t("virtualKeySheet.ownerCustomer")}</SelectItem>
+											</SelectContent>
+										</Select>
+										<p className="text-muted-foreground text-xs">{t("virtualKeySheet.ownerHint")}</p>
+
+										{watchedOwnerType === "user" && (
+											<div className="space-y-1" data-testid="vk-owner-user">
+												<UserSelector
+													value={watchedOwnerUserId}
+													onChange={(value) => {
+														form.setValue("ownerUserId", value, { shouldDirty: true });
+														form.clearErrors("ownerType");
+													}}
+													placeholder={t("virtualKeySheet.ownerUserPlaceholder")}
+													fallbackOption={virtualKey?.user_id ? { value: virtualKey.user_id, label: virtualKey.user_id } : null}
+												/>
+											</div>
+										)}
+
+										{watchedOwnerType === "team" && (
+											<div className="space-y-1" data-testid="vk-owner-team">
+												<TeamSelector
+													value={watchedOwnerTeamId}
+													onChange={(value) => {
+														form.setValue("ownerTeamId", value, { shouldDirty: true });
+														form.clearErrors("ownerType");
+													}}
+													placeholder={t("virtualKeySheet.ownerTeamPlaceholder")}
+													fallbackOption={ownerTeamFallback}
+												/>
+											</div>
+										)}
+
+										{watchedOwnerType === "customer" && (
+											<div className="space-y-1" data-testid="vk-owner-customer">
+												<Select
+													value={watchedOwnerCustomerId}
+													onValueChange={(value) => {
+														form.setValue("ownerCustomerId", value, { shouldDirty: true });
+														form.clearErrors("ownerType");
+													}}
+												>
+													<SelectTrigger className="w-full">
+														<SelectValue placeholder={t("virtualKeySheet.ownerCustomerPlaceholder")} />
+													</SelectTrigger>
+													<SelectContent>
+														{customerOptions.map((customer) => (
+															<SelectItem key={customer.value} value={customer.value}>
+																{customer.label}
+															</SelectItem>
+														))}
+													</SelectContent>
+												</Select>
+											</div>
+										)}
+										{form.formState.errors.ownerType && (
+											<p className="text-destructive text-sm">{form.formState.errors.ownerType.message}</p>
+										)}
+									</div>
+
+									<div className="space-y-2">
+										<Label className="text-sm font-medium">{t("virtualKeySheet.scopeTeamTitle")}</Label>
+										<div data-testid="vk-scope-team">
+											<TeamSelector
+												value={watchedScopeTeamId}
+												onChange={(value) => form.setValue("scopeTeamId", value, { shouldDirty: true })}
+												placeholder={t("virtualKeySheet.scopeTeamPlaceholder")}
+												fallbackOption={scopeTeamFallback}
+											/>
+										</div>
+										<p className="text-muted-foreground text-xs">{t("virtualKeySheet.scopeTeamHint")}</p>
+									</div>
+								</div>
+
+								<DottedSeparator />
 								<div className="space-y-4">
 									<FormField
 										control={form.control}

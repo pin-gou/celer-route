@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -841,6 +842,12 @@ func (h *CompletionHandler) listModels(ctx *fasthttp.RequestCtx) {
 	if provider == "" && !h.applyListModelsVirtualKeyProviderFilter(ctx, bifrostCtx) {
 		return
 	}
+	// The explicit-provider path skips the fan-out filter above, so resolve the
+	// team ACL (Phase 6 / D6) separately — otherwise ?provider=X would list
+	// models the caller's team is not allowed to use.
+	if provider != "" && !h.applyListModelsTeamACLForExplicitProvider(ctx, bifrostCtx) {
+		return
+	}
 
 	var resp *schemas.BifrostListModelsResponse
 	var bifrostErr *schemas.BifrostError
@@ -905,6 +912,12 @@ func (h *CompletionHandler) listModels(ctx *fasthttp.RequestCtx) {
 		SendBifrostError(ctx, bifrostErr)
 		return
 	}
+
+	// Team ACL (Phase 6 / D6): narrow the list before enrichment and the
+	// routing-rule backfill, so a member never sees a model their team blocks
+	// and backfilled virtual models are not subject to a provider-scoped policy.
+	// No-op when the request carries no team policies.
+	applyListModelsTeamACLFilter(resp, bifrostCtx, schemas.ModelProvider(provider))
 
 	h.finishListModelsResponse(ctx, bifrostCtx, resp)
 }
@@ -1980,6 +1993,17 @@ func (h *CompletionHandler) handleStreamingResponse(ctx *fasthttp.RequestCtx, bi
 
 	// Producer goroutine: processes the stream channel, formats SSE events, sends to reader
 	go func() {
+		// Registered first so it runs last, after the cleanup defer below has
+		// stopped the heartbeat and closed the reader. Go unwinds every registered
+		// defer when a goroutine panics, so the cleanup defer still runs and the
+		// client never hangs; this recover exists so the panic cannot also crash
+		// the whole process. cancel() is idempotent and safe to call again here.
+		defer func() {
+			if r := recover(); r != nil {
+				logger.Error("SSE producer goroutine panicked: %v\n%s", r, debug.Stack())
+				cancel()
+			}
+		}()
 		var transportLogs []schemas.PluginLogEntry
 		completerRan := false
 		// runCompleter invokes the transport post-hook completer at most once.

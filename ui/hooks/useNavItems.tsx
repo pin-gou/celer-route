@@ -1,9 +1,12 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import {
+	BarChart3,
+	BellRing,
 	BookOpenText,
 	BoxIcon,
 	Boxes,
+	Building2,
 	ChartColumnBig,
 	ChevronsLeftRightEllipsis,
 	Flag,
@@ -27,6 +30,7 @@ import {
 	ShieldCheck,
 	Telescope,
 	Terminal,
+	Users,
 	Webhook,
 } from "lucide-react";
 import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
@@ -289,6 +293,50 @@ export function useNavItems() {
 						icon: KeyRound,
 						description: "Manage virtual keys & access",
 						hidden: true,
+					},
+				],
+			},
+			{
+				title: t("nav.members"),
+				url: "/workspace/governance/users",
+				icon: Users,
+				description: "Manage member accounts & invitations",
+				hasAccess: isDbConnected ? hasSettingsAccess : false,
+			},
+			{
+				title: t("nav.teams"),
+				url: "/workspace/governance/teams",
+				icon: Building2,
+				description: "Manage teams, members & team policies",
+				hasAccess: isDbConnected ? hasSettingsAccess : false,
+			},
+			{
+				title: t("nav.alerting"),
+				url: "/workspace/alerting",
+				icon: BellRing,
+				description: "Alert rules & incident delivery",
+				hasAccess: isDbConnected ? hasSettingsAccess : false,
+			},
+			{
+				title: t("nav.reports"),
+				url: "/workspace/reports",
+				icon: BarChart3,
+				description: "Cost reconciliation & price drift reports",
+				hasAccess: isDbConnected ? hasSettingsAccess : false,
+				subItems: [
+					{
+						title: t("nav.reportsStandardPrices"),
+						url: "/workspace/reports/standard-prices",
+						icon: BarChart3,
+						description: "Standard price snapshots",
+						hasAccess: isDbConnected ? hasSettingsAccess : false,
+					},
+					{
+						title: t("nav.reportsGatewayDelta"),
+						url: "/workspace/reports/gateway-delta",
+						icon: BarChart3,
+						description: "Gateway price drift delta",
+						hasAccess: isDbConnected ? hasSettingsAccess : false,
 					},
 				],
 			},

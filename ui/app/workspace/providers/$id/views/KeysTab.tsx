@@ -8,15 +8,19 @@ import {
 	useGetProviderKeysQuery,
 	useRefreshProviderKeyModelsMutation,
 	useRefreshProviderModelsMutation,
+	useRotateProviderKeyMutation,
 	useUpdateProviderKeyMutation,
 } from "@/lib/store/apis/providersApi";
 import { ModelProvider } from "@/lib/types/config";
 import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
-import { AlertCircle, CheckCircle2, PencilIcon, PlusIcon, RefreshCwIcon, SearchIcon, TrashIcon } from "lucide-react";
+import { AlertCircle, CheckCircle2, KeyRound, PencilIcon, PlusIcon, RefreshCwIcon, SearchIcon, TrashIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import AddNewKeySheet from "@/app/workspace/providers/dialogs/addNewKeySheet";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -43,6 +47,7 @@ export function KeysTab({ provider }: KeysTabProps) {
 	const { data: keys = [], isLoading, refetch } = useGetProviderKeysQuery(provider.name);
 	const [updateProviderKey] = useUpdateProviderKeyMutation();
 	const [deleteProviderKey] = useDeleteProviderKeyMutation();
+	const [rotateProviderKey, { isLoading: isRotating }] = useRotateProviderKeyMutation();
 	const [refreshProviderModels, { isLoading: isRefreshingAll }] = useRefreshProviderModelsMutation();
 	const [refreshProviderKeyModels] = useRefreshProviderKeyModelsMutation();
 	const [batchUpdateKeys] = useBatchUpdateProviderKeysMutation();
@@ -60,6 +65,8 @@ export function KeysTab({ provider }: KeysTabProps) {
 	const [showAddKeySheet, setShowAddKeySheet] = useState(false);
 	const [editKeyId, setEditKeyId] = useState<string | null>(null);
 	const [deleteConfirmKeyId, setDeleteConfirmKeyId] = useState<string | null>(null);
+	const [rotateKeyId, setRotateKeyId] = useState<string | null>(null);
+	const [rotateValue, setRotateValue] = useState("");
 
 	const isKeyHealthy = (key: (typeof keys)[number]) => {
 		if (key.enabled === false) return false;
@@ -231,6 +238,18 @@ export function KeysTab({ provider }: KeysTabProps) {
 			toast.success(t("providers2.keysTab.toast.keyDeleted"));
 		} catch (err) {
 			toast.error(t("providers2.keysTab.toast.failedToDeleteKey"), { description: getErrorMessage(err) });
+		}
+	};
+
+	const handleRotateKey = async () => {
+		if (!rotateKeyId || !rotateValue.trim()) return;
+		try {
+			await rotateProviderKey({ provider: provider.name, keyId: rotateKeyId, value: rotateValue.trim() }).unwrap();
+			toast.success(t("providers2.keysTab.rotate.success"), { description: t("providers2.keysTab.rotate.successHint") });
+			setRotateKeyId(null);
+			setRotateValue("");
+		} catch (err) {
+			toast.error(t("providers2.keysTab.rotate.failed"), { description: getErrorMessage(err) });
 		}
 	};
 
@@ -456,6 +475,23 @@ export function KeysTab({ provider }: KeysTabProps) {
 															<TooltipContent>{t("providers2.keysTab.tooltip.edit")}</TooltipContent>
 														</Tooltip>
 													)}
+													{hasUpdateAccess && (
+														<Tooltip>
+															<TooltipTrigger asChild>
+																<button
+																	onClick={() => {
+																		setRotateKeyId(key.id);
+																		setRotateValue("");
+																	}}
+																	className="text-muted-foreground hover:text-foreground rounded p-1 transition-colors"
+																	data-testid={`provider-key-rotate-${key.id}`}
+																>
+																	<KeyRound className="h-3.5 w-3.5" />
+																</button>
+															</TooltipTrigger>
+															<TooltipContent>{t("providers2.keysTab.tooltip.rotate")}</TooltipContent>
+														</Tooltip>
+													)}
 													{hasDeleteAccess && (
 														<Tooltip>
 															<TooltipTrigger asChild>
@@ -513,6 +549,50 @@ export function KeysTab({ provider }: KeysTabProps) {
 				<AddNewKeySheet show={showAddKeySheet} onCancel={() => setShowAddKeySheet(false)} provider={provider} keyId={null} />
 			)}
 			{editKeyId && <AddNewKeySheet show={!!editKeyId} onCancel={() => setEditKeyId(null)} provider={provider} keyId={editKeyId} />}
+
+			{/* Credential rotation */}
+			<Dialog
+				open={!!rotateKeyId}
+				onOpenChange={(next) => {
+					if (!next) {
+						setRotateKeyId(null);
+						setRotateValue("");
+					}
+				}}
+			>
+				<DialogContent data-testid="provider-key-rotate-dialog">
+					<DialogHeader>
+						<DialogTitle>{t("providers2.keysTab.rotate.title")}</DialogTitle>
+						<DialogDescription>{t("providers2.keysTab.rotate.description")}</DialogDescription>
+					</DialogHeader>
+					<div className="space-y-2">
+						<Label htmlFor="provider-key-rotate-value">{t("providers2.keysTab.rotate.valueLabel")}</Label>
+						<Input
+							id="provider-key-rotate-value"
+							type="password"
+							autoComplete="new-password"
+							value={rotateValue}
+							onChange={(e) => setRotateValue(e.target.value)}
+							placeholder={t("providers2.keysTab.rotate.valuePlaceholder")}
+							data-testid="provider-key-rotate-input"
+						/>
+						<p className="text-muted-foreground text-xs">{t("providers2.keysTab.rotate.warning")}</p>
+					</div>
+					<DialogFooter>
+						<Button variant="ghost" onClick={() => setRotateKeyId(null)} data-testid="provider-key-rotate-cancel">
+							{t("providers2.keysTab.rotate.cancel")}
+						</Button>
+						<Button
+							onClick={handleRotateKey}
+							isLoading={isRotating}
+							disabled={!rotateValue.trim()}
+							data-testid="provider-key-rotate-confirm"
+						>
+							{t("providers2.keysTab.rotate.confirm")}
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
 
 			{/* Delete confirmation */}
 			{deleteConfirmKeyId && (

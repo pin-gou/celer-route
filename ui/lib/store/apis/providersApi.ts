@@ -299,6 +299,33 @@ export const providersApi = baseApi.injectEndpoints({
 			},
 		}),
 
+		// Replaces an existing key's credential in place, keeping its identity
+		// (id / name) so every VK provider config that references it keeps working.
+		rotateProviderKey: builder.mutation<{ message: string; key: ModelProviderKey }, { provider: string; keyId: string; value: string }>({
+			query: ({ provider, keyId, value }) => ({
+				url: `/providers/${encodeURIComponent(provider)}/keys/${encodeURIComponent(keyId)}/rotate`,
+				method: "POST",
+				body: { value },
+			}),
+			invalidatesTags: (result, error, { provider }) => [
+				{ type: "ProviderKeys", id: provider },
+				{ type: "Providers", id: provider },
+				"VirtualKeys",
+			],
+			async onQueryStarted({ provider, keyId }, { dispatch, queryFulfilled }) {
+				try {
+					const { data } = await queryFulfilled;
+					dispatch(
+						providersApi.util.updateQueryData("getProviderKeys", provider, (draft) => {
+							const index = draft.findIndex((key) => key.id === keyId);
+							if (index !== -1) draft[index] = data.key;
+						}),
+					);
+					dispatch(providersApi.util.updateQueryData("getProviderKey", { provider, keyId }, () => data.key));
+				} catch {}
+			},
+		}),
+
 		deleteProviderKey: builder.mutation<ModelProviderKey, { provider: string; keyId: string }>({
 			query: ({ provider, keyId }) => ({
 				url: `/providers/${encodeURIComponent(provider)}/keys/${encodeURIComponent(keyId)}`,
@@ -569,6 +596,7 @@ export const {
 	useCreateProviderKeyMutation,
 	useUpdateProviderKeyMutation,
 	useDeleteProviderKeyMutation,
+	useRotateProviderKeyMutation,
 	useRefreshProviderModelsMutation,
 	useRefreshProviderKeyModelsMutation,
 	useDeleteProviderMutation,

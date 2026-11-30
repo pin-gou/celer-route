@@ -296,7 +296,20 @@
 			},
 			"tooltip": {
 				"edit": "Edit",
-				"delete": "Delete"
+				"delete": "Delete",
+				"rotate": "Rotate credential"
+			},
+			"rotate": {
+				"title": "Rotate provider credential",
+				"description": "Replace the stored credential of this key. The key's identity (ID and name) is preserved, so every virtual key that references it keeps working.",
+				"valueLabel": "New credential",
+				"valuePlaceholder": "Paste the new API key",
+				"warning": "All team keys that reference this provider key will immediately use the new credential.",
+				"confirm": "Rotate",
+				"cancel": "Cancel",
+				"success": "Provider credential rotated",
+				"successHint": "All team keys that reference this provider key now use the new credential.",
+				"failed": "Failed to rotate provider credential"
 			},
 			"toast": {
 				"keyEnabled": "Key enabled",

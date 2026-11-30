@@ -1,0 +1,513 @@
+import { Badge } from "@/components/ui/badge";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "@/components/ui/alertDialog";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuSeparator,
+	DropdownMenuTrigger,
+} from "@/components/ui/dropdownMenu";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import {
+	getErrorMessage,
+	useCreateTeamInvitationMutation,
+	useGetTeamQuery,
+	useGetVirtualKeysQuery,
+	useListTeamInvitationsQuery,
+	useListTeamMembersQuery,
+	useRemoveTeamMemberMutation,
+	useRevokeTeamInvitationMutation,
+	useUpdateTeamMemberRoleMutation,
+} from "@/lib/store";
+import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
+import type { TeamMember } from "@/lib/store/apis/teamsApi";
+import { Link, useParams } from "@tanstack/react-router";
+import {
+	AlertTriangle,
+	ArrowLeft,
+	Copy as CopyGlyph,
+	Gauge,
+	Loader2,
+	MoreHorizontal,
+	Plus,
+	Shield,
+	Trash2,
+	UserMinus,
+	UserPlus,
+	Users,
+} from "lucide-react";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
+import MemberQuotaSheet from "./memberQuotaSheet";
+
+// TeamMembersView — the dedicated /workspace/governance/teams/$teamId/members
+// page. Surfaces the member roster + outstanding invitations + invite
+// sheet that used to live in the right-rail of the team-detail view.
+// Moving them to a dedicated route means admins can deep-link to
+// "send an invite" without first loading the full team detail, and
+// keeps the model-policies section (US21) the only thing that has to
+// share the team-detail surface with.
+export default function TeamMembersView() {
+	const { teamId } = useParams({ from: "/workspace/governance/teams/$teamId/members" });
+	const { t } = useTranslation("governance-ui");
+	const { copy } = useCopyToClipboard();
+
+	const [inviteSheetOpen, setInviteSheetOpen] = useState(false);
+	const [pendingRevoke, setPendingRevoke] = useState<string | null>(null);
+	const [inviteLink, setInviteLink] = useState<{ token: string; link: string; email: string } | null>(null);
+	const [quotaMember, setQuotaMember] = useState<TeamMember | null>(null);
+
+	const { data: teamResp, isLoading: teamLoading, error: teamError } = useGetTeamQuery(teamId);
+	const team = teamResp?.team;
+	const { data: teamKeysData } = useGetVirtualKeysQuery({ team_id: teamId, limit: 100 });
+	// Same query/key as the team-detail guide, so RTK Query reuses one cache
+	// entry instead of firing a second request when both pages mount.
+	const hasSharedKeys = (teamKeysData?.virtual_keys ?? []).some((vk) => vk.team_id === teamId && !vk.user_id);
+	const showSharedKeysBanner = !!teamKeysData && !hasSharedKeys;
+	const { data: membersData, isLoading: membersLoading, refetch: refetchMembers } = useListTeamMembersQuery(teamId);
+	const { data: invitationsData, isLoading: invitationsLoading } = useListTeamInvitationsQuery({ teamID: teamId });
+
+	const [createTeamInvitation, { isLoading: isCreatingInvite }] = useCreateTeamInvitationMutation();
+	const [revokeTeamInvitation] = useRevokeTeamInvitationMutation();
+
+	const members = membersData?.members ?? [];
+	const invitations = invitationsData?.invitations ?? [];
+
+	const onCreateInvite = async (email: string, role: "admin" | "member") => {
+		try {
+			const res = await createTeamInvitation({ teamID: teamId, body: { email, role } }).unwrap();
+			setInviteLink({ token: res.token, link: res.link, email });
+			toast.success(t("teams.inviteSuccess", { email }));
+			setInviteSheetOpen(false);
+		} catch (e) {
+			toast.error(getErrorMessage(e));
+		}
+	};
+
+	const onRevoke = async (invitationID: string) => {
+		try {
+			await revokeTeamInvitation({ teamID: teamId, invitationID }).unwrap();
+			toast.success(t("teams.inviteRevoked"));
+			setPendingRevoke(null);
+		} catch (e) {
+			toast.error(getErrorMessage(e));
+		}
+	};
+
+	if (teamLoading) {
+		return (
+			<div className="flex min-h-[40vh] items-center justify-center" data-testid="team-members-loading">
+				<Loader2 className="text-muted-foreground h-6 w-6 animate-spin" />
+			</div>
+		);
+	}
+
+	if (teamError || !team) {
+		return (
+			<div className="p-8" data-testid="team-members-not-found">
+				<Card>
+					<CardHeader>
+						<CardTitle>{t("teams.loadFailed")}</CardTitle>
+						<CardDescription>{teamError ? getErrorMessage(teamError) : t("teams.teamNotFound")}</CardDescription>
+					</CardHeader>
+					<CardContent>
+						<Button asChild variant="outline">
+							<Link to="/workspace/governance/teams/$teamId" params={{ teamId }} data-testid="team-members-back-not-found">
+								{t("teams.back")}
+							</Link>
+						</Button>
+					</CardContent>
+				</Card>
+			</div>
+		);
+	}
+
+	return (
+		<div className="flex h-full flex-col gap-4 p-6" data-testid={`team-members-${teamId}`}>
+			<header className="flex flex-wrap items-end justify-between gap-3">
+				<div className="flex items-center gap-3">
+					<Button asChild variant="ghost" size="icon">
+						<Link to="/workspace/governance/teams/$teamId" params={{ teamId }} data-testid="team-members-back">
+							<ArrowLeft className="h-4 w-4" />
+						</Link>
+					</Button>
+					<div>
+						<h1 className="text-foreground text-2xl font-semibold">{t("teams.membersTitle")}</h1>
+						<p className="text-muted-foreground mt-1 font-mono text-xs">{team.name}</p>
+					</div>
+				</div>
+				<div className="flex items-center gap-2">
+					<Button onClick={() => setInviteSheetOpen(true)} data-testid="team-members-invite">
+						<UserPlus className="mr-1 h-4 w-4" /> {t("teams.invite")}
+					</Button>
+				</div>
+			</header>
+
+			{showSharedKeysBanner && (
+				<div
+					className="border-border bg-muted/40 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-dashed px-4 py-3"
+					data-testid="team-members-shared-keys-banner"
+				>
+					<div className="flex items-start gap-2">
+						<AlertTriangle className="text-muted-foreground mt-0.5 h-4 w-4 shrink-0" />
+						<div>
+							<p className="text-sm font-medium">{t("teams.sharedKeys.bannerTitle")}</p>
+							<p className="text-muted-foreground text-xs">{t("teams.sharedKeys.bannerDesc")}</p>
+						</div>
+					</div>
+					<Button asChild variant="outline" size="sm" data-testid="team-members-shared-keys-banner-link">
+						<Link to="/workspace/governance/teams/$teamId" params={{ teamId }}>
+							{t("teams.sharedKeys.bannerAction")}
+						</Link>
+					</Button>
+				</div>
+			)}
+
+			<section>
+				<header className="mb-2 flex items-center gap-2">
+					<Users className="h-4 w-4" />
+					<h2 className="text-lg font-semibold">{t("teams.membersTitle")}</h2>
+					<span className="text-muted-foreground text-sm">({members.length})</span>
+				</header>
+				<div className="border-border bg-card rounded-sm border">
+					<Table>
+						<TableHeader>
+							<TableRow>
+								<TableHead>{t("teams.col_email")}</TableHead>
+								<TableHead>{t("teams.col_display_name")}</TableHead>
+								<TableHead>{t("teams.col_role")}</TableHead>
+								<TableHead>{t("teams.col_status")}</TableHead>
+								<TableHead>{t("teams.col_user_status")}</TableHead>
+								<TableHead>{t("teams.col_joined")}</TableHead>
+								<TableHead className="w-24 text-right">{t("teams.col_actions")}</TableHead>
+							</TableRow>
+						</TableHeader>
+						<TableBody>
+							{membersLoading ? (
+								<TableRow>
+									<TableCell colSpan={7} className="text-muted-foreground py-8 text-center text-sm">
+										<Loader2 className="mr-2 inline h-4 w-4 animate-spin" /> {t("teams.loading")}
+									</TableCell>
+								</TableRow>
+							) : members.length === 0 ? (
+								<TableRow>
+									<TableCell colSpan={7} className="text-muted-foreground py-8 text-center text-sm">
+										{t("teams.noMembers")}
+									</TableCell>
+								</TableRow>
+							) : (
+								members.map((m) => <MemberRow key={m.id} teamID={teamId} member={m} onConfigureQuota={() => setQuotaMember(m)} />)
+							)}
+						</TableBody>
+					</Table>
+				</div>
+			</section>
+
+			<section>
+				<header className="mb-2 flex items-center gap-2">
+					<UserPlus className="h-4 w-4" />
+					<h2 className="text-lg font-semibold">{t("teams.invitationsTitle")}</h2>
+					<span className="text-muted-foreground text-sm">({invitations.length})</span>
+				</header>
+				<div className="border-border bg-card rounded-sm border">
+					<Table>
+						<TableHeader>
+							<TableRow>
+								<TableHead>{t("teams.col_email")}</TableHead>
+								<TableHead>{t("teams.col_role")}</TableHead>
+								<TableHead>{t("teams.col_status")}</TableHead>
+								<TableHead>{t("teams.col_expires")}</TableHead>
+								<TableHead className="w-12 text-right">{t("teams.col_actions")}</TableHead>
+							</TableRow>
+						</TableHeader>
+						<TableBody>
+							{invitationsLoading ? (
+								<TableRow>
+									<TableCell colSpan={5} className="text-muted-foreground py-8 text-center text-sm">
+										<Loader2 className="mr-2 inline h-4 w-4 animate-spin" /> {t("teams.loading")}
+									</TableCell>
+								</TableRow>
+							) : invitations.length === 0 ? (
+								<TableRow>
+									<TableCell colSpan={5} className="text-muted-foreground py-8 text-center text-sm">
+										{t("teams.noInvitations")}
+									</TableCell>
+								</TableRow>
+							) : (
+								invitations.map((inv) => (
+									<TableRow key={inv.id} data-testid={`team-invitation-${inv.id}`}>
+										<TableCell className="font-mono text-xs">{inv.email}</TableCell>
+										<TableCell>{inv.role_in_team}</TableCell>
+										<TableCell>
+											<Badge variant={inv.status === "pending" ? "default" : inv.status === "accepted" ? "secondary" : "outline"}>
+												{t(`teams.inviteStatus_${inv.status}`)}
+											</Badge>
+										</TableCell>
+										<TableCell className="text-muted-foreground text-xs">{new Date(inv.expires_at).toLocaleString()}</TableCell>
+										<TableCell className="text-right">
+											{inv.status === "pending" && (
+												<Button
+													variant="ghost"
+													size="icon"
+													onClick={() => setPendingRevoke(inv.id)}
+													data-testid={`team-invitation-revoke-${inv.id}`}
+												>
+													<Trash2 className="h-4 w-4" />
+												</Button>
+											)}
+										</TableCell>
+									</TableRow>
+								))
+							)}
+						</TableBody>
+					</Table>
+				</div>
+			</section>
+
+			{pendingRevoke && (
+				<Card data-testid="team-members-revoke-confirm">
+					<CardHeader>
+						<CardTitle className="text-base">{t("teams.revokeConfirmTitle")}</CardTitle>
+						<CardDescription>{t("teams.revokeConfirmDesc")}</CardDescription>
+					</CardHeader>
+					<CardContent className="flex gap-2">
+						<Button onClick={() => onRevoke(pendingRevoke)} data-testid="team-members-revoke-confirm-action">
+							{t("teams.confirmRevoke")}
+						</Button>
+						<Button variant="outline" onClick={() => setPendingRevoke(null)}>
+							{t("teams.cancel")}
+						</Button>
+					</CardContent>
+				</Card>
+			)}
+
+			{inviteLink && (
+				<Card data-testid="team-members-invite-link">
+					<CardHeader>
+						<CardTitle className="text-base">{t("teams.inviteLinkTitle", { email: inviteLink.email })}</CardTitle>
+						<CardDescription>{t("teams.inviteLinkDesc")}</CardDescription>
+					</CardHeader>
+					<CardContent>
+						<div className="bg-muted flex items-center gap-2 rounded-sm p-3 font-mono text-xs">
+							<code className="flex-1 break-all" data-testid="team-members-invite-token">
+								{inviteLink.token}
+							</code>
+							<Button variant="ghost" size="icon" onClick={() => copy(inviteLink.token)} data-testid="team-members-invite-token-copy">
+								<CopyGlyph className="h-4 w-4" />
+							</Button>
+						</div>
+						<p className="text-muted-foreground mt-2 text-xs">{t("teams.inviteLinkUrl", { link: inviteLink.link })}</p>
+					</CardContent>
+				</Card>
+			)}
+
+			<InviteSheet open={inviteSheetOpen} onOpenChange={setInviteSheetOpen} onSubmit={onCreateInvite} isSubmitting={isCreatingInvite} />
+			{quotaMember && (
+				<MemberQuotaSheet
+					member={quotaMember}
+					open
+					onOpenChange={(next) => {
+						if (!next) setQuotaMember(null);
+					}}
+				/>
+			)}
+			<button hidden onClick={() => refetchMembers()} data-testid="team-members-refetch" />
+		</div>
+	);
+}
+
+function MemberRow({ teamID, member, onConfigureQuota }: { teamID: string; member: TeamMember; onConfigureQuota: () => void }) {
+	const { t } = useTranslation("governance-ui");
+	const [updateRole, { isLoading: isUpdatingRole }] = useUpdateTeamMemberRoleMutation();
+	const [removeMember, { isLoading: isRemoving }] = useRemoveTeamMemberMutation();
+	const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
+
+	const memberLabel = member.display_name || member.email || member.user_id;
+	// The backend rejects `owner` on the role endpoint, so a row already holding
+	// it must not offer either role action — there is no valid target role.
+	const canChangeRole = member.role_in_team === "admin" || member.role_in_team === "member";
+	const nextRole: "admin" | "member" = member.role_in_team === "admin" ? "member" : "admin";
+
+	const onRoleChange = async () => {
+		try {
+			await updateRole({ teamID, userID: member.user_id, role_in_team: nextRole }).unwrap();
+			toast.success(t("teams.memberAction.roleUpdated"));
+		} catch (e) {
+			toast.error(getErrorMessage(e));
+		}
+	};
+
+	const onRemove = async () => {
+		try {
+			const res = await removeMember({ teamID, userID: member.user_id }).unwrap();
+			const disabledCount = res.disabled_virtual_keys?.length ?? 0;
+			toast.success(
+				disabledCount > 0 ? t("teams.memberAction.removedWithKeys", { count: disabledCount }) : t("teams.memberAction.removed"),
+			);
+			setConfirmRemoveOpen(false);
+		} catch (e) {
+			toast.error(getErrorMessage(e));
+		}
+	};
+
+	return (
+		<TableRow data-testid={`team-member-${member.id}`}>
+			<TableCell className="font-mono text-xs">{member.email ?? <span className="text-muted-foreground">—</span>}</TableCell>
+			<TableCell>{member.display_name ?? <span className="text-muted-foreground">—</span>}</TableCell>
+			<TableCell>
+				<Badge variant="outline">{t(`teams.role_${member.role_in_team}`, { defaultValue: member.role_in_team })}</Badge>
+			</TableCell>
+			<TableCell>
+				<Badge variant={member.status === "active" ? "default" : "secondary"}>{t(`teams.memberStatus_${member.status}`)}</Badge>
+			</TableCell>
+			<TableCell className="text-muted-foreground text-xs">
+				{member.user_status ? t(`teams.userStatus_${member.user_status}`) : "—"}
+			</TableCell>
+			<TableCell className="text-muted-foreground text-xs">{new Date(member.joined_at).toLocaleDateString()}</TableCell>
+			<TableCell className="text-right">
+				<div className="flex items-center justify-end gap-1">
+					<Button variant="ghost" size="sm" onClick={onConfigureQuota} data-testid={`team-member-quota-${member.user_id}`}>
+						<Gauge className="mr-1 h-4 w-4" />
+						{t("teams.memberQuota.configure")}
+					</Button>
+					<DropdownMenu>
+						<DropdownMenuTrigger asChild>
+							<Button
+								variant="ghost"
+								size="icon"
+								disabled={isUpdatingRole || isRemoving}
+								data-testid={`team-member-actions-${member.user_id}`}
+							>
+								<MoreHorizontal className="h-4 w-4" />
+							</Button>
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="end">
+							{canChangeRole && (
+								<DropdownMenuItem onClick={onRoleChange} data-testid={`team-member-role-${member.user_id}`}>
+									<Shield className="mr-2 h-4 w-4" />
+									{nextRole === "admin" ? t("teams.memberAction.promote") : t("teams.memberAction.demote")}
+								</DropdownMenuItem>
+							)}
+							<DropdownMenuSeparator />
+							<DropdownMenuItem
+								onClick={() => setConfirmRemoveOpen(true)}
+								className="text-destructive focus:text-destructive"
+								data-testid={`team-member-remove-${member.user_id}`}
+							>
+								<UserMinus className="mr-2 h-4 w-4" />
+								{t("teams.memberAction.remove")}
+							</DropdownMenuItem>
+						</DropdownMenuContent>
+					</DropdownMenu>
+				</div>
+
+				<AlertDialog open={confirmRemoveOpen} onOpenChange={setConfirmRemoveOpen}>
+					<AlertDialogContent>
+						<AlertDialogHeader>
+							<AlertDialogTitle>{t("teams.memberAction.removeTitle")}</AlertDialogTitle>
+							<AlertDialogDescription>{t("teams.memberAction.removeDesc", { name: memberLabel })}</AlertDialogDescription>
+						</AlertDialogHeader>
+						<AlertDialogFooter>
+							<AlertDialogCancel>{t("teams.cancel")}</AlertDialogCancel>
+							<AlertDialogAction onClick={onRemove} disabled={isRemoving} data-testid="team-member-remove-confirm">
+								{t("teams.memberAction.confirmRemove")}
+							</AlertDialogAction>
+						</AlertDialogFooter>
+					</AlertDialogContent>
+				</AlertDialog>
+			</TableCell>
+		</TableRow>
+	);
+}
+
+function InviteSheet({
+	open,
+	onOpenChange,
+	onSubmit,
+	isSubmitting,
+}: {
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+	onSubmit: (email: string, role: "admin" | "member") => Promise<void>;
+	isSubmitting: boolean;
+}) {
+	const { t } = useTranslation("governance-ui");
+	const [email, setEmail] = useState("");
+	const [role, setRole] = useState<"admin" | "member">("member");
+
+	const [initialized, setInitialized] = useState(false);
+	if (open && !initialized) {
+		setEmail("");
+		setRole("member");
+		setInitialized(true);
+	}
+	if (!open && initialized) setInitialized(false);
+
+	const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+		e.preventDefault();
+		if (!email.trim()) return;
+		await onSubmit(email.trim(), role);
+	};
+
+	return (
+		<Sheet open={open} onOpenChange={onOpenChange}>
+			<SheetContent className="w-full sm:max-w-md" data-testid="team-members-invite-sheet">
+				<SheetHeader>
+					<SheetTitle className="flex items-center gap-2">
+						<Plus className="h-4 w-4" /> {t("teams.invite")}
+					</SheetTitle>
+					<SheetDescription>{t("teams.inviteSheetDesc")}</SheetDescription>
+				</SheetHeader>
+				<form onSubmit={handleSubmit} className="space-y-4 px-4 pb-4">
+					<div className="space-y-2">
+						<Label htmlFor="members-invite-email">{t("teams.col_email")}</Label>
+						<Input
+							id="members-invite-email"
+							type="email"
+							value={email}
+							onChange={(e) => setEmail(e.target.value)}
+							required
+							data-testid="team-members-invite-email"
+						/>
+					</div>
+					<div className="space-y-2">
+						<Label>{t("teams.col_role")}</Label>
+						<Select value={role} onValueChange={(v) => setRole(v as "admin" | "member")}>
+							<SelectTrigger data-testid="team-members-invite-role">
+								<SelectValue />
+							</SelectTrigger>
+							<SelectContent>
+								<SelectItem value="member">{t("teams.role_member")}</SelectItem>
+								<SelectItem value="admin">{t("teams.role_admin")}</SelectItem>
+							</SelectContent>
+						</Select>
+					</div>
+					<SheetFooter className="px-0">
+						<Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+							{t("teams.cancel")}
+						</Button>
+						<Button type="submit" isLoading={isSubmitting} data-testid="team-members-invite-submit">
+							{t("teams.invite")}
+						</Button>
+					</SheetFooter>
+				</form>
+			</SheetContent>
+		</Sheet>
+	);
+}
