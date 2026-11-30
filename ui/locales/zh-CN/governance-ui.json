@@ -1,5 +1,6 @@
 {
 	"title": "治理",
+	"loading": "正在加载…",
 	"virtualKeys": {
 		"title": "API Keys",
 		"description": "管理虚拟 API 密钥和访问策略",

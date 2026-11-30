@@ -1,5 +1,6 @@
 {
 	"title": "Governance",
+	"loading": "Loading…",
 	"virtualKeys": {
 		"title": "API Keys",
 		"description": "Manage API keys and access policies",
