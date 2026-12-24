@@ -1,0 +1,246 @@
+# 团队共享 LLM 套餐 — 业务目标与业务流程
+
+> 本文档描述「团队 / 成员 / 分账 / 告警」这一组能力想要达成的**业务目标**与**端到端流程**，
+> 不展开实现细节。数据表结构、治理检查链与现状对照见 [`./status.md`](./status.md)。
+
+## 一句话目标
+
+把 celer-route 从“一个管理员 + 一堆全局虚拟密钥”的单租户网关，演进为
+**多团队、多成员共享 LLM 套餐、按人/按团队结算并能提前预警**的成本治理平台。
+
+五个目标连成一条链：
+
+**人能进来（身份）→ 团队能共享套餐（配额）→ 成本能分得清（分账）→ 异常能提前知道（告警）→ 这一切能安全运营（加固）。**
+
+---
+
+## 目标 1：身份与成员体系——从「一把密码」到「可入离职的人」
+
+### 要解决的问题
+
+原来只有 dashboard admin 一个登录态：虚拟密钥无法归属到人，成员离职只能手工停一堆 key，
+成本报表也只能算到 key。
+
+### 业务模型
+
+| 对象 | 含义 | 关键设计 |
+|---|---|---|
+| `users` | 全局人员账号 | `status` = pending（受邀未设密码）/ active / disabled；`role` = admin / member |
+| `team_members` | 人 × 团队 | `role_in_team` = owner / admin / member；`status` = invited / active / **removed（软删，保留历史归因）** |
+| `invitations` | 邀请 / 重设密码令牌 | 7 天 TTL，token 唯一，状态留痕作审计 |
+| `sessions.kind` | 区分 admin 会话与 member 会话 | 成员登录独立于 dashboard admin |
+
+### 业务流程
+
+```
+管理员在团队下创建邀请 (/api/governance/teams/{id}/invitations)
+   ↓  生成一次性链接（7 天有效）
+被邀请人打开链接，提交密码 (/api/invitations/{token}/accept)   ← 事务：建 user + 建 team_members + 标记 accepted
+   ↓
+成员独立登录 (/api/member/login) → 进入成员门户 /workspace/member
+   ├─ 我的密钥（My Keys）
+   ├─ 我的用量 / 额度水位（My Usage）
+   └─ 接入指南（Setup Guide）
+   ↓
+管理员侧：改角色 / 移除成员（软删）/ 停用账号（级联停用其全部 VK）/ 重置密码
+```
+
+### 业务价值
+
+人员可入离职；权限、密钥、成本第一次能落到“人”上，且离职后历史账单仍可归因。
+
+---
+
+## 目标 2：团队共享套餐——「团队买一份，成员各自用，管理员把关」
+
+### 要解决的问题
+
+LLM 预算通常按团队采购（一份套餐 / 一个团队 provider key 池），但用量要按成员区分，
+且不能让成员随意消耗到团队之外。
+
+### 业务模型
+
+- **团队套餐模板** = 一个 team-owned 虚拟密钥（带 `team_id`），其 `provider_configs` 携带团队购买的
+  provider keys 和允许模型。成员**不直接改**它。
+- **成员密钥** = 成员自助创建的 VK：`user_id` = 本人、`scope_team_id` = 团队、`team_id` = nil，
+  provider 配置从团队模板复制后按**团队模型策略**（`team_model_policies` 白名单/黑名单，黑名单优先，
+  空白名单 = 全禁）收窄。
+- **成员额度** = 挂在 `user` 作用域模型配置上的预算（`governance_model_configs` scope=user + wildcard model）。
+- **身份可信来源**：一律取自 member session（`BifrostContextKeyMemberUserID`），**不信任请求体里的 user_id**。
+
+### 业务流程
+
+① 成员自助建密钥：
+
+```
+成员 POST /api/member/virtual-keys
+   → 继承团队模板的 provider/模型/keys
+   → 按团队模型策略收窄
+   → 生成归属本人 + scope_team_id 的 VK
+```
+
+② 申请—审批闭环（`key_requests`）：
+
+```
+成员提交 join_team / extend_quota / add_vk
+        ↓
+管理员审批
+  ├─ join_team    → 自动创建 active 的 team_members 行（申请者立即获得团队访问权）
+  ├─ extend_quota → 带 budget_limit + reset_duration 时，自动写入/更新 user 作用域预算并热加载
+  └─ add_vk       → 仍由管理员在管理面单独建 VK（保持“管理员是 VK 生命周期唯一负责人”）
+     审批记录回填 virtual_key_id，形成可追溯审计
+```
+
+③ 请求时的治理链（每个 LLM 请求）：
+
+```
+VK 身份校验
+  → VK.user_id 注入 EvaluationRequest.UserID
+  → VK.scope_team_id 注入团队上下文
+Step1 ProviderConfig → VK → Team → Customer 预算链 / 限流
+Step2 Customer 预算
+Step3 Team 预算
+Step4 User 预算 / 限流 / user 作用域模型配置
+```
+
+`GET /v1/models` 列表与请求门禁共用同一套 `TeamPolicyAllowsModel` 判定，
+保证**列表里能看到的 = 请求真能用的**。
+
+### 业务价值
+
+一次团队采购可被 N 个成员安全共享；成员自助但不越权——provider key 范围、模型范围、额度
+都由管理员侧策略约束。
+
+---
+
+## 目标 3：分账闭环——算清「网关成本 vs 团队账单」这笔账
+
+### 要解决的问题
+
+日志里的 `cost` 是网关按 datasheet 算出的**实际成本**（actual），但对团队成员收费要按对外
+**标准价**（standard）；两者的差额就是网关毛利/亏损。必须有一本可版本化的价簿、一套团队定价档，
+以及用供应商官方账单校准价簿的机制。
+
+### 业务模型
+
+| 对象 | 作用 |
+|---|---|
+| `standard_prices` | 版本化价簿：按 `(provider, model, effective_from)`，改价只新增不覆盖；`model="*"` 为 provider 默认行；USD 单币种 |
+| `team_pricing_profiles` | 团队特例：`mode` = standard（默认按价簿计费）/ actual（自备账号按实际成本），`margin_multiplier ≥ 1` |
+| `billing_reconciliations` | 对账批次：供应商 usage API（首批 openai / anthropic / deepseek）或上传发票 / 手工录入，对比供应商账单与网关 Σactual，算 delta 修正系数 |
+
+### 业务流程
+
+```
+价簿维护  →  standard-prices 页面 / 同步 / 预览
+                ↓ 团队按价簿计费
+报表分账  →  cost（按团队/成员/VK 拆分 + 预测 + 风险等级）
+           →  gateway-delta（Σactual − Σstandard：负=亏损，正=毛利，附 coverage 覆盖率）
+           →  cache-savings（语义缓存节省，窗口视角 + 进程内统计双口径）
+           →  budget-forecast（每小时 budget_snapshots 拟合耗尽时间）
+           →  idle-keys（N 天未用 VK，含从未分发的新 key）
+                ↓ 发现偏差
+对账校准  →  reconciliation：run（自动拉取）→ preview（看影响）→ apply（事务，避免价格表被重复缩放）
+                ↓
+           价簿修正后，下一窗口的报表自动用新价
+```
+
+后台任务（sidekiq）：`reconciliationjob`（对账）、`budgetsnapshotjob`（每小时采样）、
+`idlevkjob`（每 30 分钟扫日志刷新 `last_used_at`）。
+
+### 业务价值
+
+团队账单可解释、可审计、可预测；网关盈亏一目了然；闲置密钥可定期清理。
+
+---
+
+## 目标 4：告警闭环——在「花爆了 / 出错了」之前通知到人
+
+### 要解决的问题
+
+原来只有预算耗尽时的 402 拒绝，属于事后；预算预测、软阈值预警、通知投递都没有。
+
+### 业务模型
+
+- 规则 `alert_rules`：范围（global / team / virtual_key / customer / user / model）×
+  指标（预算消耗率、预算金额、消费速率、错误率；cache_miss_rate 留作 P1，创建即 422，UI 隐藏）×
+  阈值方向 × 严重度 × 通知通道（webhook / Slack / SMTP）。
+- 事件 `alert_events`：triggered / resolved，记录观测值。
+- 快照 `budget_snapshots`：每小时采样，用于拟合“预计多久耗尽”。
+
+### 业务流程
+
+```
+① 软阈值（请求热路径）
+   治理检查时 AlertEvaluator.EvaluateSoftThresholds
+     → 读规则（进程内 TTL 缓存）→ 命中阈值 → 写 alert_event
+     → 冷却时间防重复触发 → 投递 webhook/Slack/SMTP
+
+② 硬阈值（402 budget.exceeded）
+   记录 alert_event → 交给 sidekiq AlertNotificationJob 异步重投
+     → 不阻塞 402 响应；进程重启也可重试补投
+
+③ 预测
+   每小时 budget_snapshot → /api/governance/budgets/{id}/projection
+     → 报表 budget-forecast 展示耗尽时间
+```
+
+### 业务价值
+
+从“撞墙才 402”变成“快撞墙前预警 + 有推送通道 + 有历史事件可查”。
+
+---
+
+## 目标 5：安全与资产防护——让上面这套东西能放心运营
+
+| 风险 | 处理 |
+|---|---|
+| 团队密钥 `allow_all_keys=true` 会回落到全局 key 池（跨团队偷吃成本） | 新建/更新团队 VK 时禁止 `allow_all_keys`；提供只读排查端点 + UI 横幅提示存量 |
+| Provider key 泄露只能删了重建，引用它的 VK 全失联 | `POST /api/providers/{provider}/keys/{key_id}/rotate` 原地换 Value、保留 KeyID/Name；拒绝掩码占位符/空值/新旧相同 |
+| 凭证出现在调试日志/打印里 | `SecretVar.GoString()` 脱敏；调试路径不再吐明文 |
+| IDOR / 越权、邀请接受缺事务、对账 apply 重复缩放 | 逐条修复，需要事务的进事务 |
+| Bedrock / MCP 出站 SSRF；单请求 panic 崩整个网关 | 补 SSRF 校验；provider 与 MCP client 全链路加 panic recover |
+| 数据库明文存储风险、固定盐 | 默认 `allow_plaintext_storage=false`，无 `encryption_key` 时拒绝启动；新增 `encryption_salt`（每部署可配）、`celer-route-admin admin re-encrypt` 迁移存量明文 |
+
+多团队多成员之后，攻击面和误配置面都放大了；这些加固是前四条业务流程能上生产的前提。
+
+---
+
+## 端到端串起来
+
+```
+管理员：建团队 → 绑 provider key → 配团队预算/限流/模型策略/定价档
+   ↓
+邀请成员 → 成员接受并设密码 → 成员登录门户
+   ↓
+成员申请额度/加入团队 → 管理员审批（自动落额度/自动建成员）
+   ↓
+成员自助建 VK（继承团队套餐，按策略收窄）
+   ↓
+请求走治理链：ProviderConfig → VK → Team → Customer + User 预算/限流 + 团队模型 ACL
+   ↓
+日志带用户/团队归属 → 报表按人/团队分账 + 缓存节省 + 闲置排查
+   ↓
+告警规则监控预算/消费/错误率 → 事件 → webhook/Slack/SMTP
+   ↓
+定期对账（供应商账单 vs 网关成本）→ preview → apply 校准价簿
+```
+
+---
+
+## 阶段演进
+
+| 阶段 | 内容 |
+|---|---|
+| 阶段 1–2 | 身份基座：`users` / `team_members` / `invitations` / `key_requests` / 成员登录与成员门户 |
+| 阶段 3 | 团队共享套餐：`scope_team_id`、团队模型策略、成员额度申请自动落额、成员自助 VK |
+| 阶段 5 | 分账闭环：`standard_prices` / `team_pricing_profiles` / 对账 + 网关盈亏 + 缓存可观测 |
+| 阶段 6 A/B/C | team 级模型 ACL、加密硬化、alerting + reports + 团队/用户详情页 |
+| 阶段 7 | 每部署可配 Argon2id salt |
+
+## 两个刻意取舍
+
+1. **审批不自动建 VK**——`add_vk` 通过后仍需管理员手动建 key，理由是“管理员是 VK 生命周期
+   唯一负责人”，避免成员通过审批链间接造出未受控密钥。
+2. **`margin_multiplier` 不允许 < 1**——防团队拿网关的真实成本自我补贴，破坏团队之间的
+   隔离记账契约。
