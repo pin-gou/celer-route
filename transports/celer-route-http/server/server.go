@@ -2686,6 +2686,13 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 		}
 		memberVKHandler := handlers.NewMemberVirtualKeyHandler(s.Config.ConfigStore, memberVKGovernanceManager)
 		memberVKHandler.RegisterRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
+
+		// Member team self-service: list joinable teams for the join_team
+		// request picker + leave a team (soft delete + disable team-scoped VKs).
+		// Same governance manager so leaving a team evicts deactivated VKs from
+		// the in-memory snapshot immediately.
+		memberTeamsHandler := handlers.NewMemberTeamsHandler(s.Config.ConfigStore, memberGovernanceManager)
+		memberTeamsHandler.RegisterRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
 	}
 	if promptsHandler != nil {
 		promptsHandler.RegisterRoutes(s.Router, middlewares...)

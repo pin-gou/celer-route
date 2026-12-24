@@ -234,11 +234,11 @@
 
 ### Phase 4：key request 与成员团队后端补齐（P0 / P1 后端）
 
-- [ ] 4.1 新增 `GET /api/member/teams`（member auth）：返回当前成员**尚未成为 active 成员**的团队最小信息列表 `{teams:[{id,name}]}`（用于加入申请选择器；只暴露 id/name）。补测试：含已 active / invited / removed 的过滤语义
-- [ ] 4.2 新增 `DELETE /api/member/teams/{team_id}`（member auth）：成员自己退出团队——mirror 管理端 `removeTeamMember` 语义：`team_members.status='removed'`（软删）、同事务停用该成员在该团队作用域下的 VK、事务提交后通过 `governanceManager.ReloadVirtualKey` 逐把刷新内存态；非 active 成员/不存在返回 404/409；补测试（事务 + 副作用）
-- [ ] 4.3 新增 `POST /api/member/key-requests/{req_id}/cancel`（member auth）：仅本人 + `pending` 可取消（→ `cancelled`），非本人/不存在折叠为 404，已终态 409；补 handler 测试
-- [ ] 4.4 为上述 member 路由接入 `MemberAuthMiddleware`（复用 server.go 现有 member handler 注册位置或新建 `handlers/memberteams.go`），不挂管理端 `AuthMiddleware`；补 `member_auth_test` 的公开路径/鉴权边界测试
-- [ ] 4.5 确认 `GET /api/member/key-requests` 返回字段足以渲染「我的申请」列表（状态/kind/team/purpose/decision_note/budget_limit/created_at），不足则在 handler view 补齐
+- [x] 4.1 新增 `GET /api/member/teams`（member auth）：返回当前成员**尚未成为 active 成员**的团队最小信息列表 `{teams:[{id,name}]}`（用于加入申请选择器；只暴露 id/name）。补测试：含已 active / invited / removed 的过滤语义
+- [x] 4.2 新增 `DELETE /api/member/teams/{team_id}`（member auth）：成员自己退出团队——mirror 管理端 `removeTeamMember` 语义：`team_members.status='removed'`（软删）、同事务停用该成员在该团队作用域下的 VK、事务提交后通过 `governanceManager.ReloadVirtualKey` 逐把刷新内存态；非 active 成员/不存在返回 404/409；补测试（事务 + 副作用）
+- [x] 4.3 新增 `POST /api/member/key-requests/{req_id}/cancel`（member auth）：仅本人 + `pending` 可取消（→ `cancelled`），非本人/不存在折叠为 404，已终态 409；补 handler 测试
+- [x] 4.4 为上述 member 路由接入 `MemberAuthMiddleware`（复用 server.go 现有 member handler 注册位置或新建 `handlers/memberteams.go`），不挂管理端 `AuthMiddleware`；补 `member_auth_test` 的公开路径/鉴权边界测试
+- [x] 4.5 确认 `GET /api/member/key-requests` 返回字段足以渲染「我的申请」列表（状态/kind/team/purpose/decision_note/budget_limit/created_at），不足则在 handler view 补齐
 
 **涉及文件**：
 - `transports/celer-route-http/handlers/memberteams.go`（新）+ `memberteams_test.go`（新）

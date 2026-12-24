@@ -49,11 +49,12 @@ func NewKeyRequestHandler(store configstore.ConfigStore, managers ...GovernanceM
 }
 
 // RegisterRoutes wires three endpoint families:
-//   - /api/member/key-requests (member session) — submit + list "mine"
+//   - /api/member/key-requests (member session) — submit + list "mine" + cancel
 //   - /api/governance/key-requests (admin session) — list all + decide
 func (h *KeyRequestHandler) RegisterRoutes(r *router.Router, adminMW []schemas.BifrostHTTPMiddleware, memberMW ...schemas.BifrostHTTPMiddleware) {
 	r.POST("/api/member/key-requests", lib.ChainMiddlewares(h.submit, memberMW...))
 	r.GET("/api/member/key-requests", lib.ChainMiddlewares(h.listMine, memberMW...))
+	r.POST("/api/member/key-requests/{req_id}/cancel", lib.ChainMiddlewares(h.cancel, memberMW...))
 	r.GET("/api/governance/key-requests", lib.ChainMiddlewares(h.listAll, adminMW...))
 	r.POST("/api/governance/key-requests/{req_id}/approve", lib.ChainMiddlewares(h.approve, adminMW...))
 	r.POST("/api/governance/key-requests/{req_id}/reject", lib.ChainMiddlewares(h.reject, adminMW...))
@@ -166,7 +167,7 @@ func (h *KeyRequestHandler) submit(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	SendJSONWithStatus(ctx, map[string]any{
-		"key_request": keyRequestView(req),
+		"key_request": keyRequestView(req, h.resolveTeamName(ctx, req.TeamID)),
 		"message":     "Key request submitted",
 	}, fasthttp.StatusCreated)
 }
@@ -193,9 +194,10 @@ func (h *KeyRequestHandler) listMine(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to list key requests: %v", err))
 		return
 	}
+	teamNames := h.resolveTeamNames(ctx, rows)
 	out := make([]map[string]any, 0, len(rows))
 	for i := range rows {
-		out = append(out, keyRequestView(&rows[i]))
+		out = append(out, keyRequestView(&rows[i], teamNames[rows[i].TeamID]))
 	}
 	SendJSON(ctx, map[string]any{
 		"key_requests": out,
@@ -224,9 +226,10 @@ func (h *KeyRequestHandler) listAll(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to list key requests: %v", err))
 		return
 	}
+	teamNames := h.resolveTeamNames(ctx, rows)
 	out := make([]map[string]any, 0, len(rows))
 	for i := range rows {
-		out = append(out, keyRequestView(&rows[i]))
+		out = append(out, keyRequestView(&rows[i], teamNames[rows[i].TeamID]))
 	}
 	SendJSON(ctx, map[string]any{
 		"key_requests": out,
@@ -381,7 +384,7 @@ func (h *KeyRequestHandler) approve(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	SendJSON(ctx, map[string]any{
-		"key_request":          keyRequestView(req),
+		"key_request":          keyRequestView(req, h.resolveTeamName(ctx, req.TeamID)),
 		"message":              "Key request approved",
 		"member_quota_applied": applyQuota,
 	})
@@ -498,14 +501,83 @@ func (h *KeyRequestHandler) reject(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	SendJSON(ctx, map[string]any{
-		"key_request": keyRequestView(req),
+		"key_request": keyRequestView(req, h.resolveTeamName(ctx, req.TeamID)),
 		"message":     "Key request rejected",
 	})
 }
 
+// cancel handles POST /api/member/key-requests/:req_id/cancel. The caller may
+// only retract their own still-pending request. A missing request and someone
+// else's request both collapse to 404 so the endpoint cannot be used to probe
+// request ids; any non-pending state (including already cancelled) is a 409.
+func (h *KeyRequestHandler) cancel(ctx *fasthttp.RequestCtx) {
+	userID, ok := ctx.UserValue(schemas.BifrostContextKeyMemberUserID).(string)
+	if !ok || userID == "" {
+		SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")
+		return
+	}
+	reqID, _ := ctx.UserValue("req_id").(string)
+	if reqID == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "request id is required")
+		return
+	}
+	req, err := h.store.GetKeyRequestByID(ctx, reqID)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load key request: %v", err))
+		return
+	}
+	if req == nil || req.UserID != userID {
+		SendError(ctx, fasthttp.StatusNotFound, "Key request not found")
+		return
+	}
+	if req.Status != tables.KeyRequestStatusPending {
+		SendError(ctx, fasthttp.StatusConflict, fmt.Sprintf("only pending key requests can be cancelled (status=%s)", req.Status))
+		return
+	}
+	req.MarkCancelled(time.Now().UTC())
+	if err := h.store.UpdateKeyRequest(ctx, req); err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to update key request: %v", err))
+		return
+	}
+	SendJSON(ctx, map[string]any{
+		"key_request": keyRequestView(req, h.resolveTeamName(ctx, req.TeamID)),
+		"message":     "Key request cancelled",
+	})
+}
+
+// resolveTeamName resolves one team's display name for key-request views.
+// Lookup failures degrade to an empty name rather than failing the request.
+func (h *KeyRequestHandler) resolveTeamName(ctx context.Context, teamID string) string {
+	if teamID == "" {
+		return ""
+	}
+	team, err := h.store.GetTeam(ctx, teamID)
+	if err != nil || team == nil {
+		return ""
+	}
+	return team.Name
+}
+
+// resolveTeamNames resolves each distinct team id referenced by reqs once.
+func (h *KeyRequestHandler) resolveTeamNames(ctx context.Context, reqs []tables.TableKeyRequest) map[string]string {
+	names := make(map[string]string, len(reqs))
+	for i := range reqs {
+		id := reqs[i].TeamID
+		if id == "" {
+			continue
+		}
+		if _, ok := names[id]; ok {
+			continue
+		}
+		names[id] = h.resolveTeamName(ctx, id)
+	}
+	return names
+}
+
 // keyRequestView is the JSON shape for both the admin and member views.
-// We expose requested_models as a decoded slice (the raw column is JSON).
-func keyRequestView(r *tables.TableKeyRequest) map[string]any {
+// We expose requested_models as a decoded slice (the raw column is JSON) and
+// include team_name so list UIs can render the team without a second lookup.
+func keyRequestView(r *tables.TableKeyRequest, teamName string) map[string]any {
 	if r == nil {
 		return nil
 	}
@@ -517,6 +589,7 @@ func keyRequestView(r *tables.TableKeyRequest) map[string]any {
 		"id":                  r.ID,
 		"user_id":             r.UserID,
 		"team_id":             r.TeamID,
+		"team_name":           teamName,
 		"kind":                r.Kind,
 		"purpose":             r.Purpose,
 		"requested_models":    models,

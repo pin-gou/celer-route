@@ -29,6 +29,7 @@ type fakeKeyRequestStore struct {
 	usersByMail  map[string]*tables.TableUser
 	modelConfigs map[string]*tables.TableModelConfig
 	budgets      map[string]*tables.TableBudget
+	teams        map[string]*tables.TableTeam
 }
 
 func newFakeKeyRequestStore() *fakeKeyRequestStore {
@@ -39,7 +40,25 @@ func newFakeKeyRequestStore() *fakeKeyRequestStore {
 		usersByMail:  map[string]*tables.TableUser{},
 		modelConfigs: map[string]*tables.TableModelConfig{},
 		budgets:      map[string]*tables.TableBudget{},
+		teams:        map[string]*tables.TableTeam{},
 	}
+}
+
+func (f *fakeKeyRequestStore) seedTeam(t *tables.TableTeam) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.teams[t.ID] = t
+}
+
+func (f *fakeKeyRequestStore) GetTeam(_ context.Context, id string) (*tables.TableTeam, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	team, ok := f.teams[id]
+	if !ok {
+		return nil, configstore.ErrNotFound
+	}
+	cp := *team
+	return &cp, nil
 }
 
 func (f *fakeKeyRequestStore) seedUser(u *tables.TableUser) {
@@ -565,5 +584,193 @@ func TestApproveExtendQuotaUpdatesExistingGrant(t *testing.T) {
 	}
 	if mc.Budgets[0].MaxLimit != 25.0 {
 		t.Fatalf("want updated limit 25, got %v", mc.Budgets[0].MaxLimit)
+	}
+}
+
+// cancelCtx builds a member-authed cancel request context.
+func cancelCtx(userID, reqID string) *fasthttp.RequestCtx {
+	ctx := &fasthttp.RequestCtx{}
+	if userID != "" {
+		ctx.SetUserValue(schemas.BifrostContextKeyMemberUserID, userID)
+	}
+	ctx.SetUserValue("req_id", reqID)
+	return ctx
+}
+
+func seedKeyRequest(store *fakeKeyRequestStore, req *tables.TableKeyRequest) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.keyReqs[req.ID] = req
+}
+
+// TestKeyRequestCancelOwnPending pins the happy path: the owner retracts a
+// pending request, it flips to cancelled, and the response carries the full
+// view (including team_name) the member UI renders.
+func TestKeyRequestCancelOwnPending(t *testing.T) {
+	store := newFakeKeyRequestStore()
+	store.seedTeam(&tables.TableTeam{ID: "team-7", Name: "Acme Team"})
+	now := time.Now().UTC().Add(-time.Hour)
+	req := &tables.TableKeyRequest{
+		ID:        "kr-1",
+		UserID:    "u-1",
+		TeamID:    "team-7",
+		Kind:      tables.KeyRequestKindJoinTeam,
+		Purpose:   "want to join",
+		Status:    tables.KeyRequestStatusPending,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	seedKeyRequest(store, req)
+	h := &KeyRequestHandler{store: store}
+
+	ctx := cancelCtx("u-1", "kr-1")
+	h.cancel(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	var resp struct {
+		KeyRequest map[string]any `json:"key_request"`
+		Message    string         `json:"message"`
+	}
+	if err := json.Unmarshal(ctx.Response.Body(), &resp); err != nil {
+		t.Fatalf("decode response: %v (body=%s)", err, ctx.Response.Body())
+	}
+	if resp.KeyRequest["status"] != tables.KeyRequestStatusCancelled {
+		t.Fatalf("response status = %v, want cancelled", resp.KeyRequest["status"])
+	}
+	if resp.KeyRequest["team_name"] != "Acme Team" {
+		t.Fatalf("response team_name = %v, want Acme Team", resp.KeyRequest["team_name"])
+	}
+	got, _ := store.GetKeyRequestByID(context.Background(), "kr-1")
+	if got == nil || got.Status != tables.KeyRequestStatusCancelled {
+		t.Fatalf("persisted request = %+v, want status cancelled", got)
+	}
+}
+
+// TestKeyRequestCancelOtherUserCollapsesTo404 pins the ownership boundary:
+// someone else's request is indistinguishable from a missing one.
+func TestKeyRequestCancelOtherUserCollapsesTo404(t *testing.T) {
+	store := newFakeKeyRequestStore()
+	seedKeyRequest(store, &tables.TableKeyRequest{
+		ID: "kr-1", UserID: "u-owner", TeamID: "team-7",
+		Kind: tables.KeyRequestKindJoinTeam, Purpose: "p",
+		Status: tables.KeyRequestStatusPending, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	})
+	h := &KeyRequestHandler{store: store}
+
+	// Not the owner → 404, row untouched.
+	ctx := cancelCtx("u-other", "kr-1")
+	h.cancel(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusNotFound {
+		t.Fatalf("other user: want 404, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	got, _ := store.GetKeyRequestByID(context.Background(), "kr-1")
+	if got == nil || got.Status != tables.KeyRequestStatusPending {
+		t.Fatalf("other user's cancel must not mutate the row, got %+v", got)
+	}
+
+	// Missing request → same 404.
+	ctx = cancelCtx("u-owner", "kr-missing")
+	h.cancel(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusNotFound {
+		t.Fatalf("missing: want 404, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+}
+
+// TestKeyRequestCancelRejectsNonPending pins that approved / rejected /
+// already-cancelled requests are all 409 and stay unchanged.
+func TestKeyRequestCancelRejectsNonPending(t *testing.T) {
+	for _, status := range []string{
+		tables.KeyRequestStatusApproved,
+		tables.KeyRequestStatusRejected,
+		tables.KeyRequestStatusCancelled,
+	} {
+		t.Run(status, func(t *testing.T) {
+			store := newFakeKeyRequestStore()
+			seedKeyRequest(store, &tables.TableKeyRequest{
+				ID: "kr-1", UserID: "u-1", TeamID: "team-7",
+				Kind: tables.KeyRequestKindJoinTeam, Purpose: "p",
+				Status: status, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+			})
+			h := &KeyRequestHandler{store: store}
+			ctx := cancelCtx("u-1", "kr-1")
+			h.cancel(ctx)
+			if ctx.Response.StatusCode() != fasthttp.StatusConflict {
+				t.Fatalf("want 409, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+			}
+			got, _ := store.GetKeyRequestByID(context.Background(), "kr-1")
+			if got == nil || got.Status != status {
+				t.Fatalf("status changed from %s to %+v", status, got)
+			}
+		})
+	}
+
+	store := newFakeKeyRequestStore()
+	h := &KeyRequestHandler{store: store}
+	ctx := cancelCtx("", "kr-1")
+	h.cancel(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusUnauthorized {
+		t.Fatalf("missing session: want 401, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+}
+
+// TestListMineKeyRequestsExposesRenderFieldsAndTeamName pins the member list
+// view fields the "my requests" UI needs, including the resolved team_name.
+func TestListMineKeyRequestsExposesRenderFieldsAndTeamName(t *testing.T) {
+	store := newFakeKeyRequestStore()
+	store.seedTeam(&tables.TableTeam{ID: "team-7", Name: "Acme Team"})
+	models, _ := json.Marshal([]string{"gpt-4o"})
+	modelsStr := string(models)
+	limit := 12.5
+	note := "needs quota"
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	seedKeyRequest(store, &tables.TableKeyRequest{
+		ID:              "kr-1",
+		UserID:          "u-1",
+		TeamID:          "team-7",
+		Kind:            tables.KeyRequestKindExtendQuota,
+		Purpose:         "raise quota",
+		RequestedModels: &modelsStr,
+		BudgetLimit:     &limit,
+		Status:          tables.KeyRequestStatusRejected,
+		DecisionNote:    &note,
+		CreatedAt:       created,
+		UpdatedAt:       created,
+	})
+	h := &KeyRequestHandler{store: store}
+	ctx := &fasthttp.RequestCtx{}
+	ctx.SetUserValue(schemas.BifrostContextKeyMemberUserID, "u-1")
+	h.listMine(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	var resp struct {
+		KeyRequests []map[string]any `json:"key_requests"`
+		Total       int64            `json:"total"`
+	}
+	if err := json.Unmarshal(ctx.Response.Body(), &resp); err != nil {
+		t.Fatalf("decode response: %v (body=%s)", err, ctx.Response.Body())
+	}
+	if len(resp.KeyRequests) != 1 {
+		t.Fatalf("want 1 request, got %d", len(resp.KeyRequests))
+	}
+	got := resp.KeyRequests[0]
+	checks := map[string]any{
+		"id":            "kr-1",
+		"team_id":       "team-7",
+		"team_name":     "Acme Team",
+		"kind":          tables.KeyRequestKindExtendQuota,
+		"purpose":       "raise quota",
+		"status":        tables.KeyRequestStatusRejected,
+		"decision_note": "needs quota",
+		"budget_limit":  12.5,
+		"created_at":    "2026-01-02T03:04:05Z",
+	}
+	for k, want := range checks {
+		if got[k] != want {
+			t.Fatalf("field %s = %v, want %v", k, got[k], want)
+		}
 	}
 }

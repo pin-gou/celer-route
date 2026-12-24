@@ -24,10 +24,10 @@ import (
 type fakeMemberConfigStore struct {
 	configstore.ConfigStore
 
-	mu       sync.Mutex
-	users    map[string]*tables.TableUser // keyed by email (lowercased)
+	mu        sync.Mutex
+	users     map[string]*tables.TableUser // keyed by email (lowercased)
 	usersByID map[string]*tables.TableUser
-	sessions map[string]*tables.SessionsTable // keyed by random half of encoded token
+	sessions  map[string]*tables.SessionsTable // keyed by random half of encoded token
 }
 
 func newFakeMemberConfigStore() *fakeMemberConfigStore {
@@ -193,9 +193,9 @@ func TestDecodeMemberTokenRejectsMalformedInputs(t *testing.T) {
 func TestMemberLoginHappyPath(t *testing.T) {
 	store := newFakeMemberConfigStore()
 	u := &tables.TableUser{
-		ID:    "user-1",
-		Email: "alice@example.com",
-		Role:  tables.UserRoleMember,
+		ID:     "user-1",
+		Email:  "alice@example.com",
+		Role:   tables.UserRoleMember,
 		Status: tables.UserStatusActive,
 	}
 	if err := u.SetPassword("hunter2"); err != nil {
@@ -576,5 +576,110 @@ func TestMemberAuthMiddlewareLoginPathBypassesAuth(t *testing.T) {
 		if status := ctx.Response.StatusCode(); status != fasthttp.StatusOK {
 			t.Fatalf("expected %s to bypass auth, got %d", path, status)
 		}
+	}
+}
+
+// TestMemberAuthMiddlewareNewMemberRoutesRequireMemberSession pins that the
+// Phase 4 member routes (teams list/leave, key-request cancel) are NOT in the
+// public whitelist: anonymous and admin-only cookies are rejected, while a
+// valid member session is admitted.
+func TestMemberAuthMiddlewareNewMemberRoutesRequireMemberSession(t *testing.T) {
+	store := newFakeMemberConfigStore()
+	u := &tables.TableUser{ID: "user-1", Email: "alice@example.com", Status: tables.UserStatusActive}
+	if err := u.SetPassword("hunter2"); err != nil {
+		t.Fatalf("SetPassword: %v", err)
+	}
+	store.seedUser(t, u)
+
+	mw, err := InitMemberAuthMiddleware(store)
+	if err != nil {
+		t.Fatalf("InitMemberAuthMiddleware: %v", err)
+	}
+	handler := mw.APIMiddleware()(func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.SetBodyString("ok")
+	})
+
+	// Log in to obtain a real member cookie.
+	sessionH := NewMemberSessionHandler(store)
+	loginCtx := newMemberCtx()
+	postJSON(loginCtx, map[string]string{"email": "alice@example.com", "password": "hunter2"})
+	sessionH.login(loginCtx)
+	memberCookie := responseCookieValue(t, loginCtx, MemberSessionCookieName)
+	if memberCookie == "" {
+		t.Fatal("setup: expected member cookie after login")
+	}
+
+	routes := []struct {
+		method string
+		path   string
+	}{
+		{fasthttp.MethodGet, "/api/member/teams"},
+		{fasthttp.MethodDelete, "/api/member/teams/team-1"},
+		{fasthttp.MethodPost, "/api/member/key-requests/kr-1/cancel"},
+	}
+	for _, rt := range routes {
+		// Anonymous → 401.
+		ctx := newMemberCtx()
+		ctx.Request.Header.SetMethod(rt.method)
+		ctx.Request.SetRequestURI(rt.path)
+		handler(ctx)
+		if ctx.Response.StatusCode() != fasthttp.StatusUnauthorized {
+			t.Fatalf("%s %s without cookie: want 401, got %d", rt.method, rt.path, ctx.Response.StatusCode())
+		}
+
+		// Admin cookie must not satisfy member route → 401.
+		ctx = newMemberCtx()
+		ctx.Request.Header.SetMethod(rt.method)
+		ctx.Request.SetRequestURI(rt.path)
+		ctx.Request.Header.SetCookie("token", "admin-session")
+		handler(ctx)
+		if ctx.Response.StatusCode() != fasthttp.StatusUnauthorized {
+			t.Fatalf("%s %s with admin cookie: want 401, got %d", rt.method, rt.path, ctx.Response.StatusCode())
+		}
+
+		// Member cookie → admitted with user id on context.
+		ctx = newMemberCtx()
+		ctx.Request.Header.SetMethod(rt.method)
+		ctx.Request.SetRequestURI(rt.path)
+		ctx.Request.Header.SetCookie(MemberSessionCookieName, memberCookie)
+		handler(ctx)
+		if ctx.Response.StatusCode() != fasthttp.StatusOK {
+			t.Fatalf("%s %s with member cookie: want 200, got %d body=%s", rt.method, rt.path, ctx.Response.StatusCode(), ctx.Response.Body())
+		}
+		if raw, ok := ctx.UserValue(schemas.BifrostContextKeyMemberUserID).(string); !ok || raw != "user-1" {
+			t.Fatalf("%s %s did not set member user id, got %v", rt.method, rt.path, ctx.UserValue(schemas.BifrostContextKeyMemberUserID))
+		}
+	}
+}
+
+// TestValidateSessionRejectsMemberSessionKind pins the opposite direction:
+// a member session row's random token must never validate as an admin session.
+func TestValidateSessionRejectsMemberSessionKind(t *testing.T) {
+	store := newFakeMemberConfigStore()
+	now := time.Now()
+	if err := store.CreateSession(context.Background(), &tables.SessionsTable{
+		Token:     "member-random",
+		ExpiresAt: now.Add(time.Hour),
+		CreatedAt: now,
+		UpdatedAt: now,
+		Kind:      tables.SessionKindMember,
+	}); err != nil {
+		t.Fatalf("CreateSession member: %v", err)
+	}
+	if err := store.CreateSession(context.Background(), &tables.SessionsTable{
+		Token:     "admin-random",
+		ExpiresAt: now.Add(time.Hour),
+		CreatedAt: now,
+		UpdatedAt: now,
+		Kind:      tables.SessionKindAdmin,
+	}); err != nil {
+		t.Fatalf("CreateSession admin: %v", err)
+	}
+
+	if validateSession(nil, store, "member-random") {
+		t.Fatal("member session token must not validate as an admin session")
+	}
+	if !validateSession(nil, store, "admin-random") {
+		t.Fatal("admin session token should still validate")
 	}
 }
