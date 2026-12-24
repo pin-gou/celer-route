@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/configstore"
@@ -21,6 +22,9 @@ type fakeMemberPortalStore struct {
 	modelConfigs []tables.TableModelConfig
 	virtualKeys  []tables.TableVirtualKey
 	teams        map[string]tables.TableTeam
+	memberships  []tables.TableTeamMember
+	teamVKs      []tables.TableVirtualKey
+	teamPolicies []tables.TableTeamModelPolicy
 	// teamLookups counts GetTeam calls so the list-path batching can be pinned
 	// (one lookup per distinct team id, never per key).
 	teamLookups int
@@ -68,6 +72,38 @@ func (f *fakeMemberPortalStore) GetVirtualKey(_ context.Context, id string) (*ta
 	return nil, nil
 }
 
+func (f *fakeMemberPortalStore) GetUserTeamMemberships(_ context.Context, userID string) ([]tables.TableTeamMember, error) {
+	var out []tables.TableTeamMember
+	for _, m := range f.memberships {
+		if m.UserID == userID {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeMemberPortalStore) GetVirtualKeysPaginated(_ context.Context, params configstore.VirtualKeyQueryParams) ([]tables.TableVirtualKey, int64, error) {
+	var out []tables.TableVirtualKey
+	for i := range f.teamVKs {
+		vk := f.teamVKs[i]
+		if params.TeamID != "" && (vk.TeamID == nil || *vk.TeamID != params.TeamID) {
+			continue
+		}
+		out = append(out, vk)
+	}
+	return out, int64(len(out)), nil
+}
+
+func (f *fakeMemberPortalStore) ListTeamModelPolicies(_ context.Context, teamID string) ([]tables.TableTeamModelPolicy, error) {
+	var out []tables.TableTeamModelPolicy
+	for _, p := range f.teamPolicies {
+		if p.TeamID == teamID {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
 type memberQuotaResponse struct {
 	UserID string `json:"user_id"`
 	Scopes []struct {
@@ -81,6 +117,20 @@ type memberQuotaResponse struct {
 			CurrentUsage  float64 `json:"current_usage"`
 		} `json:"budgets"`
 	} `json:"scopes"`
+	TeamScopes []struct {
+		TeamID   string `json:"team_id"`
+		TeamName string `json:"team_name"`
+		Budgets  []struct {
+			ID            string    `json:"id"`
+			MaxLimit      float64   `json:"max_limit"`
+			CurrentUsage  float64   `json:"current_usage"`
+			ResetDuration string    `json:"reset_duration"`
+			LastReset     time.Time `json:"last_reset"`
+		} `json:"budgets"`
+		RateLimit *struct {
+			ID string `json:"id"`
+		} `json:"rate_limit"`
+	} `json:"team_scopes"`
 	Note string `json:"note"`
 }
 
@@ -124,6 +174,9 @@ func TestMemberQuotaEmptyWhenNoneConfigured(t *testing.T) {
 	}
 	if resp.Scopes == nil || len(resp.Scopes) != 0 {
 		t.Fatalf("want empty scopes array, got %v", resp.Scopes)
+	}
+	if resp.TeamScopes == nil || len(resp.TeamScopes) != 0 {
+		t.Fatalf("want empty team_scopes array, got %v", resp.TeamScopes)
 	}
 	if resp.Note != memberQuotaNote {
 		t.Fatalf("want inference-only note, got %q", resp.Note)
@@ -188,6 +241,270 @@ func TestMemberQuotaReturnsOwnBudget(t *testing.T) {
 	}
 	if scope.Budgets[0].MaxLimit != 10 || scope.Budgets[0].CurrentUsage != 2.5 {
 		t.Fatalf("unexpected budget: %+v", scope.Budgets[0])
+	}
+}
+
+// TestMemberQuotaReturnsTeamScopesForActiveTeamsOnly pins the read-only team
+// budget waterline: only active memberships are returned, with the team's
+// preloaded budgets and rate limit, and invited/removed teams never leak.
+func TestMemberQuotaReturnsTeamScopesForActiveTeamsOnly(t *testing.T) {
+	lastReset := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	store := &fakeMemberPortalStore{
+		memberships: []tables.TableTeamMember{
+			{TeamID: "team-a", UserID: "u-1", Status: tables.TeamMemberStatusActive},
+			{TeamID: "team-b", UserID: "u-1", Status: tables.TeamMemberStatusInvited},
+			{TeamID: "team-c", UserID: "u-1", Status: tables.TeamMemberStatusRemoved},
+			{TeamID: "team-d", UserID: "u-2", Status: tables.TeamMemberStatusActive},
+		},
+		teams: map[string]tables.TableTeam{
+			"team-a": {
+				ID:   "team-a",
+				Name: "Alpha Team",
+				Budgets: []tables.TableBudget{{
+					ID:            "b-a",
+					MaxLimit:      100,
+					CurrentUsage:  25,
+					ResetDuration: "1M",
+					LastReset:     lastReset,
+				}},
+				RateLimit: &tables.TableRateLimit{ID: "rl-a"},
+			},
+			"team-b": {ID: "team-b", Name: "Beta Team", Budgets: []tables.TableBudget{{ID: "b-b", MaxLimit: 999}}},
+			"team-c": {ID: "team-c", Name: "Gamma Team", Budgets: []tables.TableBudget{{ID: "b-c", MaxLimit: 999}}},
+			"team-d": {ID: "team-d", Name: "Delta Team", Budgets: []tables.TableBudget{{ID: "b-d", MaxLimit: 999}}},
+		},
+	}
+	h := &MemberPortalHandler{store: store}
+	ctx := newMemberQuotaCtx("u-1")
+	h.quota(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	var resp memberQuotaResponse
+	if err := json.Unmarshal(ctx.Response.Body(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.TeamScopes) != 1 {
+		t.Fatalf("want one active team scope, got %d (body=%s)", len(resp.TeamScopes), ctx.Response.Body())
+	}
+	scope := resp.TeamScopes[0]
+	if scope.TeamID != "team-a" || scope.TeamName != "Alpha Team" {
+		t.Fatalf("unexpected team scope identity: %+v", scope)
+	}
+	if len(scope.Budgets) != 1 {
+		t.Fatalf("want one team budget, got %d", len(scope.Budgets))
+	}
+	budget := scope.Budgets[0]
+	if budget.ID != "b-a" || budget.MaxLimit != 100 || budget.CurrentUsage != 25 || budget.ResetDuration != "1M" || !budget.LastReset.Equal(lastReset) {
+		t.Fatalf("unexpected team budget: %+v", budget)
+	}
+	if scope.RateLimit == nil || scope.RateLimit.ID != "rl-a" {
+		t.Fatalf("want preloaded team rate limit, got %+v", scope.RateLimit)
+	}
+	body := string(ctx.Response.Body())
+	for _, forbidden := range []string{"team-b", "team-c", "team-d", "b-b", "b-c", "b-d", "Beta Team", "Gamma Team", "Delta Team"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("response leaked non-active/foreign team data %q: %s", forbidden, body)
+		}
+	}
+}
+
+// memberSetupGuideResponse mirrors the additive setup-guide wire fields used
+// by the member portal.
+type memberSetupGuideProvider struct {
+	Provider          string   `json:"provider"`
+	AllowedModels     []string `json:"allowed_models"`
+	BlacklistedModels []string `json:"blacklisted_models"`
+}
+
+type memberSetupGuideResponse struct {
+	BaseURL    string `json:"base_url"`
+	Docs       string `json:"docs"`
+	TeamAccess []struct {
+		TeamID            string                     `json:"team_id"`
+		TeamName          string                     `json:"team_name"`
+		SharedConfigReady bool                       `json:"shared_config_ready"`
+		Providers         []memberSetupGuideProvider `json:"providers"`
+	} `json:"team_access"`
+}
+
+// TestMemberSetupGuideTeamAccess pins the team model visibility contract:
+// active teams expose effective provider/model constraints derived from the
+// template VK + team policies (intersection with blacklist priority), provider
+// key secrets/ids never appear in the response, legacy keyless templates are
+// marked not ready, non-active teams are omitted, and docs point at the public
+// documentation site.
+func TestMemberSetupGuideTeamAccess(t *testing.T) {
+	const leakSecret = "sk-team-provider-secret-must-not-leak"
+	store := &fakeMemberPortalStore{
+		memberships: []tables.TableTeamMember{
+			{TeamID: "team-a", UserID: "u-1", Status: tables.TeamMemberStatusActive},
+			{TeamID: "team-b", UserID: "u-1", Status: tables.TeamMemberStatusActive},
+			{TeamID: "team-c", UserID: "u-1", Status: tables.TeamMemberStatusInvited},
+		},
+		teams: map[string]tables.TableTeam{
+			"team-a": {ID: "team-a", Name: "Alpha Team"},
+			"team-b": {ID: "team-b", Name: "Beta Team"},
+			"team-c": {ID: "team-c", Name: "Gamma Team"},
+		},
+		teamVKs: []tables.TableVirtualKey{
+			{
+				ID:       "vk-team-a",
+				Name:     "Team A Shared",
+				IsActive: schemas.Ptr(true),
+				TeamID:   schemas.Ptr("team-a"),
+				ProviderConfigs: []tables.TableVirtualKeyProviderConfig{
+					{
+						Provider:          "openai",
+						AllowedModels:     schemas.WhiteList{"gpt-4o", "gpt-4o-mini", "gpt-3.5-turbo"},
+						BlacklistedModels: schemas.BlackList{},
+						Keys: []tables.TableKey{{
+							ID:    1,
+							Name:  "team-prod-key",
+							KeyID: "key-1",
+							Value: *schemas.NewSecretVar(leakSecret),
+						}},
+					},
+					{
+						Provider:          "anthropic",
+						AllowedModels:     schemas.WhiteList{"*"},
+						BlacklistedModels: schemas.BlackList{},
+						Keys: []tables.TableKey{{
+							ID:    2,
+							Name:  "team-anthropic-key",
+							KeyID: "key-2",
+							Value: *schemas.NewSecretVar("sk-anthropic-secret"),
+						}},
+					},
+				},
+			},
+			{
+				ID:       "vk-team-b-legacy",
+				Name:     "Legacy Team B Shared",
+				IsActive: schemas.Ptr(true),
+				TeamID:   schemas.Ptr("team-b"),
+				ProviderConfigs: []tables.TableVirtualKeyProviderConfig{{
+					Provider:          "openai",
+					AllowedModels:     schemas.WhiteList{"*"},
+					BlacklistedModels: schemas.BlackList{},
+					AllowAllKeys:      true,
+					Keys:              nil,
+				}},
+			},
+			{
+				ID:       "vk-team-c",
+				Name:     "Team C Shared",
+				IsActive: schemas.Ptr(true),
+				TeamID:   schemas.Ptr("team-c"),
+				ProviderConfigs: []tables.TableVirtualKeyProviderConfig{{
+					Provider:      "openai",
+					AllowedModels: schemas.WhiteList{"*"},
+					Keys:          []tables.TableKey{{ID: 3, KeyID: "key-3"}},
+				}},
+			},
+		},
+		teamPolicies: []tables.TableTeamModelPolicy{
+			{
+				TeamID:            "team-a",
+				Provider:          "openai",
+				AllowedModels:     []string{"gpt-4o", "gpt-4o-mini", "o1"},
+				BlacklistedModels: []string{"gpt-4o-mini"},
+			},
+			{
+				TeamID:            "team-a",
+				Provider:          "anthropic",
+				AllowedModels:     []string{"*"},
+				BlacklistedModels: []string{"claude-2"},
+			},
+		},
+	}
+	h := &MemberPortalHandler{store: store}
+	ctx := newMemberQuotaCtx("u-1")
+	h.setupGuide(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	body := ctx.Response.Body()
+	for _, forbidden := range []string{leakSecret, "sk-anthropic-secret", "team-prod-key", "team-anthropic-key", "provider_configs", "key_id", "key-1", "key-2"} {
+		if strings.Contains(string(body), forbidden) {
+			t.Fatalf("setup-guide leaked provider key metadata %q: %s", forbidden, body)
+		}
+	}
+	var resp memberSetupGuideResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.Docs != memberDocsURL {
+		t.Fatalf("want docs %q, got %q", memberDocsURL, resp.Docs)
+	}
+	if strings.Contains(resp.Docs, "github.com/pin-gou/celer-route") {
+		t.Fatalf("docs must point at the public docs site, got %q", resp.Docs)
+	}
+	if len(resp.TeamAccess) != 2 {
+		t.Fatalf("want two active teams, got %d (body=%s)", len(resp.TeamAccess), body)
+	}
+	teamA, teamB := resp.TeamAccess[0], resp.TeamAccess[1]
+	if teamA.TeamID != "team-a" || teamA.TeamName != "Alpha Team" {
+		t.Fatalf("unexpected first team: %+v", teamA)
+	}
+	if !teamA.SharedConfigReady {
+		t.Fatalf("team-a should be ready: %+v", teamA)
+	}
+	if len(teamA.Providers) != 2 {
+		t.Fatalf("want two providers for team-a, got %d", len(teamA.Providers))
+	}
+	providers := map[string]memberSetupGuideProvider{}
+	for _, p := range teamA.Providers {
+		providers[p.Provider] = p
+	}
+	openai, ok := providers["openai"]
+	if !ok {
+		t.Fatalf("missing openai provider: %+v", teamA.Providers)
+	}
+	if len(openai.AllowedModels) != 1 || openai.AllowedModels[0] != "gpt-4o" {
+		t.Fatalf("want policy intersection minus blacklist [gpt-4o], got %v", openai.AllowedModels)
+	}
+	if len(openai.BlacklistedModels) != 1 || openai.BlacklistedModels[0] != "gpt-4o-mini" {
+		t.Fatalf("want blacklist [gpt-4o-mini], got %v", openai.BlacklistedModels)
+	}
+	anthropic, ok := providers["anthropic"]
+	if !ok {
+		t.Fatalf("missing anthropic provider: %+v", teamA.Providers)
+	}
+	if len(anthropic.AllowedModels) != 1 || anthropic.AllowedModels[0] != "*" {
+		t.Fatalf("wildcard allowlist should stay readable: %+v", anthropic)
+	}
+	if len(anthropic.BlacklistedModels) != 1 || anthropic.BlacklistedModels[0] != "claude-2" {
+		t.Fatalf("want anthropic blacklist [claude-2], got %v", anthropic.BlacklistedModels)
+	}
+	if teamB.TeamID != "team-b" || teamB.SharedConfigReady {
+		t.Fatalf("legacy keyless template must not be ready: %+v", teamB)
+	}
+	if teamB.Providers == nil || len(teamB.Providers) != 0 {
+		t.Fatalf("legacy keyless template should expose no usable providers, got %v", teamB.Providers)
+	}
+	if strings.Contains(string(body), "team-c") || strings.Contains(string(body), "Gamma Team") {
+		t.Fatalf("invited team leaked into team_access: %s", body)
+	}
+}
+
+// TestMemberSetupGuideTeamAccessEmptyWhenNoTeams pins the empty array shape.
+func TestMemberSetupGuideTeamAccessEmptyWhenNoTeams(t *testing.T) {
+	h := &MemberPortalHandler{store: &fakeMemberPortalStore{}}
+	ctx := newMemberQuotaCtx("u-1")
+	h.setupGuide(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	var resp memberSetupGuideResponse
+	if err := json.Unmarshal(ctx.Response.Body(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.TeamAccess == nil || len(resp.TeamAccess) != 0 {
+		t.Fatalf("want empty team_access array, got %v", resp.TeamAccess)
 	}
 }
 

@@ -242,10 +242,52 @@ export interface MemberQuotaScope {
 	} | null;
 }
 
+export interface MemberTeamQuotaBudget {
+	id: string;
+	max_limit: number;
+	current_usage: number;
+	reset_duration: string;
+	last_reset?: string;
+}
+
+// Read-only waterline of a team's shared budget (GET /api/member/quota
+// team_scopes). Only active teams are returned; provider key metadata is
+// never exposed on this shape.
+export interface MemberTeamQuotaScope {
+	team_id: string;
+	team_name: string;
+	budgets: MemberTeamQuotaBudget[];
+	rate_limit?: {
+		id: string;
+		token_max_limit?: number;
+		token_reset_duration?: string;
+		request_max_limit?: number;
+		request_reset_duration?: string;
+	} | null;
+}
+
 export interface MemberQuotaResponse {
 	user_id: string;
 	scopes: MemberQuotaScope[];
+	team_scopes?: MemberTeamQuotaScope[];
 	note: string;
+}
+
+// Per-team provider/model constraints derived from the team's shared template
+// key and model policies. Provider keys are never included — only the
+// effective allowed/blacklisted model lists and whether the template can issue
+// working member keys yet.
+export interface MemberTeamProviderAccess {
+	provider: string;
+	allowed_models: string[];
+	blacklisted_models: string[];
+}
+
+export interface MemberTeamAccess {
+	team_id: string;
+	team_name: string;
+	shared_config_ready: boolean;
+	providers: MemberTeamProviderAccess[];
 }
 
 export interface MemberSetupGuideResponse {
@@ -254,6 +296,7 @@ export interface MemberSetupGuideResponse {
 	available_keys: { id: string; name: string }[];
 	example_request: string;
 	docs: string;
+	team_access?: MemberTeamAccess[];
 }
 
 export const sessionApi = baseApi.injectEndpoints({

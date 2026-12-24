@@ -290,12 +290,12 @@
 
 ### Phase 5：成员门户套餐可见性——团队预算水位、有效可用模型与接入指南增强（P1/P2 · S3 + T3）
 
-- [ ] 5.1 **后端 additive（quota）**：`GET /api/member/quota` 增加 `team_scopes`（仅当前成员 active 团队；每项 `{team_id, team_name, budgets:[{id,max_limit,current_usage,reset_duration,last_reset}], rate_limit?}`，只读复用 `GetTeam` 预加载的 `Budgets`/`RateLimit`），不返回 provider key 元数据；补 handler 测试（非 active 团队不返回、无团队返回空数组）
-- [ ] 5.2 **后端 additive（setup-guide）**：`GET /api/member/setup-guide` 增加 `team_access`（每 active 团队 `{team_id, team_name, shared_config_ready, providers:[{provider, allowed_models, blacklisted_models}]}`）；用团队 template VK + `ListTeamModelPolicies` 复用既有派生/`TeamPolicyAllowsModel` 语义计算有效可用模型，仅输出 provider/模型约束与 `shared_config_ready`（不泄露 keys）；补 handler 测试（provider key 不泄露、策略交集/黑名单优先、legacy 无显式 key 时 `shared_config_ready=false`）
-- [ ] 5.3 **后端 docs 链接/接入指南字段**：`setupGuide` 的 `docs` 指向面向成员的公开文档站点（如 `https://pin-gou.github.io/celer-route/...`，不再指向 GitHub 仓库根）；保持字段名 additive 兼容，不新增配置
-- [ ] 5.4 前端类型与用量页：`sessionApi.ts` 补充 `team_scopes`/`team_access` 类型；`myUsageView.tsx` 在个人额度旁新增只读「团队共享预算」卡片/分组（按 active 团队展示预算水位、进度条与 reset window，`member-team-budget-*` testid），无团队/无预算时给出说明；补充 402/403 相关提示文案（团队预算耗尽/团队模型策略拦截），不改请求热路径
-- [ ] 5.5 前端接入指南：`setupGuideView.tsx` 展示每团队可用模型/provider 约束（空/全禁/通配符可读化，`member-setup-guide-models-*` testid），增加跳转 `/member/keys` 的创建/轮换动作按钮（`member-setup-guide-keys-link`），保留既有 `member-setup-guide-*` testid；inactive/未就绪模板给出明确提示（为 Phase 8 K3 预检提供数据）
-- [ ] 5.6 i18n en/zh-CN；vitest 更新/新增 member usage 与 setup guide 用例（覆盖团队预算展示、可用模型、跳转 keys、空态）；确保与目标 3 账单口径解耦（文案称「网关实际成本/预算水位」，不写死标准价账单口径）
+- [x] 5.1 **后端 additive（quota）**：`GET /api/member/quota` 增加 `team_scopes`（仅当前成员 active 团队；每项 `{team_id, team_name, budgets:[{id,max_limit,current_usage,reset_duration,last_reset}], rate_limit?}`，只读复用 `GetTeam` 预加载的 `Budgets`/`RateLimit`），不返回 provider key 元数据；补 handler 测试（非 active 团队不返回、无团队返回空数组）
+- [x] 5.2 **后端 additive（setup-guide）**：`GET /api/member/setup-guide` 增加 `team_access`（每 active 团队 `{team_id, team_name, shared_config_ready, providers:[{provider, allowed_models, blacklisted_models}]}`）；用团队 template VK + `ListTeamModelPolicies` 复用既有派生/`TeamPolicyAllowsModel` 语义计算有效可用模型，仅输出 provider/模型约束与 `shared_config_ready`（不泄露 keys）；补 handler 测试（provider key 不泄露、策略交集/黑名单优先、legacy 无显式 key 时 `shared_config_ready=false`）
+- [x] 5.3 **后端 docs 链接/接入指南字段**：`setupGuide` 的 `docs` 指向面向成员的公开文档站点（如 `https://pin-gou.github.io/celer-route/...`，不再指向 GitHub 仓库根）；保持字段名 additive 兼容，不新增配置
+- [x] 5.4 前端类型与用量页：`sessionApi.ts` 补充 `team_scopes`/`team_access` 类型；`myUsageView.tsx` 在个人额度旁新增只读「团队共享预算」卡片/分组（按 active 团队展示预算水位、进度条与 reset window，`member-team-budget-*` testid），无团队/无预算时给出说明；补充 402/403 相关提示文案（团队预算耗尽/团队模型策略拦截），不改请求热路径
+- [x] 5.5 前端接入指南：`setupGuideView.tsx` 展示每团队可用模型/provider 约束（空/全禁/通配符可读化，`member-setup-guide-models-*` testid），增加跳转 `/member/keys` 的创建/轮换动作按钮（`member-setup-guide-keys-link`），保留既有 `member-setup-guide-*` testid；inactive/未就绪模板给出明确提示（为 Phase 8 K3 预检提供数据）
+- [x] 5.6 i18n en/zh-CN；vitest 更新/新增 member usage 与 setup guide 用例（覆盖团队预算展示、可用模型、跳转 keys、空态）；确保与目标 3 账单口径解耦（文案称「网关实际成本/预算水位」，不写死标准价账单口径）
 
 **涉及文件**：
 - `transports/celer-route-http/handlers/memberportal.go`、`memberportal_test.go`（或新增对应测试文件）

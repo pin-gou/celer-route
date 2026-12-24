@@ -1,7 +1,7 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { getBudgetResetDurationOptions } from "@/lib/constants/governance";
 import { getErrorMessage, useMemberQuotaQuery, useMemberUsageQuery, useMemberVirtualKeysQuery } from "@/lib/store";
-import { Activity, BarChart3, CalendarClock, Coins, KeyRound, MessageSquare, RefreshCw, TrendingUp, Wallet } from "lucide-react";
+import { Activity, BarChart3, CalendarClock, Coins, KeyRound, MessageSquare, RefreshCw, TrendingUp, Users, Wallet } from "lucide-react";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -136,6 +136,8 @@ export default function MyUsageView() {
 
 					<MemberQuotaSection />
 
+					<MemberTeamBudgetSection />
+
 					<Card>
 						<CardHeader>
 							<CardTitle className="flex items-center gap-2 text-base">
@@ -220,16 +222,21 @@ export default function MyUsageView() {
 // GET /api/member/quota. Quotas are enforced by the governance resolver only on
 // LLM inference (request.Model != ""), so the inference-only note is mandatory:
 // an admin setting a limit here does not meter MCP tool calls.
-function MemberQuotaSection() {
+function useBudgetDurationLabels() {
 	const { t } = useTranslation("governance-ui");
-	const { data, isLoading, isError } = useMemberQuotaQuery();
-	const durationLabels = useMemo(() => {
+	return useMemo(() => {
 		const labels = new Map<string, string>();
 		for (const option of getBudgetResetDurationOptions(t)) {
 			labels.set(option.value, option.label);
 		}
 		return labels;
 	}, [t]);
+}
+
+function MemberQuotaSection() {
+	const { t } = useTranslation("governance-ui");
+	const { data, isLoading, isError } = useMemberQuotaQuery();
+	const durationLabels = useBudgetDurationLabels();
 
 	const budgets = (data?.scopes ?? []).flatMap((scope) => scope.budgets ?? []);
 
@@ -281,6 +288,91 @@ function MemberQuotaSection() {
 					})
 				)}
 				<p className="text-muted-foreground text-xs">{t("teams.memberQuota.inferenceOnly")}</p>
+			</CardContent>
+		</Card>
+	);
+}
+// MemberTeamBudgetSection renders the read-only waterline of each active
+// team's shared budget from GET /api/member/quota team_scopes. The numbers are
+// the team-level limits and the gateway's recorded current_usage — no
+// provider key metadata, rate-limit changes, or request-path hooks live here.
+// The 402/403 hint explains that a refused request can come from the team
+// budget or the team model policy instead of the member's personal quota.
+function MemberTeamBudgetSection() {
+	const { t } = useTranslation("governance-ui");
+	const { data, isLoading, isError } = useMemberQuotaQuery();
+	const durationLabels = useBudgetDurationLabels();
+	const teams = data?.team_scopes ?? [];
+
+	if (isLoading) {
+		return (
+			<Card data-testid="member-team-budget-section">
+				<CardContent className="flex min-h-[10vh] items-center justify-center">
+					<RefreshCw className="text-muted-foreground h-4 w-4 animate-spin" />
+				</CardContent>
+			</Card>
+		);
+	}
+	if (isError) return null;
+
+	return (
+		<Card data-testid="member-team-budget-section">
+			<CardHeader>
+				<CardTitle className="flex items-center gap-2 text-base">
+					<Users className="h-4 w-4" />
+					{t("users.memberUsage.teamBudgetTitle")}
+				</CardTitle>
+				<CardDescription>{t("users.memberUsage.teamBudgetSubtitle")}</CardDescription>
+			</CardHeader>
+			<CardContent className="space-y-4">
+				{teams.length === 0 ? (
+					<p className="text-muted-foreground text-sm" data-testid="member-team-budget-none">
+						{t("users.memberUsage.teamBudgetEmpty")}
+					</p>
+				) : (
+					teams.map((team) => {
+						const budgets = team.budgets ?? [];
+						return (
+							<div key={team.team_id} className="space-y-3" data-testid={`member-team-budget-team-${team.team_id}`}>
+								<p className="text-sm font-medium">{team.team_name}</p>
+								{budgets.length === 0 ? (
+									<p className="text-muted-foreground text-sm" data-testid={`member-team-budget-empty-${team.team_id}`}>
+										{t("users.memberUsage.teamBudgetNoBudgets")}
+									</p>
+								) : (
+									budgets.map((budget) => {
+										const limit = budget.max_limit || 0;
+										const used = budget.current_usage || 0;
+										const pct = limit > 0 ? Math.min(100, (used / limit) * 100) : 0;
+										return (
+											<div key={budget.id} data-testid={`member-team-budget-${team.team_id}-${budget.id}`}>
+												<div className="flex items-center justify-between text-sm">
+													<span className="font-medium tabular-nums">
+														{formatCost(used)} / {formatCost(limit)}
+													</span>
+													<span className="text-muted-foreground text-xs">
+														{durationLabels.get(budget.reset_duration) ?? budget.reset_duration}
+													</span>
+												</div>
+												<div className="bg-muted mt-1 h-2 overflow-hidden rounded-full">
+													<div className="bg-primary h-full rounded-full transition-all" style={{ width: `${pct}%` }} />
+												</div>
+											</div>
+										);
+									})
+								)}
+							</div>
+						);
+					})
+				)}
+				<div className="space-y-1">
+					<p className="text-muted-foreground text-xs" data-testid="member-team-budget-402-hint">
+						{t("users.memberUsage.teamBudgetBlocked402Hint")}
+					</p>
+					<p className="text-muted-foreground text-xs" data-testid="member-team-budget-403-hint">
+						{t("users.memberUsage.teamBudgetBlocked403Hint")}
+					</p>
+				</div>
 			</CardContent>
 		</Card>
 	);

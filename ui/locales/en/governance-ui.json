@@ -605,7 +605,13 @@
 			"detailFootnote": "Usage data is queried from the log store, filtered by your own virtual key IDs. When the gateway runs without log persistence, this page shows counts only.",
 			"quotaTitle": "My quota",
 			"quotaSubtitle": "Spend against the LLM inference limit your team admin configured for you.",
-			"quotaEmpty": "No quota configured yet. Contact your team admin to set one for you."
+			"quotaEmpty": "No quota configured yet. Contact your team admin to set one for you.",
+			"teamBudgetTitle": "Team shared budget",
+			"teamBudgetSubtitle": "Read-only waterline of each active team's shared budget, counted at the gateway's actual cost against the configured limits.",
+			"teamBudgetEmpty": "You are not on any active team with a shared budget yet. Team budgets appear here once you join a team.",
+			"teamBudgetNoBudgets": "This team has no shared budget configured yet.",
+			"teamBudgetBlocked402Hint": "A request may fail with 402 when your team's shared budget is exhausted — this limit applies to every member using the team's keys, not just your personal quota.",
+			"teamBudgetBlocked403Hint": "A request may fail with 403 when the team's model policy blocks the requested model or the team's shared key is not ready."
 		},
 		"memberSetupGuide": {
 			"title": "Setup guide",
@@ -623,7 +629,20 @@
 			"step3Desc": "Replace <your_vk_value> with the key value you saved when creating or rotating the key. Replace the model id with one you are allowed to use.",
 			"docsTitle": "Documentation",
 			"docsDesc": "Full reference for the gateway plus SDK snippets in Python, JavaScript, and curl.",
-			"adminHint": "You are also an admin — the gateway docs live in this repo."
+			"adminHint": "You are also an admin — the gateway docs are available on the public documentation site.",
+			"manageKeys": "Create or rotate keys",
+			"manageKeysHint": "Jump to My keys to create a new virtual key or rotate its value.",
+			"teamAccessTitle": "Team access & available models",
+			"teamAccessDesc": "Read-only view of the provider/model limits derived from each active team's shared configuration and model policies.",
+			"teamAccessEmpty": "You are not an active member of any team yet, so no team model constraints apply.",
+			"notReadyBadge": "Not ready",
+			"notReadyHint": "This team's shared configuration is not ready yet — ask an administrator to attach explicit provider keys to the team's shared virtual key before creating member keys.",
+			"noProviders": "No usable provider configuration is available for this team yet.",
+			"modelsAllowedLabel": "Allowed models:",
+			"modelsAllDenied": "No models allowed — this provider is blocked by the team policy.",
+			"modelsWildcard": "All models allowed (except any blocked models below).",
+			"modelsBlockedLabel": "Blocked models:",
+			"modelsAllBlocked": "All models blocked."
 		},
 		"memberLogin": {
 			"title": "Member sign-in",

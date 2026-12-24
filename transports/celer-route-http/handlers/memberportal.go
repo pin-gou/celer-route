@@ -2,7 +2,9 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/pin-gou/celer-route/framework/logstore"
+	governanceplugin "github.com/pin-gou/celer-route/plugins/governance"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
 )
@@ -319,6 +322,57 @@ type memberQuotaScope struct {
 	RateLimit     *tables.TableRateLimit `json:"rate_limit,omitempty"`
 }
 
+// memberTeamQuotaBudget is the read-only team waterline exposed to a member.
+// Only the fields needed to render the shared budget are returned — never the
+// team's provider key metadata.
+type memberTeamQuotaBudget struct {
+	ID            string    `json:"id"`
+	MaxLimit      float64   `json:"max_limit"`
+	CurrentUsage  float64   `json:"current_usage"`
+	ResetDuration string    `json:"reset_duration"`
+	LastReset     time.Time `json:"last_reset"`
+}
+
+// memberTeamQuotaScope is one active team the member belongs to, with the
+// team-level shared budgets and optional rate limit preloaded by GetTeam.
+type memberTeamQuotaScope struct {
+	TeamID    string                  `json:"team_id"`
+	TeamName  string                  `json:"team_name"`
+	Budgets   []memberTeamQuotaBudget `json:"budgets"`
+	RateLimit *tables.TableRateLimit  `json:"rate_limit,omitempty"`
+}
+
+// memberTeamProviderAccess is one derived provider constraint for a team. It
+// deliberately exposes only provider/model ACL fields — no provider keys, key
+// ids, names, or values ever leave the handler.
+type memberTeamProviderAccess struct {
+	Provider          string   `json:"provider"`
+	AllowedModels     []string `json:"allowed_models"`
+	BlacklistedModels []string `json:"blacklisted_models"`
+}
+
+// memberTeamAccess is one active team's usable model constraints in the setup
+// guide. shared_config_ready mirrors the member-VK creation precheck: there is
+// an active template and the derived provider configs contain at least one
+// explicit provider key.
+type memberTeamAccess struct {
+	TeamID            string                     `json:"team_id"`
+	TeamName          string                     `json:"team_name"`
+	SharedConfigReady bool                       `json:"shared_config_ready"`
+	Providers         []memberTeamProviderAccess `json:"providers"`
+}
+
+// activeMemberships filters the membership rows down to active teams.
+func activeMemberships(memberships []tables.TableTeamMember) []tables.TableTeamMember {
+	out := make([]tables.TableTeamMember, 0, len(memberships))
+	for i := range memberships {
+		if memberships[i].Status == tables.TeamMemberStatusActive {
+			out = append(out, memberships[i])
+		}
+	}
+	return out
+}
+
 // quota handles GET /api/member/quota. It returns the current member's own
 // user-scoped model configs and their budget waterline, sourced from the same
 // request logs the admin quota endpoint uses. Identity comes exclusively from
@@ -371,10 +425,47 @@ func (h *MemberPortalHandler) quota(ctx *fasthttp.RequestCtx) {
 		})
 	}
 
+	memberships, err := h.store.GetUserTeamMemberships(ctx, userID)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team memberships: %v", err))
+		return
+	}
+	teamScopes := make([]memberTeamQuotaScope, 0)
+	for _, m := range activeMemberships(memberships) {
+		team, err := h.store.GetTeam(ctx, m.TeamID)
+		if err != nil {
+			if errors.Is(err, configstore.ErrNotFound) {
+				continue
+			}
+			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team quota: %v", err))
+			return
+		}
+		if team == nil {
+			continue
+		}
+		budgets := make([]memberTeamQuotaBudget, 0, len(team.Budgets))
+		for _, b := range team.Budgets {
+			budgets = append(budgets, memberTeamQuotaBudget{
+				ID:            b.ID,
+				MaxLimit:      b.MaxLimit,
+				CurrentUsage:  b.CurrentUsage,
+				ResetDuration: b.ResetDuration,
+				LastReset:     b.LastReset,
+			})
+		}
+		teamScopes = append(teamScopes, memberTeamQuotaScope{
+			TeamID:    team.ID,
+			TeamName:  team.Name,
+			Budgets:   budgets,
+			RateLimit: team.RateLimit,
+		})
+	}
+
 	SendJSON(ctx, map[string]any{
-		"user_id": userID,
-		"scopes":  scopes,
-		"note":    memberQuotaNote,
+		"user_id":     userID,
+		"scopes":      scopes,
+		"team_scopes": teamScopes,
+		"note":        memberQuotaNote,
 	})
 }
 
@@ -408,11 +499,118 @@ func (h *MemberPortalHandler) setupGuide(ctx *fasthttp.RequestCtx) {
 			"name": vk.Name,
 		})
 	}
+	memberships, err := h.store.GetUserTeamMemberships(ctx, userID)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team memberships: %v", err))
+		return
+	}
+	teamAccess, err := h.buildTeamAccess(ctx, memberships)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team access: %v", err))
+		return
+	}
 	SendJSON(ctx, map[string]any{
 		"base_url":        base + "/v1",
 		"compatible_with": "openai",
 		"available_keys":  keys,
 		"example_request": fmt.Sprintf("curl %s/v1/chat/completions -H 'Authorization: Bearer <your_vk_value>' -H 'Content-Type: application/json' -d '{\"model\":\"...\",\"messages\":[...]}'", base),
-		"docs":            "https://github.com/pin-gou/celer-route",
+		"docs":            memberDocsURL,
+		"team_access":     teamAccess,
 	})
+}
+
+// memberDocsURL is the public documentation site members can open without
+// access to the source repository.
+const memberDocsURL = "https://pin-gou.github.io/celer-route/"
+
+// buildTeamAccess derives the per-team provider/model constraints for the
+// setup guide from the same template-VK + team-policy rules used when a member
+// creates a key. Provider keys are never copied into the response: only the
+// provider name and the effective allowed/blacklisted model lists are exposed.
+func (h *MemberPortalHandler) buildTeamAccess(ctx context.Context, memberships []tables.TableTeamMember) ([]memberTeamAccess, error) {
+	now := time.Now().UTC()
+	out := make([]memberTeamAccess, 0)
+	for _, m := range activeMemberships(memberships) {
+		team, err := h.store.GetTeam(ctx, m.TeamID)
+		if err != nil {
+			if errors.Is(err, configstore.ErrNotFound) {
+				continue
+			}
+			return nil, err
+		}
+		if team == nil {
+			continue
+		}
+		teamVKs, _, err := h.store.GetVirtualKeysPaginated(ctx, configstore.VirtualKeyQueryParams{TeamID: m.TeamID, Limit: 1000})
+		if err != nil {
+			return nil, err
+		}
+		active := activeTeamTemplateVKs(teamVKs, now)
+		policies, err := h.store.ListTeamModelPolicies(ctx, m.TeamID)
+		if err != nil {
+			return nil, err
+		}
+		derived := deriveMemberProviderConfigs(active, policies)
+		policyByProvider := make(map[string]tables.TableTeamModelPolicy, len(policies))
+		for i := range policies {
+			policyByProvider[strings.ToLower(strings.TrimSpace(policies[i].Provider))] = policies[i]
+		}
+		providers := make([]memberTeamProviderAccess, 0, len(derived))
+		for i := range derived {
+			pc := &derived[i]
+			if !providerConfigHasExplicitKeys(pc) {
+				continue
+			}
+			policy, hasPolicy := policyByProvider[strings.ToLower(strings.TrimSpace(pc.Provider))]
+			var policyPtr *tables.TableTeamModelPolicy
+			if hasPolicy {
+				policyPtr = &policy
+			}
+			allowed := effectiveMemberAllowedModels(pc, policyPtr)
+			blacklisted := append([]string(nil), pc.BlacklistedModels...)
+			if blacklisted == nil {
+				blacklisted = []string{}
+			}
+			providers = append(providers, memberTeamProviderAccess{
+				Provider:          pc.Provider,
+				AllowedModels:     allowed,
+				BlacklistedModels: blacklisted,
+			})
+		}
+		out = append(out, memberTeamAccess{
+			TeamID:            team.ID,
+			TeamName:          team.Name,
+			SharedConfigReady: len(active) > 0 && len(providers) > 0,
+			Providers:         providers,
+		})
+	}
+	return out, nil
+}
+
+// effectiveMemberAllowedModels narrows a derived provider allowlist with the
+// team policy predicate (TeamPolicyAllowsModel) and the blacklist so the list
+// the member sees matches what the resolver would permit: blacklist wins over
+// any allowlist, and ["*"] on the blacklist denies every model.
+func effectiveMemberAllowedModels(pc *tables.TableVirtualKeyProviderConfig, policy *tables.TableTeamModelPolicy) []string {
+	if pc == nil || len(pc.AllowedModels) == 0 {
+		return []string{}
+	}
+	if schemas.BlackList(pc.BlacklistedModels).IsBlocked("*") {
+		return []string{}
+	}
+	if containsWildcard(pc.AllowedModels) {
+		return []string{"*"}
+	}
+	out := make([]string, 0, len(pc.AllowedModels))
+	for _, model := range pc.AllowedModels {
+		if schemas.BlackList(pc.BlacklistedModels).IsBlocked(model) {
+			continue
+		}
+		if policy != nil && !governanceplugin.TeamPolicyAllowsModel(policy, model) {
+			continue
+		}
+		out = append(out, model)
+	}
+	sort.Strings(out)
+	return out
 }

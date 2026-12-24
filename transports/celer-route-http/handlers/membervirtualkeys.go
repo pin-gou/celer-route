@@ -121,13 +121,7 @@ func (h *MemberVirtualKeyHandler) createVirtualKey(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	now := time.Now().UTC()
-	active := make([]tables.TableVirtualKey, 0, len(teamVKs))
-	for i := range teamVKs {
-		if !teamVKs[i].IsActiveValue() || teamVKs[i].IsExpiredAt(now) {
-			continue
-		}
-		active = append(active, teamVKs[i])
-	}
+	active := activeTeamTemplateVKs(teamVKs, now)
 	if len(active) == 0 {
 		SendError(ctx, fasthttp.StatusConflict, "team has no shared provider configuration yet; ask an administrator to attach the team's provider keys first")
 		return
@@ -446,6 +440,29 @@ func sanitizeVirtualKeyNamePrefix(raw string) string {
 
 func isAlreadyExistsError(err error) bool {
 	return err != nil && strings.Contains(err.Error(), configstore.ErrAlreadyExists.Error())
+}
+
+// activeTeamTemplateVKs keeps the team-owned VKs that are currently usable as
+// a member-key template: active and not expired. Shared by member key creation
+// and the member setup-guide team visibility so both agree on what "the team has
+// a live shared configuration" means.
+func activeTeamTemplateVKs(teamVKs []tables.TableVirtualKey, now time.Time) []tables.TableVirtualKey {
+	active := make([]tables.TableVirtualKey, 0, len(teamVKs))
+	for i := range teamVKs {
+		if !teamVKs[i].IsActiveValue() || teamVKs[i].IsExpiredAt(now) {
+			continue
+		}
+		active = append(active, teamVKs[i])
+	}
+	return active
+}
+
+// providerConfigHasExplicitKeys reports whether a derived provider config
+// carries at least one explicit provider key. Legacy templates with
+// allow_all_keys=true derive to AllowAllKeys=false with an empty Keys slice and
+// are deny-all, so callers use this to keep them out of the usable set.
+func providerConfigHasExplicitKeys(pc *tables.TableVirtualKeyProviderConfig) bool {
+	return pc != nil && len(pc.Keys) > 0
 }
 
 // deriveMemberProviderConfigs turns the team-owned templates into the provider

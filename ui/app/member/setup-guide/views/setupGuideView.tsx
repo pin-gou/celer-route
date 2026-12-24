@@ -4,7 +4,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import { getErrorMessage, useMemberMeQuery, useMemberSetupGuideQuery } from "@/lib/store";
 import type { MemberSetupGuideResponse } from "@/lib/store/apis/sessionApi";
-import { BookOpen, ClipboardCopy, ExternalLink, RefreshCw, Terminal, Wifi } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { AlertTriangle, BookOpen, ClipboardCopy, ExternalLink, KeyRound, RefreshCw, Terminal, Users, Wifi } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -41,6 +42,7 @@ export default function SetupGuideView() {
 	const { copy } = useCopyToClipboard({ toastOnSuccess: false });
 	const { data, isLoading, isError, error, refetch, isFetching } = useMemberSetupGuideQuery();
 	const me = useMemberMeQuery();
+	const teamAccess = data?.team_access ?? [];
 
 	const onCopyBaseURL = (baseURL: string) => {
 		copy(baseURL);
@@ -119,7 +121,7 @@ export default function SetupGuideView() {
 							</CardTitle>
 							<CardDescription>{t("users.memberSetupGuide.step2Desc")}</CardDescription>
 						</CardHeader>
-						<CardContent>
+						<CardContent className="space-y-3">
 							{data.available_keys.length === 0 ? (
 								<p className="text-muted-foreground text-sm" data-testid="member-setup-guide-no-keys">
 									{t("users.memberSetupGuide.noKeys")}
@@ -140,6 +142,85 @@ export default function SetupGuideView() {
 										</li>
 									))}
 								</ul>
+							)}
+							<div className="flex flex-wrap items-center gap-2">
+								<Button asChild size="sm" data-testid="member-setup-guide-keys-link">
+									<Link to="/member/keys">
+										<KeyRound className="mr-2 h-4 w-4" />
+										{t("users.memberSetupGuide.manageKeys")}
+									</Link>
+								</Button>
+								<span className="text-muted-foreground text-xs">{t("users.memberSetupGuide.manageKeysHint")}</span>
+							</div>
+						</CardContent>
+					</Card>
+
+					<Card data-testid="member-setup-guide-team-access">
+						<CardHeader>
+							<CardTitle className="flex items-center gap-2 text-base">
+								<Users className="h-4 w-4" />
+								{t("users.memberSetupGuide.teamAccessTitle")}
+							</CardTitle>
+							<CardDescription>{t("users.memberSetupGuide.teamAccessDesc")}</CardDescription>
+						</CardHeader>
+						<CardContent className="space-y-4">
+							{teamAccess.length === 0 ? (
+								<p className="text-muted-foreground text-sm" data-testid="member-setup-guide-models-empty">
+									{t("users.memberSetupGuide.teamAccessEmpty")}
+								</p>
+							) : (
+								teamAccess.map((team) => (
+									<div key={team.team_id} className="space-y-2" data-testid={`member-setup-guide-models-team-${team.team_id}`}>
+										<div className="flex flex-wrap items-center gap-2">
+											<span className="text-sm font-medium">{team.team_name}</span>
+											{!team.shared_config_ready && <Badge variant="destructive">{t("users.memberSetupGuide.notReadyBadge")}</Badge>}
+										</div>
+										{!team.shared_config_ready && (
+											<p
+												className="text-muted-foreground flex items-start gap-1 text-xs"
+												data-testid={`member-setup-guide-models-not-ready-${team.team_id}`}
+											>
+												<AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+												<span>{t("users.memberSetupGuide.notReadyHint")}</span>
+											</p>
+										)}
+										{(team.providers ?? []).length === 0 ? (
+											<p className="text-muted-foreground text-xs" data-testid={`member-setup-guide-models-no-providers-${team.team_id}`}>
+												{t("users.memberSetupGuide.noProviders")}
+											</p>
+										) : (
+											(team.providers ?? []).map((provider) => {
+												const allowed = provider.allowed_models ?? [];
+												const blocked = provider.blacklisted_models ?? [];
+												const wildcardAllowed = allowed.includes("*");
+												const wildcardBlocked = blocked.includes("*");
+												return (
+													<div
+														key={provider.provider}
+														className="bg-muted/50 space-y-1 rounded-md px-3 py-2 text-xs"
+														data-testid={`member-setup-guide-models-${team.team_id}-${provider.provider}`}
+													>
+														<Badge variant="secondary">{provider.provider}</Badge>
+														<p data-testid={`member-setup-guide-models-allowed-${team.team_id}-${provider.provider}`}>
+															<span className="text-muted-foreground mr-1">{t("users.memberSetupGuide.modelsAllowedLabel")}</span>
+															{wildcardBlocked || allowed.length === 0
+																? t("users.memberSetupGuide.modelsAllDenied")
+																: wildcardAllowed
+																	? t("users.memberSetupGuide.modelsWildcard")
+																	: allowed.join(", ")}
+														</p>
+														{blocked.length > 0 && (
+															<p data-testid={`member-setup-guide-models-blocked-${team.team_id}-${provider.provider}`}>
+																<span className="text-muted-foreground mr-1">{t("users.memberSetupGuide.modelsBlockedLabel")}</span>
+																{wildcardBlocked ? t("users.memberSetupGuide.modelsAllBlocked") : blocked.join(", ")}
+															</p>
+														)}
+													</div>
+												);
+											})
+										)}
+									</div>
+								))
 							)}
 						</CardContent>
 					</Card>
