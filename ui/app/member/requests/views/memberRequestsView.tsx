@@ -4,6 +4,7 @@ import { Card } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { getErrorMessage, useCancelKeyRequestMutation, useListMyKeyRequestsQuery } from "@/lib/store";
+import { Link } from "@tanstack/react-router";
 import type { KeyRequestListParams, KeyRequestStatus } from "@/lib/store/apis/keyRequestsApi";
 import {
 	formatKeyRequestBudget,
@@ -109,6 +110,7 @@ export default function MemberRequestsView() {
 								<TableHead>{t("users.keyRequests.colStatus")}</TableHead>
 								<TableHead>{t("users.keyRequests.colDecisionNote")}</TableHead>
 								<TableHead>{t("users.keyRequests.colBudget")}</TableHead>
+								<TableHead>{t("users.keyRequests.colIssuedKey")}</TableHead>
 								<TableHead>{t("users.keyRequests.colCreated")}</TableHead>
 								<TableHead className="text-right">{t("users.keyRequests.colActions")}</TableHead>
 							</TableRow>
@@ -116,14 +118,14 @@ export default function MemberRequestsView() {
 						<TableBody>
 							{isLoading ? (
 								<TableRow>
-									<TableCell colSpan={7} className="text-muted-foreground py-8 text-center text-sm" data-testid="member-requests-loading">
+									<TableCell colSpan={8} className="text-muted-foreground py-8 text-center text-sm" data-testid="member-requests-loading">
 										<Loader2 className="mr-2 inline h-4 w-4 animate-spin" />
 										{t("users.keyRequests.myLoading")}
 									</TableCell>
 								</TableRow>
 							) : requests.length === 0 ? (
 								<TableRow>
-									<TableCell colSpan={7} className="text-muted-foreground py-8 text-center text-sm" data-testid="member-requests-empty">
+									<TableCell colSpan={8} className="text-muted-foreground py-8 text-center text-sm" data-testid="member-requests-empty">
 										{t("users.keyRequests.myEmpty")}
 									</TableCell>
 								</TableRow>
@@ -150,6 +152,21 @@ export default function MemberRequestsView() {
 														duration: formatKeyRequestResetDuration(request.reset_duration, t),
 													})}
 												</p>
+											)}
+										</TableCell>
+										<TableCell className="text-xs" data-testid={`member-request-vk-${request.id}`}>
+											{request.virtual_key_id ? (
+												<div className="space-y-1">
+													<p className="font-medium">{request.virtual_key_name || request.virtual_key_id}</p>
+													{request.virtual_key_name && <p className="text-muted-foreground font-mono">{request.virtual_key_id}</p>}
+													{request.status === "approved" && (
+														<Link to="/member/keys" className="text-primary underline" data-testid={`member-request-vk-link-${request.id}`}>
+															{t("users.keyRequests.openKeys")}
+														</Link>
+													)}
+												</div>
+											) : (
+												<span className="text-muted-foreground">—</span>
 											)}
 										</TableCell>
 										<TableCell className="text-muted-foreground text-xs">{new Date(request.created_at).toLocaleString()}</TableCell>

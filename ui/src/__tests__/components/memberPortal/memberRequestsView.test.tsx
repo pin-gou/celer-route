@@ -21,6 +21,19 @@ const mocks = vi.hoisted(() => ({
 			created_at: "2026-12-24T00:00:00Z",
 			updated_at: "2026-12-24T00:00:00Z",
 		},
+		{
+			id: "kr-2",
+			user_id: "u-1",
+			team_id: "t-1",
+			team_name: "Platform",
+			kind: "add_vk",
+			purpose: "Need a key for CI",
+			status: "approved",
+			virtual_key_id: "vk-7",
+			virtual_key_name: "Platform Dev Key",
+			created_at: "2026-12-24T00:00:00Z",
+			updated_at: "2026-12-24T00:00:00Z",
+		},
 	],
 }));
 
@@ -39,6 +52,14 @@ vi.mock("@/lib/store", () => ({
 	useMemberQuotaQuery: () => ({ data: { scopes: [] }, isLoading: false }),
 	useMemberJoinableTeamsQuery: () => ({ data: { teams: [] }, isFetching: false, isError: false }),
 	getErrorMessage: (error: unknown) => String(error),
+}));
+
+vi.mock("@tanstack/react-router", () => ({
+	Link: ({ to, children, ...rest }: { to: string; children?: ReactNode }) => (
+		<a href={to} {...rest}>
+			{children}
+		</a>
+	),
 }));
 
 vi.mock("sonner", () => ({
@@ -65,5 +86,14 @@ describe("MemberRequestsView — extend_quota row details", () => {
 		render(<MemberRequestsView />);
 		expect(screen.getByTestId("member-request-budget-kr-1").textContent).toContain("100.00");
 		expect(screen.getByTestId("member-request-reset-duration-kr-1").textContent).toContain("Monthly");
+	});
+
+	it("shows the issued virtual key name/id and a link to My keys", () => {
+		render(<MemberRequestsView />);
+		const cell = screen.getByTestId("member-request-vk-kr-2");
+		expect(cell.textContent).toContain("Platform Dev Key");
+		expect(cell.textContent).toContain("vk-7");
+		const link = screen.getByTestId("member-request-vk-link-kr-2");
+		expect(link.getAttribute("href")).toBe("/member/keys");
 	});
 });

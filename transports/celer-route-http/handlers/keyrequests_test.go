@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -68,6 +69,17 @@ func (f *fakeKeyRequestStore) seedTeam(t *tables.TableTeam) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.teams[t.ID] = t
+}
+
+func (f *fakeKeyRequestStore) GetVirtualKey(_ context.Context, id string) (*tables.TableVirtualKey, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	vk, ok := f.virtualKeys[id]
+	if !ok {
+		return nil, configstore.ErrNotFound
+	}
+	cp := *vk
+	return &cp, nil
 }
 
 func (f *fakeKeyRequestStore) GetTeam(_ context.Context, id string) (*tables.TableTeam, error) {
@@ -1015,6 +1027,96 @@ func TestListMineKeyRequestsExposesRenderFieldsAndTeamName(t *testing.T) {
 		if got[k] != want {
 			t.Fatalf("field %s = %v, want %v", k, got[k], want)
 		}
+	}
+}
+
+// TestKeyRequestViewResolvesVirtualKeyName pins the R3 additive field: both
+// the admin list and the member "my requests" list resolve the linked virtual
+// key's display name from virtual_key_id, expose only name/id (never the key
+// value or provider config metadata), degrade a missing key to an empty name,
+// and member listMine only ever shows the caller's own requests.
+func TestKeyRequestViewResolvesVirtualKeyName(t *testing.T) {
+	store := newFakeKeyRequestStore()
+	store.seedTeam(&tables.TableTeam{ID: "team-7", Name: "Acme Team"})
+	store.seedVirtualKey(&tables.TableVirtualKey{ID: "vk-7", Name: "Member Dev Key", Value: *schemas.NewSecretVar("sk-secret-value")})
+	store.seedVirtualKey(&tables.TableVirtualKey{ID: "vk-other", Name: "Other Member Key", Value: *schemas.NewSecretVar("sk-other-secret")})
+	now := time.Now().UTC()
+	vk7 := "vk-7"
+	vkMissing := "vk-missing"
+	vkOther := "vk-other"
+	seedKeyRequest(store, &tables.TableKeyRequest{
+		ID: "kr-1", UserID: "u-1", TeamID: "team-7", Kind: tables.KeyRequestKindAddVK,
+		Purpose: "need a key", Status: tables.KeyRequestStatusApproved, VirtualKeyID: &vk7,
+		CreatedAt: now, UpdatedAt: now,
+	})
+	seedKeyRequest(store, &tables.TableKeyRequest{
+		ID: "kr-2", UserID: "u-1", TeamID: "team-7", Kind: tables.KeyRequestKindAddVK,
+		Purpose: "old key deleted", Status: tables.KeyRequestStatusApproved, VirtualKeyID: &vkMissing,
+		CreatedAt: now, UpdatedAt: now,
+	})
+	seedKeyRequest(store, &tables.TableKeyRequest{
+		ID: "kr-3", UserID: "u-2", TeamID: "team-7", Kind: tables.KeyRequestKindAddVK,
+		Purpose: "other member", Status: tables.KeyRequestStatusApproved, VirtualKeyID: &vkOther,
+		CreatedAt: now, UpdatedAt: now,
+	})
+	h := &KeyRequestHandler{store: store}
+
+	memberCtx := &fasthttp.RequestCtx{}
+	memberCtx.SetUserValue(schemas.BifrostContextKeyMemberUserID, "u-1")
+	h.listMine(memberCtx)
+	if memberCtx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("listMine: want 200, got %d (body=%s)", memberCtx.Response.StatusCode(), memberCtx.Response.Body())
+	}
+	body := string(memberCtx.Response.Body())
+	if strings.Contains(body, "sk-secret-value") || strings.Contains(body, "sk-other-secret") || strings.Contains(body, "Other Member Key") {
+		t.Fatalf("listMine must never expose VK secrets or another member's request: %s", body)
+	}
+	var mine struct {
+		KeyRequests []map[string]any `json:"key_requests"`
+	}
+	if err := json.Unmarshal(memberCtx.Response.Body(), &mine); err != nil {
+		t.Fatalf("decode listMine: %v (body=%s)", err, body)
+	}
+	if len(mine.KeyRequests) != 2 {
+		t.Fatalf("listMine: want 2 own requests, got %d", len(mine.KeyRequests))
+	}
+	byID := map[string]map[string]any{}
+	for _, row := range mine.KeyRequests {
+		byID[row["id"].(string)] = row
+	}
+	if got := byID["kr-1"]["virtual_key_name"]; got != "Member Dev Key" {
+		t.Fatalf("kr-1 virtual_key_name = %v, want Member Dev Key", got)
+	}
+	if got := byID["kr-1"]["virtual_key_id"]; got != "vk-7" {
+		t.Fatalf("kr-1 virtual_key_id = %v, want vk-7", got)
+	}
+	if _, leaked := byID["kr-1"]["value"]; leaked {
+		t.Fatalf("view must not include a VK value field: %v", byID["kr-1"])
+	}
+	if got, ok := byID["kr-2"]["virtual_key_name"]; !ok || got != "" {
+		t.Fatalf("missing VK must degrade virtual_key_name to empty string, got %v (present=%v)", got, ok)
+	}
+
+	adminCtx := &fasthttp.RequestCtx{}
+	h.listAll(adminCtx)
+	if adminCtx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("listAll: want 200, got %d (body=%s)", adminCtx.Response.StatusCode(), adminCtx.Response.Body())
+	}
+	var all struct {
+		KeyRequests []map[string]any `json:"key_requests"`
+	}
+	if err := json.Unmarshal(adminCtx.Response.Body(), &all); err != nil {
+		t.Fatalf("decode listAll: %v", err)
+	}
+	if len(all.KeyRequests) != 3 {
+		t.Fatalf("listAll: want 3 requests, got %d", len(all.KeyRequests))
+	}
+	allByID := map[string]map[string]any{}
+	for _, row := range all.KeyRequests {
+		allByID[row["id"].(string)] = row
+	}
+	if got := allByID["kr-3"]["virtual_key_name"]; got != "Other Member Key" {
+		t.Fatalf("kr-3 virtual_key_name = %v, want Other Member Key", got)
 	}
 }
 

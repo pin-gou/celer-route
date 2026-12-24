@@ -6,6 +6,7 @@
 // reason.
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
 import { KeyRequestDecisionDialog } from "@/app/workspace/governance/key-requests/views/keyRequestDecisionDialog";
 import type { KeyRequest } from "@/lib/store/apis/keyRequestsApi";
 import { approveKeyRequestSchema, rejectKeyRequestSchema } from "@/lib/types/schemas";
@@ -14,6 +15,52 @@ import { approveKeyRequestSchema, rejectKeyRequestSchema } from "@/lib/types/sch
 if (typeof Element !== "undefined" && !Element.prototype.scrollIntoView) {
 	Element.prototype.scrollIntoView = () => {};
 }
+
+const vkMocks = vi.hoisted(() => ({
+	keys: [
+		{ id: "vk-1", name: "Member Dev Key" },
+		{ id: "vk-2", name: "Other Member Key" },
+	],
+	lastQueryParams: undefined as Record<string, unknown> | undefined,
+}));
+
+vi.mock("@/lib/store", () => ({
+	useGetVirtualKeysQuery: (params: Record<string, unknown>) => {
+		vkMocks.lastQueryParams = params;
+		return { data: { virtual_keys: vkMocks.keys }, isFetching: false, isError: false };
+	},
+	useGetVirtualKeyQuery: () => ({ data: undefined }),
+}));
+
+vi.mock("@tanstack/react-router", () => ({
+	Link: ({ to, search, children, ...rest }: { to: string; search?: Record<string, string>; children?: ReactNode }) => {
+		const query = search ? `?${new URLSearchParams(search).toString()}` : "";
+		return (
+			<a href={`${to}${query}`} {...rest}>
+				{children}
+			</a>
+		);
+	},
+}));
+
+vi.mock("react-i18next", () => ({
+	initReactI18next: { type: "3rdParty", init: () => {} },
+	useTranslation: () => ({
+		t: (key: string, options?: Record<string, unknown>) => {
+			const kindLabels: Record<string, string> = {
+				"keyRequests.kind_join_team": "Join team",
+				"keyRequests.kind_extend_quota": "Adjust quota",
+				"keyRequests.kind_add_vk": "New API key",
+			};
+			if (kindLabels[key]) return kindLabels[key];
+			if (key === "keyRequestsAdmin.approveDesc") return `Approve ${options?.kind} request for ${options?.team}.`;
+			if (key === "keyRequestsAdmin.rejectDesc") return `Reject ${options?.kind} request for ${options?.team}.`;
+			return key;
+		},
+		i18n: { language: "en", options: { ns: [] }, services: {} },
+	}),
+	Trans: ({ children }: { children: ReactNode }) => children,
+}));
 
 const extendQuotaRequest: KeyRequest = {
 	id: "kr-1",
@@ -32,6 +79,20 @@ const requestedQuotaRequest: KeyRequest = {
 	id: "kr-2",
 	budget_limit: 100,
 	reset_duration: "1M",
+};
+
+const addVkRequest: KeyRequest = {
+	...extendQuotaRequest,
+	id: "kr-add-vk",
+	kind: "add_vk",
+	purpose: "Need a key for CI",
+};
+
+const addVkBackfilledRequest: KeyRequest = {
+	...addVkRequest,
+	id: "kr-add-vk-2",
+	virtual_key_id: "vk-1",
+	virtual_key_name: "Member Dev Key",
 };
 
 describe("approveKeyRequestSchema — paired grant validation", () => {
@@ -142,6 +203,91 @@ describe("KeyRequestDecisionDialog", () => {
 		const payload = onApprove.mock.calls[0][0];
 		expect(payload.budget_limit).toBeUndefined();
 		expect(payload.reset_duration).toBeUndefined();
+	});
+
+	it("localizes the request kind in approve and reject descriptions", () => {
+		const { unmount } = render(
+			<KeyRequestDecisionDialog
+				open
+				onOpenChange={() => {}}
+				mode="approve"
+				request={addVkRequest}
+				onApprove={() => {}}
+				onReject={() => {}}
+			/>,
+		);
+		const approveDesc = screen.getByTestId("key-request-decision-dialog").textContent ?? "";
+		expect(approveDesc).toContain("Approve New API key request for Platform.");
+		expect(approveDesc).not.toContain("add_vk");
+		unmount();
+
+		render(
+			<KeyRequestDecisionDialog
+				open
+				onOpenChange={() => {}}
+				mode="reject"
+				request={addVkRequest}
+				onApprove={() => {}}
+				onReject={() => {}}
+			/>,
+		);
+		const rejectDesc = screen.getByTestId("key-request-decision-dialog").textContent ?? "";
+		expect(rejectDesc).toContain("Reject New API key request for Platform.");
+		expect(rejectDesc).not.toContain("add_vk");
+	});
+
+	it("uses VirtualKeySelector and deep-links to prefilled API key creation for add_vk", async () => {
+		const onApprove = vi.fn();
+		render(
+			<KeyRequestDecisionDialog
+				open
+				onOpenChange={() => {}}
+				mode="approve"
+				request={addVkRequest}
+				onApprove={onApprove}
+				onReject={() => {}}
+			/>,
+		);
+
+		const link = screen.getByTestId("key-request-add-vk-create-link");
+		const url = new URL(link.getAttribute("href") ?? "", "http://localhost");
+		expect(url.pathname).toBe("/workspace/config/api-keys");
+		expect(url.searchParams.get("create")).toBe("1");
+		expect(url.searchParams.get("owner")).toBe("user");
+		expect(url.searchParams.get("user_id")).toBe("u-1");
+		expect(url.searchParams.get("team_id")).toBe("t-1");
+		expect(url.searchParams.get("scope_team_id")).toBe("t-1");
+		expect(vkMocks.lastQueryParams).toMatchObject({ user_id: "u-1", team_id: "t-1", scope_team_id: "t-1" });
+
+		const wrapper = screen.getByTestId("key-request-virtual-key-id");
+		expect(wrapper.querySelector("input")).toBeNull();
+		fireEvent.click(screen.getByRole("combobox"));
+		fireEvent.click(await screen.findByText("Member Dev Key"));
+		fireEvent.click(screen.getByTestId("key-request-approve-submit"));
+		await waitFor(() => {
+			expect(onApprove).toHaveBeenCalledTimes(1);
+		});
+		expect(onApprove.mock.calls[0][0].virtual_key_id).toBe("vk-1");
+	});
+
+	it("backfills the linked virtual key name/id when a request already carries one", async () => {
+		const onApprove = vi.fn();
+		render(
+			<KeyRequestDecisionDialog
+				open
+				onOpenChange={() => {}}
+				mode="approve"
+				request={addVkBackfilledRequest}
+				onApprove={onApprove}
+				onReject={() => {}}
+			/>,
+		);
+		expect(screen.getByTestId("key-request-virtual-key-id").textContent).toContain("Member Dev Key");
+		fireEvent.click(screen.getByTestId("key-request-approve-submit"));
+		await waitFor(() => {
+			expect(onApprove).toHaveBeenCalledTimes(1);
+		});
+		expect(onApprove.mock.calls[0][0].virtual_key_id).toBe("vk-1");
 	});
 
 	it("shows an inline error and does not call onReject without a decision note", async () => {

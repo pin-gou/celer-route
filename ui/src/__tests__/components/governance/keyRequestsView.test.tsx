@@ -27,6 +27,30 @@ const mocks = vi.hoisted(() => ({
 			created_at: "2026-12-24T00:00:00Z",
 			updated_at: "2026-12-24T00:00:00Z",
 		},
+		{
+			id: "kr-2",
+			user_id: "u-1",
+			team_id: "t-1",
+			team_name: "Platform",
+			kind: "add_vk",
+			purpose: "Need a key for CI",
+			status: "approved",
+			virtual_key_id: "vk-7",
+			virtual_key_name: "Platform Dev Key",
+			created_at: "2026-12-24T00:00:00Z",
+			updated_at: "2026-12-24T00:00:00Z",
+		},
+		{
+			id: "kr-3",
+			user_id: "u-1",
+			team_id: "t-1",
+			team_name: "Platform",
+			kind: "add_vk",
+			purpose: "Need another key",
+			status: "pending",
+			created_at: "2026-12-24T00:00:00Z",
+			updated_at: "2026-12-24T00:00:00Z",
+		},
 	],
 }));
 
@@ -42,7 +66,20 @@ vi.mock("@/lib/store", () => ({
 	useListUsersQuery: () => ({ data: { users: [] } }),
 	useApproveKeyRequestMutation: () => [mocks.approve, { isLoading: false }],
 	useRejectKeyRequestMutation: () => [mocks.reject, { isLoading: false }],
+	useGetVirtualKeysQuery: () => ({ data: { virtual_keys: [] }, isFetching: false, isError: false }),
+	useGetVirtualKeyQuery: () => ({ data: undefined }),
 	getErrorMessage: (error: unknown) => String(error),
+}));
+
+vi.mock("@tanstack/react-router", () => ({
+	Link: ({ to, search, children, ...rest }: { to: string; search?: Record<string, string>; children?: ReactNode }) => {
+		const query = search ? `?${new URLSearchParams(search).toString()}` : "";
+		return (
+			<a href={`${to}${query}`} {...rest}>
+				{children}
+			</a>
+		);
+	},
 }));
 
 vi.mock("sonner", () => ({
@@ -80,6 +117,14 @@ describe("KeyRequestsView — extend_quota row and approval feedback", () => {
 		render(<KeyRequestsView />);
 		expect(screen.getByTestId("key-requests-budget-kr-1").textContent).toContain("100.00");
 		expect(screen.getByTestId("key-requests-reset-duration-kr-1").textContent).toContain("Monthly");
+	});
+
+	it("shows the linked virtual key name and id on request rows", () => {
+		render(<KeyRequestsView />);
+		const cell = screen.getByTestId("key-requests-virtual-key-kr-2");
+		expect(cell.textContent).toContain("Platform Dev Key");
+		expect(cell.textContent).toContain("vk-7");
+		expect(screen.getByTestId("key-requests-virtual-key-kr-3").textContent).toContain("—");
 	});
 
 	it("warns instead of a plain success toast when member_quota_applied is false", async () => {

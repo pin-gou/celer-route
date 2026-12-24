@@ -336,12 +336,12 @@
 
 ### Phase 6：`add_vk` 引导闭环与审批类型本地化（P1/P2 · R3 + V3）
 
-- [ ] 6.1 **后端 additive**：`keyRequestView` 增加 `virtual_key_name`（通过 `GetVirtualKey` 批量解析 distinct `virtual_key_id` 的名称/id，不返回密钥值/provider key 元数据），补 handler 测试；确认成员只能看到自己请求的关联 VK 名称
-- [ ] 6.2 `keyRequestDecisionDialog.tsx`：`add_vk` 审批不再用自由文本输入，改为使用 `ui/components/entitySelectors/virtualKeySelector`（受控 `value/onChange`，带 `fallbackOption` 展示已回填 id/name，必要时按申请人/团队过滤；保留 `key-request-virtual-key-id` testid 于选择器 wrapper）
-- [ ] 6.3 深链引导：在 `add_vk` 弹窗提供「去创建该成员/团队的 VK」入口，跳转到 `/workspace/config/api-keys?create=1&owner=user&user_id=<user_id>&team_id=<team_id>&scope_team_id=<team_id>`（复用 Phase 4 预填参数；可用新标签页/保留上下文方式避免丢失审批弹窗），文案说明批准不会自动建 VK、创建后回到审批回填
-- [ ] 6.4 审批记录与成员记录：`keyRequestsView.tsx` 对已决策 `add_vk`（及回填 VK 的请求）展示关联 VK 名称/ID（新增列或动作区展示，不破坏既有列/testid）；`memberRequestsView.tsx` 展示 `virtual_key_id`/`virtual_key_name` 与可读引导（如已签发链接到 `/member/keys`）
-- [ ] 6.5 **V3**：`keyRequestDecisionDialog.tsx` 的 `approveDesc`/`rejectDesc` 使用本地化 kind 标签（`t(keyRequestKindLabelKey(request.kind))` 或拆分文案占位符传本地化值），en/zh-CN 不再显示原始 `extend_quota`/`add_vk`；保留弹窗与按钮 testid
-- [ ] 6.6 i18n en/zh-CN 新增/修正文案；vitest 更新 `keyRequestDecisionDialog.test.tsx`（选择器、深链 query、本地化 kind）并补审批列表/成员申请记录展示用例
+- [x] 6.1 **后端 additive**：`keyRequestView` 增加 `virtual_key_name`（通过 `GetVirtualKey` 批量解析 distinct `virtual_key_id` 的名称/id，不返回密钥值/provider key 元数据），补 handler 测试；确认成员只能看到自己请求的关联 VK 名称
+- [x] 6.2 `keyRequestDecisionDialog.tsx`：`add_vk` 审批不再用自由文本输入，改为使用 `ui/components/entitySelectors/virtualKeySelector`（受控 `value/onChange`，带 `fallbackOption` 展示已回填 id/name，必要时按申请人/团队过滤；保留 `key-request-virtual-key-id` testid 于选择器 wrapper）
+- [x] 6.3 深链引导：在 `add_vk` 弹窗提供「去创建该成员/团队的 VK」入口，跳转到 `/workspace/config/api-keys?create=1&owner=user&user_id=<user_id>&team_id=<team_id>&scope_team_id=<team_id>`（复用 Phase 4 预填参数；可用新标签页/保留上下文方式避免丢失审批弹窗），文案说明批准不会自动建 VK、创建后回到审批回填
+- [x] 6.4 审批记录与成员记录：`keyRequestsView.tsx` 对已决策 `add_vk`（及回填 VK 的请求）展示关联 VK 名称/ID（新增列或动作区展示，不破坏既有列/testid）；`memberRequestsView.tsx` 展示 `virtual_key_id`/`virtual_key_name` 与可读引导（如已签发链接到 `/member/keys`）
+- [x] 6.5 **V3**：`keyRequestDecisionDialog.tsx` 的 `approveDesc`/`rejectDesc` 使用本地化 kind 标签（`t(keyRequestKindLabelKey(request.kind))` 或拆分文案占位符传本地化值），en/zh-CN 不再显示原始 `extend_quota`/`add_vk`；保留弹窗与按钮 testid
+- [x] 6.6 i18n en/zh-CN 新增/修正文案；vitest 更新 `keyRequestDecisionDialog.test.tsx`（选择器、深链 query、本地化 kind）并补审批列表/成员申请记录展示用例
 
 **涉及文件**：
 - `transports/celer-route-http/handlers/keyrequests.go`、`keyrequests_test.go`

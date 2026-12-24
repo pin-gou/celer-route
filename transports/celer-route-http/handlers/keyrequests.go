@@ -188,7 +188,7 @@ func (h *KeyRequestHandler) submit(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	SendJSONWithStatus(ctx, map[string]any{
-		"key_request": keyRequestView(req, h.resolveTeamName(ctx, req.TeamID)),
+		"key_request": h.viewForRequest(ctx, req),
 		"message":     "Key request submitted",
 	}, fasthttp.StatusCreated)
 }
@@ -216,9 +216,10 @@ func (h *KeyRequestHandler) listMine(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	teamNames := h.resolveTeamNames(ctx, rows)
+	vkNames := h.resolveVirtualKeyNames(ctx, rows)
 	out := make([]map[string]any, 0, len(rows))
 	for i := range rows {
-		out = append(out, keyRequestView(&rows[i], teamNames[rows[i].TeamID]))
+		out = append(out, keyRequestView(&rows[i], teamNames[rows[i].TeamID], virtualKeyNameOf(&rows[i], vkNames)))
 	}
 	SendJSON(ctx, map[string]any{
 		"key_requests": out,
@@ -248,9 +249,10 @@ func (h *KeyRequestHandler) listAll(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	teamNames := h.resolveTeamNames(ctx, rows)
+	vkNames := h.resolveVirtualKeyNames(ctx, rows)
 	out := make([]map[string]any, 0, len(rows))
 	for i := range rows {
-		out = append(out, keyRequestView(&rows[i], teamNames[rows[i].TeamID]))
+		out = append(out, keyRequestView(&rows[i], teamNames[rows[i].TeamID], virtualKeyNameOf(&rows[i], vkNames)))
 	}
 	SendJSON(ctx, map[string]any{
 		"key_requests": out,
@@ -412,7 +414,7 @@ func (h *KeyRequestHandler) approve(ctx *fasthttp.RequestCtx) {
 			return
 		}
 		SendJSON(ctx, map[string]any{
-			"key_request":          keyRequestView(req, h.resolveTeamName(ctx, req.TeamID)),
+			"key_request":          h.viewForRequest(ctx, req),
 			"message":              "Key request approved",
 			"member_quota_applied": false,
 		})
@@ -439,7 +441,7 @@ func (h *KeyRequestHandler) approve(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	SendJSON(ctx, map[string]any{
-		"key_request":          keyRequestView(req, h.resolveTeamName(ctx, req.TeamID)),
+		"key_request":          h.viewForRequest(ctx, req),
 		"message":              "Key request approved",
 		"member_quota_applied": applyQuota,
 	})
@@ -556,7 +558,7 @@ func (h *KeyRequestHandler) reject(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	SendJSON(ctx, map[string]any{
-		"key_request": keyRequestView(req, h.resolveTeamName(ctx, req.TeamID)),
+		"key_request": h.viewForRequest(ctx, req),
 		"message":     "Key request rejected",
 	})
 }
@@ -595,7 +597,7 @@ func (h *KeyRequestHandler) cancel(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	SendJSON(ctx, map[string]any{
-		"key_request": keyRequestView(req, h.resolveTeamName(ctx, req.TeamID)),
+		"key_request": h.viewForRequest(ctx, req),
 		"message":     "Key request cancelled",
 	})
 }
@@ -629,10 +631,63 @@ func (h *KeyRequestHandler) resolveTeamNames(ctx context.Context, reqs []tables.
 	return names
 }
 
+// viewForRequest builds the key-request view for a single request, resolving
+// the team name and the linked virtual key's display name. Lookup failures
+// degrade to empty strings rather than failing the response.
+func (h *KeyRequestHandler) viewForRequest(ctx context.Context, req *tables.TableKeyRequest) map[string]any {
+	if req == nil {
+		return nil
+	}
+	vkName := ""
+	if req.VirtualKeyID != nil && *req.VirtualKeyID != "" {
+		vkName = h.resolveVirtualKeyName(ctx, *req.VirtualKeyID)
+	}
+	return keyRequestView(req, h.resolveTeamName(ctx, req.TeamID), vkName)
+}
+
+// resolveVirtualKeyName resolves one virtual key's display name for a
+// key-request view. Only the name is returned — never the secret value or
+// provider key metadata. Lookup failures degrade to an empty string.
+func (h *KeyRequestHandler) resolveVirtualKeyName(ctx context.Context, id string) string {
+	if id == "" {
+		return ""
+	}
+	vk, err := h.store.GetVirtualKey(ctx, id)
+	if err != nil || vk == nil {
+		return ""
+	}
+	return vk.Name
+}
+
+// resolveVirtualKeyNames resolves each distinct virtual_key_id referenced by
+// reqs once, mirroring resolveTeamNames.
+func (h *KeyRequestHandler) resolveVirtualKeyNames(ctx context.Context, reqs []tables.TableKeyRequest) map[string]string {
+	names := make(map[string]string)
+	for i := range reqs {
+		id := reqs[i].VirtualKeyID
+		if id == nil || *id == "" {
+			continue
+		}
+		if _, ok := names[*id]; ok {
+			continue
+		}
+		names[*id] = h.resolveVirtualKeyName(ctx, *id)
+	}
+	return names
+}
+
+func virtualKeyNameOf(r *tables.TableKeyRequest, names map[string]string) string {
+	if r == nil || r.VirtualKeyID == nil {
+		return ""
+	}
+	return names[*r.VirtualKeyID]
+}
+
 // keyRequestView is the JSON shape for both the admin and member views.
 // We expose requested_models as a decoded slice (the raw column is JSON) and
-// include team_name so list UIs can render the team without a second lookup.
-func keyRequestView(r *tables.TableKeyRequest, teamName string) map[string]any {
+// include team_name / virtual_key_name so list UIs can render the team and
+// linked key without a second lookup.
+func keyRequestView(r *tables.TableKeyRequest, teamName, virtualKeyName string) map[string]any {
 	if r == nil {
 		return nil
 	}
@@ -654,6 +709,7 @@ func keyRequestView(r *tables.TableKeyRequest, teamName string) map[string]any {
 		"approved_by_user_id": r.ApprovedByUserID,
 		"decision_note":       r.DecisionNote,
 		"virtual_key_id":      r.VirtualKeyID,
+		"virtual_key_name":    virtualKeyName,
 		"created_at":          r.CreatedAt.UTC().Format(time.RFC3339),
 		"updated_at":          r.UpdatedAt.UTC().Format(time.RFC3339),
 	}

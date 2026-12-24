@@ -24,6 +24,7 @@ export interface KeyRequest {
 	approved_by_user_id?: string | null;
 	decision_note?: string | null;
 	virtual_key_id?: string | null;
+	virtual_key_name?: string | null;
 	created_at: string;
 	updated_at: string;
 }

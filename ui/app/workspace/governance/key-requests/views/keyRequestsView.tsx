@@ -155,6 +155,7 @@ export default function KeyRequestsView() {
 								<TableHead>{t("keyRequestsAdmin.col_status")}</TableHead>
 								<TableHead>{t("keyRequestsAdmin.col_purpose")}</TableHead>
 								<TableHead>{t("keyRequestsAdmin.col_budget")}</TableHead>
+								<TableHead>{t("keyRequestsAdmin.col_virtual_key")}</TableHead>
 								<TableHead>{t("keyRequestsAdmin.col_created")}</TableHead>
 								<TableHead className="text-right">{t("keyRequestsAdmin.col_actions")}</TableHead>
 							</TableRow>
@@ -162,14 +163,14 @@ export default function KeyRequestsView() {
 						<TableBody>
 							{isLoading ? (
 								<TableRow>
-									<TableCell colSpan={8} className="text-muted-foreground py-8 text-center text-sm" data-testid="key-requests-loading">
+									<TableCell colSpan={9} className="text-muted-foreground py-8 text-center text-sm" data-testid="key-requests-loading">
 										<Loader2 className="mr-2 inline h-4 w-4 animate-spin" />
 										{t("keyRequestsAdmin.loading")}
 									</TableCell>
 								</TableRow>
 							) : requests.length === 0 ? (
 								<TableRow>
-									<TableCell colSpan={8} className="text-muted-foreground py-8 text-center text-sm" data-testid="key-requests-empty">
+									<TableCell colSpan={9} className="text-muted-foreground py-8 text-center text-sm" data-testid="key-requests-empty">
 										{t("keyRequestsAdmin.empty")}
 									</TableCell>
 								</TableRow>
@@ -204,6 +205,16 @@ export default function KeyRequestsView() {
 														duration: formatKeyRequestResetDuration(request.reset_duration, t),
 													})}
 												</p>
+											)}
+										</TableCell>
+										<TableCell className="text-xs" data-testid={`key-requests-virtual-key-${request.id}`}>
+											{request.virtual_key_id ? (
+												<>
+													<p className="font-medium">{request.virtual_key_name || request.virtual_key_id}</p>
+													{request.virtual_key_name && <p className="text-muted-foreground font-mono">{request.virtual_key_id}</p>}
+												</>
+											) : (
+												<span className="text-muted-foreground">—</span>
 											)}
 										</TableCell>
 										<TableCell className="text-muted-foreground text-xs">{new Date(request.created_at).toLocaleString()}</TableCell>

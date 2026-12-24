@@ -1,3 +1,4 @@
+import { VirtualKeySelector } from "@/components/entitySelectors/virtualKeySelector";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -13,8 +14,10 @@ import {
 	RejectKeyRequestFormSchema,
 	rejectKeyRequestSchema,
 } from "@/lib/types/schemas";
+import { keyRequestKindLabelKey } from "@/lib/utils/keyRequestDisplay";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { AlertTriangle, Info, Loader2 } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { AlertTriangle, ExternalLink, Info, Loader2 } from "lucide-react";
 import { useEffect, useMemo } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
@@ -64,21 +67,23 @@ function ApproveBody({
 		defaultValues: {
 			budget_limit: request.budget_limit != null ? String(request.budget_limit) : "",
 			reset_duration: request.reset_duration ?? "",
-			virtual_key_id: "",
+			virtual_key_id: request.virtual_key_id ?? "",
 			decision_note: "",
 		},
 	});
 
 	// Prefill the applicant's requested budget + reset window so a direct
 	// approval applies the quota instead of silently flipping the status.
+	// A previously back-filled virtual key id is prefilled too, so re-opening
+	// the dialog shows the linked key instead of clearing the audit field.
 	useEffect(() => {
 		reset({
 			budget_limit: request.budget_limit != null ? String(request.budget_limit) : "",
 			reset_duration: request.reset_duration ?? "",
-			virtual_key_id: "",
+			virtual_key_id: request.virtual_key_id ?? "",
 			decision_note: "",
 		});
-	}, [request.id, request.budget_limit, request.reset_duration, reset]);
+	}, [request.id, request.budget_limit, request.reset_duration, request.virtual_key_id, reset]);
 
 	const budgetInput = watch("budget_limit");
 	const resetDurationInput = watch("reset_duration");
@@ -173,15 +178,56 @@ function ApproveBody({
 				<>
 					<Alert data-testid="key-request-add-vk-hint">
 						<AlertTriangle className="h-4 w-4" />
-						<AlertDescription>{t("keyRequestsAdmin.addVkHint")}</AlertDescription>
+						<AlertDescription>
+							<p>{t("keyRequestsAdmin.addVkHint")}</p>
+							<p className="text-muted-foreground text-xs">{t("keyRequestsAdmin.addVkCreateHint")}</p>
+						</AlertDescription>
 					</Alert>
+					<Button asChild variant="outline" size="sm" className="w-fit">
+						<Link
+							to="/workspace/config/api-keys"
+							search={{
+								create: "1",
+								owner: "user",
+								user_id: request.user_id,
+								team_id: request.team_id,
+								scope_team_id: request.team_id,
+							}}
+							target="_blank"
+							rel="noreferrer"
+							data-testid="key-request-add-vk-create-link"
+						>
+							<ExternalLink className="mr-1 h-3.5 w-3.5" />
+							{t("keyRequestsAdmin.addVkCreateLink")}
+						</Link>
+					</Button>
 					<div className="space-y-2">
 						<Label htmlFor="key-request-virtual-key-id">{t("keyRequestsAdmin.virtualKeyId")}</Label>
-						<Input
-							id="key-request-virtual-key-id"
-							placeholder={t("keyRequestsAdmin.virtualKeyIdPlaceholder")}
-							{...register("virtual_key_id")}
-							data-testid="key-request-virtual-key-id"
+						<Controller
+							control={control}
+							name="virtual_key_id"
+							render={({ field }) => (
+								<div id="key-request-virtual-key-id" data-testid="key-request-virtual-key-id">
+									<VirtualKeySelector
+										value={field.value ?? ""}
+										onChange={field.onChange}
+										filters={{
+											user_id: request.user_id,
+											team_id: request.team_id,
+											scope_team_id: request.team_id,
+										}}
+										fallbackOption={
+											request.virtual_key_id
+												? {
+														value: request.virtual_key_id,
+														label: request.virtual_key_name || request.virtual_key_id,
+													}
+												: null
+										}
+										placeholder={t("keyRequestsAdmin.virtualKeyIdPlaceholder")}
+									/>
+								</div>
+							)}
 						/>
 					</div>
 				</>
@@ -295,7 +341,12 @@ export function KeyRequestDecisionDialog({
 				<DialogHeader>
 					<DialogTitle>{t(titleKey)}</DialogTitle>
 					<DialogDescription>
-						{request ? t(descKey, { kind: request.kind, team: request.team_name || request.team_id }) : ""}
+						{request
+							? t(descKey, {
+									kind: t(keyRequestKindLabelKey(request.kind)),
+									team: request.team_name || request.team_id,
+								})
+							: ""}
 					</DialogDescription>
 				</DialogHeader>
 				{request &&
