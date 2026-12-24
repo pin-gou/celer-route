@@ -70,4 +70,9 @@ describe("TeamDetailView — shared key deep link", () => {
 		expect(url.searchParams.get("team_id")).toBe("team-1");
 		expect(url.searchParams.get("scope_team_id")).toBe("team-1");
 	});
+
+	it("clarifies that template budgets/rate limits are not copied to member-derived keys", () => {
+		render(<TeamDetailView />);
+		expect(screen.getByTestId("team-shared-keys-budget-notice").textContent).toContain("teams.sharedKeys.budgetNotice");
+	});
 });

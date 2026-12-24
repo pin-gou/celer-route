@@ -776,7 +776,7 @@
 		"teamPolicies": {
 			"title": "Model policies",
 			"subtitle": "Per-provider model ACL",
-			"subtitleDesc": "When set, the resolver narrows VK allowlists to the union of these lists. Team-wide rules apply to every VK under this team.",
+			"subtitleDesc": "When set, the resolver narrows VK allowlists to the intersection of these lists. Team-wide rules apply to every VK under this team.",
 			"empty": "No per-provider policy set yet. VKs will fall back to their own allowlist.",
 			"d6Hint": "Hint: leaving \"Allowed models\" empty denies every model of that provider (deny-by-default). If you only want to blacklist specific models, also fill in \"*\" or list the allowed models explicitly.",
 			"d6AutoFillWarning": "Only blacklisted models were set; \"allowed_models\" was auto-filled with [\"*\"] so the blacklist works as intended. Edit the row to override.",
@@ -786,9 +786,13 @@
 			"allowedPlaceholder": "comma-separated, e.g. gpt-4o-mini, gpt-4o or * for all",
 			"blacklistedPlaceholder": "comma-separated, e.g. o1",
 			"addPlaceholder": "Add a provider rule…",
+			"customProviderPlaceholder": "Or type a custom / unlisted provider…",
 			"addRule": "Add rule",
 			"saveSuccess": "Saved policy for {{provider}}.",
-			"deleteSuccess": "Removed policy for {{provider}}."
+			"deleteSuccess": "Removed policy for {{provider}}.",
+			"deleteConfirmTitle": "Delete model policy for {{provider}}?",
+			"deleteConfirmDesc": "Removing this policy relaxes the team's model ACL: models blocked by this rule may become available again to keys under this team.",
+			"confirmDelete": "Delete policy"
 		},
 		"manageMembers": "Manage members",
 		"memberQuota": {
@@ -811,7 +815,7 @@
 		},
 		"budget": {
 			"title": "Team budget & rate limit",
-			"description": "Team-wide spend caps and token/request rate limits. Member keys inherit them unless overridden.",
+			"description": "Team-wide spend caps and token/request rate limits. They take effect at the team level for every key governed by this team; member keys cannot override them.",
 			"edit": "Configure",
 			"empty": "No team budget configured.",
 			"emptyHint": "Add a budget to cap this team's total spend, or a rate limit to cap tokens and requests.",
@@ -860,6 +864,7 @@
 		"sharedKeys": {
 			"title": "Team shared keys",
 			"description": "A team-owned key carries the provider keys this team purchased. Member self-service keys inherit its provider configuration.",
+			"budgetNotice": "Budgets and rate limits configured on the template key or its provider configs are not copied to member-derived keys; team-level budgets and rate limits apply to members at the team level instead.",
 			"empty": "Members cannot create their own keys yet.",
 			"emptyHint": "Create a key owned by this team first, then attach the team's purchased API keys in its provider configuration. Member keys will inherit them automatically.",
 			"create": "Create shared key",

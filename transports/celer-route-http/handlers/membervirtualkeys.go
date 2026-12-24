@@ -32,7 +32,10 @@ import (
 //   - ownership: UserID = caller, ScopeTeamID = team, TeamID = nil
 //   - provider configs: copied provider / allowed_models / blacklisted_models /
 //     keys from every team-owned VK, then narrowed by TableTeamModelPolicy
-//   - no budgets: member quota lives in the user-scoped model config (P2)
+//   - no budgets/rate limits copied: budgets and rate limits configured on a
+//     team template VK or its provider configs are intentionally NOT inherited
+//     by member-derived keys; team budgets/rate limits apply at the team level
+//     and member quota lives in the user-scoped model config (P2)
 //
 // The identity always comes from the member session
 // (BifrostContextKeyMemberUserID); a user_id in the body is never trusted.
@@ -478,6 +481,11 @@ func providerConfigHasExplicitKeys(pc *tables.TableVirtualKeyProviderConfig) boo
 // keys the team explicitly purchased (decision 7). A legacy template that still
 // carries allow_all_keys=true therefore yields a deny-all provider entry until an
 // administrator lists the keys, rather than silently widening to the global pool.
+//
+// Budgets and rate limits on the template VK or its provider configs are
+// intentionally not copied onto the derived configs (R10): team budget/rate-limit
+// limits take effect at the team level, and copying them onto every member key
+// would duplicate enforcement. Admin-facing copy makes this explicit.
 func deriveMemberProviderConfigs(teamVKs []tables.TableVirtualKey, policies []tables.TableTeamModelPolicy) []tables.TableVirtualKeyProviderConfig {
 	byProvider := map[string]*tables.TableVirtualKeyProviderConfig{}
 	for i := range teamVKs {

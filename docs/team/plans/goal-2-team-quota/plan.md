@@ -382,12 +382,12 @@
 
 ### Phase 7：团队模型策略与预算语义打磨（P2 · R7 / K1 / K2 / V1 / V2 / R10）
 
-- [ ] 7.1 **R7**：移除 `teamModelPoliciesSection.tsx` 硬编码 `ALL_PROVIDERS`；候选 provider 由 `useGetProvidersQuery()`（已配置/自定义 provider）与当前团队共享模板 VK 的 provider（`useGetVirtualKeysQuery({team_id})`）并集生成，支持自定义/未列出 provider 的自由输入入口；保留 `team-policy-add-provider` / `team-policy-add-submit` testid；更新 `teamModelPoliciesSection.test.tsx`
-- [ ] 7.2 **K1**：`onSave` 检查 `submit` 返回值，仅成功时清除 `editing[p.id]`；失败时保留编辑内容并展示行内错误（不丢输入），成功重试后清除；补充 testid 与 vitest 用例（422 失败保留编辑态）
-- [ ] 7.3 **K2**：删除策略前增加确认对话框，说明删除会放宽团队模型 ACL；确认后调用删除 mutation；保留 `team-policy-delete-{provider}` 触发按钮 testid 并新增确认弹窗 testid；补 vitest
-- [ ] 7.4 **V1**：修正 `d6Guard` 兜底 toast 本地化——将本地化函数（`t`）传入或在调用处使用 `t("teams.teamPolicies.d6AutoFillWarning")`，`toaster.warning` 不再输出原始 i18n key；更新导出函数签名与测试；确认 en/zh-CN 该 key 均存在
-- [ ] 7.5 **V2 / R10**：修正文案与注释——`teams.teamPolicies.subtitleDesc` 英文「union」改为「intersection」与中文/AI 实际交集语义一致；`teams.budget.description` 改为准确说明团队预算/限流在团队层级统一生效、成员密钥不覆盖；在团队共享密钥区域/说明中明确「模板 VK / ProviderConfig 的预算/限流不会复制到成员派生 VK」（同步 `membervirtualkeys.go` 注释），不改变派生行为；en/zh-CN 同步
-- [ ] 7.6 i18n en/zh-CN 补齐/修正；更新/新增 vitest（provider 数据源、K1/K2、d6Guard 本地化、文案断言）
+- [x] 7.1 **R7**：移除 `teamModelPoliciesSection.tsx` 硬编码 `ALL_PROVIDERS`；候选 provider 由 `useGetProvidersQuery()`（已配置/自定义 provider）与当前团队共享模板 VK 的 provider（`useGetVirtualKeysQuery({team_id})`）并集生成，支持自定义/未列出 provider 的自由输入入口；保留 `team-policy-add-provider` / `team-policy-add-submit` testid；更新 `teamModelPoliciesSection.test.tsx`
+- [x] 7.2 **K1**：`onSave` 检查 `submit` 返回值，仅成功时清除 `editing[p.id]`；失败时保留编辑内容并展示行内错误（不丢输入），成功重试后清除；补充 testid 与 vitest 用例（422 失败保留编辑态）
+- [x] 7.3 **K2**：删除策略前增加确认对话框，说明删除会放宽团队模型 ACL；确认后调用删除 mutation；保留 `team-policy-delete-{provider}` 触发按钮 testid 并新增确认弹窗 testid；补 vitest
+- [x] 7.4 **V1**：修正 `d6Guard` 兜底 toast 本地化——将本地化函数（`t`）传入或在调用处使用 `t("teams.teamPolicies.d6AutoFillWarning")`，`toaster.warning` 不再输出原始 i18n key；更新导出函数签名与测试；确认 en/zh-CN 该 key 均存在
+- [x] 7.5 **V2 / R10**：修正文案与注释——`teams.teamPolicies.subtitleDesc` 英文「union」改为「intersection」与中文/AI 实际交集语义一致；`teams.budget.description` 改为准确说明团队预算/限流在团队层级统一生效、成员密钥不覆盖；在团队共享密钥区域/说明中明确「模板 VK / ProviderConfig 的预算/限流不会复制到成员派生 VK」（同步 `membervirtualkeys.go` 注释），不改变派生行为；en/zh-CN 同步
+- [x] 7.6 i18n en/zh-CN 补齐/修正；更新/新增 vitest（provider 数据源、K1/K2、d6Guard 本地化、文案断言）
 
 **涉及文件**：
 - `ui/app/workspace/governance/teams/$teamId/views/teamModelPoliciesSection.tsx`

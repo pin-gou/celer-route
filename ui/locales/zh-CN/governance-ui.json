@@ -786,9 +786,13 @@
 			"allowedPlaceholder": "逗号分隔，如 gpt-4o-mini, gpt-4o 或 * 表示全部",
 			"blacklistedPlaceholder": "逗号分隔，如 o1",
 			"addPlaceholder": "新增 provider 策略…",
+			"customProviderPlaceholder": "或输入自定义 / 未列出的 provider…",
 			"addRule": "新增策略",
 			"saveSuccess": "已保存 {{provider}} 的策略。",
-			"deleteSuccess": "已移除 {{provider}} 的策略。"
+			"deleteSuccess": "已移除 {{provider}} 的策略。",
+			"deleteConfirmTitle": "删除 {{provider}} 的模型策略？",
+			"deleteConfirmDesc": "删除该策略会放宽团队的模型访问控制（ACL）：原本被此规则禁止的模型可能重新对该团队下的密钥可用。",
+			"confirmDelete": "删除策略"
 		},
 		"manageMembers": "管理成员",
 		"memberQuota": {
@@ -811,7 +815,7 @@
 		},
 		"budget": {
 			"title": "团队预算与限流",
-			"description": "团队级花费上限与词元/请求速率限制。成员密钥默认继承，除非单独覆盖。",
+			"description": "团队级花费上限与词元/请求速率限制。它们在团队层级统一生效，成员密钥不会覆盖。",
 			"edit": "配置",
 			"empty": "尚未配置团队预算。",
 			"emptyHint": "添加预算可限制团队总花费；添加速率限制可限制词元与请求数。",
@@ -860,6 +864,7 @@
 		"sharedKeys": {
 			"title": "团队共享密钥",
 			"description": "归属团队的密钥承载该团队采购的提供商密钥，成员自助创建的密钥会自动继承它的提供商配置。",
+			"budgetNotice": "模板密钥或其提供商配置里设置的预算与限流不会复制到成员派生密钥；相关限制通过团队级预算与限流在团队层级生效。",
 			"empty": "团队成员暂时无法自助创建密钥。",
 			"emptyHint": "请先创建一个归属该团队的共享密钥，在其提供商配置里挂上团队购买的 API Key，成员创建密钥时会自动继承。",
 			"create": "创建共享密钥",

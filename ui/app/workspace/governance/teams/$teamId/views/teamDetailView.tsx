@@ -27,6 +27,9 @@ function TeamSharedKeysSection({ teamId }: { teamId: string }) {
 					{t("teams.sharedKeys.title")}
 				</CardTitle>
 				<CardDescription>{t("teams.sharedKeys.description")}</CardDescription>
+				<p className="text-muted-foreground text-xs" data-testid="team-shared-keys-budget-notice">
+					{t("teams.sharedKeys.budgetNotice")}
+				</p>
 			</CardHeader>
 			<CardContent className="space-y-3">
 				{isLoading ? (
