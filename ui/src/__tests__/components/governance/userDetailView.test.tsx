@@ -4,8 +4,13 @@
 // contract: back link, profile + VKs + memberships cards, and the two
 // destructive controls (disable-user + disable-user-VKs).
 import { describe, it, expect, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
+
+const mocks = vi.hoisted(() => ({
+	status: { value: "active" as "pending" | "active" | "disabled" },
+	updateUser: vi.fn(() => ({ unwrap: () => Promise.resolve({ user: {} }) })),
+}));
 
 vi.mock("@/lib/store", () => ({
 	useGetUserQuery: () => ({
@@ -14,7 +19,7 @@ vi.mock("@/lib/store", () => ({
 				id: "u-smoke",
 				email: "smoke@example.com",
 				display_name: "Smoke Member",
-				status: "active",
+				status: mocks.status.value,
 				role: "member",
 				last_login_at: null,
 				created_at: "2026-01-01T00:00:00Z",
@@ -39,6 +44,7 @@ vi.mock("@/lib/store", () => ({
 		vi.fn().mockResolvedValue({ message: "ok", count: 1, disabled_virtual_key_ids: ["vk-smoke"] }),
 		{ isLoading: false },
 	],
+	useUpdateUserMutation: () => [mocks.updateUser, { isLoading: false }],
 	getErrorMessage: () => "x",
 }));
 
@@ -56,18 +62,23 @@ vi.mock("@tanstack/react-router", async () => {
 	};
 });
 
-vi.mock("react-i18next", () => ({
-	useTranslation: () => ({
-		t: (key: string) => key,
-		i18n: { language: "en", options: { ns: [] }, services: {} },
-	}),
-	Trans: ({ children }: { children: ReactNode }) => children,
-}));
+vi.mock("react-i18next", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("react-i18next")>();
+	return {
+		...actual,
+		useTranslation: () => ({
+			t: (key: string) => key,
+			i18n: { language: "en", options: { ns: [] }, services: {} },
+		}),
+		Trans: ({ children }: { children: ReactNode }) => children,
+	};
+});
 
 import UserDetailView from "@/app/workspace/governance/users/$userId/views/userDetailView";
 
 describe("UserDetailView — dedicated detail page", () => {
-	it("renders profile + VK list + disable controls + back link", () => {
+	it("renders profile + VK list + edit/disable controls + back link", () => {
+		mocks.status.value = "active";
 		render(<UserDetailView />);
 		expect(screen.getByTestId("user-detail-page")).toBeTruthy();
 		expect(screen.getByTestId("user-detail-profile")).toBeTruthy();
@@ -75,8 +86,32 @@ describe("UserDetailView — dedicated detail page", () => {
 		expect(screen.getByTestId("user-detail-memberships")).toBeTruthy();
 		const back = screen.getByTestId("user-detail-back");
 		expect(back.getAttribute("href")).toBe("/workspace/governance/users");
+		expect(screen.getByTestId("user-detail-edit")).toBeTruthy();
 		expect(screen.getByTestId("user-detail-disable-vks")).toBeTruthy();
 		expect(screen.getByTestId("user-detail-disable")).toBeTruthy();
+		expect(screen.queryByTestId("user-detail-reenable")).toBeNull();
 		expect(screen.getByTestId("user-detail-vk-vk-smoke")).toBeTruthy();
+	});
+
+	it("opens the edit sheet from the detail header", () => {
+		mocks.status.value = "active";
+		render(<UserDetailView />);
+		fireEvent.click(screen.getByTestId("user-detail-edit"));
+		expect(screen.getByTestId("users-edit-sheet")).toBeTruthy();
+		expect((screen.getByTestId("users-edit-display-name") as HTMLInputElement).value).toBe("Smoke Member");
+	});
+
+	it("offers re-enable (not disable) for a disabled user and PUTs status active", async () => {
+		mocks.status.value = "disabled";
+		mocks.updateUser.mockClear();
+		render(<UserDetailView />);
+		expect(screen.getByTestId("user-detail-reenable")).toBeTruthy();
+		expect(screen.queryByTestId("user-detail-disable")).toBeNull();
+		fireEvent.click(screen.getByTestId("user-detail-reenable"));
+		fireEvent.click(screen.getByTestId("user-detail-reenable-confirm"));
+		await waitFor(() => {
+			expect(mocks.updateUser).toHaveBeenCalledWith({ userID: "u-smoke", body: { status: "active" } });
+		});
+		mocks.status.value = "active";
 	});
 });

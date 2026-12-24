@@ -30,15 +30,17 @@ import {
 	useDisableUserVksMutation,
 	useListUsersQuery,
 	useResetUserPasswordTokenMutation,
+	useUpdateUserMutation,
 } from "@/lib/store";
 import type { AdminUserView } from "@/lib/store/apis/usersApi";
 import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
 import { useDebouncedValue } from "@/hooks/useDebounce";
 import { Link } from "@tanstack/react-router";
-import { Copy, KeyRound, Loader2, MoreHorizontal, RefreshCw, Search, ShieldOff, Trash2, X } from "lucide-react";
+import { Copy, KeyRound, Loader2, MoreHorizontal, Pencil, RefreshCw, Search, ShieldOff, Trash2, UserCheck, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import EditUserSheet from "./editUserSheet";
 
 const PAGE_SIZE = 25;
 const STATUS_OPTIONS: AdminUserView["status"][] = ["pending", "active", "disabled"];
@@ -70,6 +72,9 @@ export default function UsersTable() {
 
 	const [pendingDelete, setPendingDelete] = useState<AdminUserView | null>(null);
 	const [pendingDisable, setPendingDisable] = useState<AdminUserView | null>(null);
+	const [pendingReEnable, setPendingReEnable] = useState<AdminUserView | null>(null);
+	const [pendingDisableVks, setPendingDisableVks] = useState<AdminUserView | null>(null);
+	const [editingUser, setEditingUser] = useState<AdminUserView | null>(null);
 	const [pendingReset, setPendingReset] = useState<AdminUserView | null>(null);
 	const [resetToken, setResetToken] = useState<string | null>(null);
 
@@ -89,6 +94,7 @@ export default function UsersTable() {
 	const [disableUser] = useDisableUserMutation();
 	const [disableUserVks] = useDisableUserVksMutation();
 	const [deleteUser] = useDeleteUserMutation();
+	const [updateUser] = useUpdateUserMutation();
 	const [resetUserPasswordToken, { isLoading: isResetting }] = useResetUserPasswordTokenMutation();
 
 	const users = data?.users ?? [];
@@ -104,10 +110,21 @@ export default function UsersTable() {
 		}
 	};
 
+	const onReEnable = async (user: AdminUserView) => {
+		try {
+			await updateUser({ userID: user.id, body: { status: "active" } }).unwrap();
+			toast.success(t("users.reEnable.success", { email: user.email }));
+			setPendingReEnable(null);
+		} catch (e) {
+			toast.error(getErrorMessage(e));
+		}
+	};
+
 	const onDisableVks = async (user: AdminUserView) => {
 		try {
 			const res = await disableUserVks(user.id).unwrap();
 			toast.success(t("users.disableVksSuccess", { count: res.count, email: user.email }));
+			setPendingDisableVks(null);
 		} catch (e) {
 			toast.error(getErrorMessage(e));
 		}
@@ -297,15 +314,31 @@ export default function UsersTable() {
 											</DropdownMenuTrigger>
 											<DropdownMenuContent align="end">
 												<DropdownMenuItem
+													disabled={!hasUpdateAccess}
+													onClick={() => setEditingUser(user)}
+													data-testid={`users-action-edit-${user.id}`}
+												>
+													<Pencil className="mr-2 h-4 w-4" /> {t("users.action_edit")}
+												</DropdownMenuItem>
+												<DropdownMenuItem
 													disabled={!hasUpdateAccess || user.status === "disabled"}
 													onClick={() => setPendingDisable(user)}
 													data-testid={`users-action-disable-${user.id}`}
 												>
 													<ShieldOff className="mr-2 h-4 w-4" /> {t("users.action_disable")}
 												</DropdownMenuItem>
+												{user.status === "disabled" && (
+													<DropdownMenuItem
+														disabled={!hasUpdateAccess}
+														onClick={() => setPendingReEnable(user)}
+														data-testid={`users-action-reenable-${user.id}`}
+													>
+														<UserCheck className="mr-2 h-4 w-4" /> {t("users.action_reenable")}
+													</DropdownMenuItem>
+												)}
 												<DropdownMenuItem
 													disabled={!hasUpdateAccess}
-													onClick={() => onDisableVks(user)}
+													onClick={() => setPendingDisableVks(user)}
 													data-testid={`users-action-disable-vks-${user.id}`}
 												>
 													<KeyRound className="mr-2 h-4 w-4" /> {t("users.action_disable_vks")}
@@ -369,6 +402,38 @@ export default function UsersTable() {
 					</AlertDialogFooter>
 				</AlertDialogContent>
 			</AlertDialog>
+
+			<AlertDialog open={!!pendingReEnable} onOpenChange={(open) => !open && setPendingReEnable(null)}>
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>{t("users.reEnable.confirmTitle")}</AlertDialogTitle>
+						<AlertDialogDescription>{t("users.reEnable.confirmDesc", { email: pendingReEnable?.email })}</AlertDialogDescription>
+					</AlertDialogHeader>
+					<AlertDialogFooter>
+						<AlertDialogCancel>{t("users.cancel")}</AlertDialogCancel>
+						<AlertDialogAction onClick={() => pendingReEnable && onReEnable(pendingReEnable)} data-testid="users-reenable-confirm">
+							{t("users.reEnable.confirm")}
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
+
+			<AlertDialog open={!!pendingDisableVks} onOpenChange={(open) => !open && setPendingDisableVks(null)}>
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>{t("users.disableVksConfirmTitle")}</AlertDialogTitle>
+						<AlertDialogDescription>{t("users.disableVksConfirmDesc", { email: pendingDisableVks?.email })}</AlertDialogDescription>
+					</AlertDialogHeader>
+					<AlertDialogFooter>
+						<AlertDialogCancel>{t("users.cancel")}</AlertDialogCancel>
+						<AlertDialogAction onClick={() => pendingDisableVks && onDisableVks(pendingDisableVks)} data-testid="users-disable-vks-confirm">
+							{t("users.action_disable_vks")}
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
+
+			<EditUserSheet user={editingUser} open={!!editingUser} onOpenChange={(open) => !open && setEditingUser(null)} />
 
 			<Dialog open={!!resetToken} onOpenChange={(open) => !open && setResetToken(null)}>
 				<DialogContent>

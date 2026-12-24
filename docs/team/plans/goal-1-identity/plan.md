@@ -367,13 +367,13 @@
 
 ### Phase 8：管理端用户管理补全——编辑、改角色、重新启用（P1）
 
-- [ ] 8.1 前端：`usersTable` 与 `userDetailView` 接入已有 `useUpdateUserMutation`（`PUT /api/governance/users/{id}`）：新增「编辑用户」Sheet（display_name、role=admin/member，表单 zod 行内校验）；成功后 invalidate 用户列表与详情
-- [ ] 8.2 前端：用户列表 / 详情为 `disabled` 用户提供「重新启用」动作（PUT `status: "active"`，确认弹窗说明恢复登录但不自动恢复已停用 VK——需另行处理）；为 `pending/active` 用户保留 disable；危险动作说明：
+- [x] 8.1 前端：`usersTable` 与 `userDetailView` 接入已有 `useUpdateUserMutation`（`PUT /api/governance/users/{id}`）：新增「编辑用户」Sheet（display_name、role=admin/member，表单 zod 行内校验）；成功后 invalidate 用户列表与详情
+- [x] 8.2 前端：用户列表 / 详情为 `disabled` 用户提供「重新启用」动作（PUT `status: "active"`，确认弹窗说明恢复登录但不自动恢复已停用 VK——需另行处理）；为 `pending/active` 用户保留 disable；危险动作说明：
   - disable：保留 VK，可重新启用
   - disable-vks：仅停用密钥，不可在此撤销
   - delete：硬删用户并级联停用其 VK，不可恢复
-- [ ] 8.3 前端：保留既有 `users-action-*` / `user-detail-*` testid，新增 edit/re-enable testid；复核 `ui/app/workspace/governance/users/**` 现有 vitest 用例并补充编辑/重新启用用例
-- [ ] 8.4 i18n：`en/`、`zh-CN/` 新增文案（`users.edit*` / `users.reEnable*` / 危险说明）；`npm run i18n:check`
+- [x] 8.3 前端：保留既有 `users-action-*` / `user-detail-*` testid，新增 edit/re-enable testid；复核 `ui/app/workspace/governance/users/**` 现有 vitest 用例并补充编辑/重新启用用例
+- [x] 8.4 i18n：`en/`、`zh-CN/` 新增文案（`users.edit*` / `users.reEnable*` / 危险说明）；`npm run i18n:check`
 
 **涉及文件**：
 - `ui/app/workspace/governance/users/views/usersTable.tsx`

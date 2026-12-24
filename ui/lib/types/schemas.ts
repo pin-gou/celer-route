@@ -1752,6 +1752,17 @@ export const memberPasswordFormSchema = z
 
 export type MemberPasswordFormSchema = z.infer<typeof memberPasswordFormSchema>;
 
+// Admin user edit (users list + detail): display name and role only. Email is
+// intentionally not editable (the invitation contract keys off it).
+export const adminEditUserFormSchema = z.object({
+	display_name: z.string().trim().max(100, t("governance-ui:users.edit.errors.displayNameTooLong")),
+	role: z.enum(["admin", "member"], {
+		message: t("governance-ui:users.edit.errors.roleInvalid"),
+	}),
+});
+
+export type AdminEditUserFormSchema = z.infer<typeof adminEditUserFormSchema>;
+
 // ── Key request forms (member apply sheets + admin decision dialog) ──────
 
 const parsePositiveAmount = (value: string | undefined): number | null => {

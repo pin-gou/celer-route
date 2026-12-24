@@ -11,12 +11,13 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { getErrorMessage, useDisableUserMutation, useDisableUserVksMutation, useGetUserQuery } from "@/lib/store";
+import { getErrorMessage, useDisableUserMutation, useDisableUserVksMutation, useGetUserQuery, useUpdateUserMutation } from "@/lib/store";
 import { Link, useParams } from "@tanstack/react-router";
-import { ArrowLeft, KeyRound, Loader2, ShieldOff } from "lucide-react";
+import { ArrowLeft, KeyRound, Loader2, Pencil, ShieldOff, UserCheck } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import EditUserSheet from "@/app/workspace/governance/users/views/editUserSheet";
 
 function statusVariant(status: "pending" | "active" | "disabled") {
 	switch (status) {
@@ -46,11 +47,14 @@ export default function UserDetailView() {
 
 	const [pendingDisable, setPendingDisable] = useState(false);
 	const [pendingDisableVks, setPendingDisableVks] = useState(false);
+	const [pendingReEnable, setPendingReEnable] = useState(false);
+	const [editOpen, setEditOpen] = useState(false);
 
 	const { data, isLoading, error } = useGetUserQuery(userId);
 
 	const [disableUser] = useDisableUserMutation();
 	const [disableUserVks] = useDisableUserVksMutation();
+	const [updateUser] = useUpdateUserMutation();
 
 	if (isLoading) {
 		return (
@@ -103,6 +107,16 @@ export default function UserDetailView() {
 		}
 	};
 
+	const onConfirmReEnable = async () => {
+		try {
+			await updateUser({ userID: user.id, body: { status: "active" } }).unwrap();
+			toast.success(t("users.reEnable.success", { email: user.email }));
+			setPendingReEnable(false);
+		} catch (e) {
+			toast.error(getErrorMessage(e));
+		}
+	};
+
 	return (
 		<div className="flex h-full flex-col gap-4 p-6" data-testid="user-detail-page">
 			<header className="flex flex-wrap items-end justify-between gap-3">
@@ -118,6 +132,9 @@ export default function UserDetailView() {
 					</div>
 				</div>
 				<div className="flex items-center gap-2">
+					<Button variant="outline" onClick={() => setEditOpen(true)} data-testid="user-detail-edit">
+						<Pencil className="mr-1 h-4 w-4" /> {t("users.userDetail.edit")}
+					</Button>
 					<Button
 						variant="outline"
 						onClick={() => setPendingDisableVks(true)}
@@ -126,9 +143,15 @@ export default function UserDetailView() {
 					>
 						<KeyRound className="mr-1 h-4 w-4" /> {t("users.userDetail.disableVks")}
 					</Button>
-					<Button variant="destructive" onClick={() => setPendingDisable(true)} disabled={isDisabled} data-testid="user-detail-disable">
-						<ShieldOff className="mr-1 h-4 w-4" /> {t("users.userDetail.disableUser")}
-					</Button>
+					{isDisabled ? (
+						<Button variant="default" onClick={() => setPendingReEnable(true)} data-testid="user-detail-reenable">
+							<UserCheck className="mr-1 h-4 w-4" /> {t("users.action_reenable")}
+						</Button>
+					) : (
+						<Button variant="destructive" onClick={() => setPendingDisable(true)} data-testid="user-detail-disable">
+							<ShieldOff className="mr-1 h-4 w-4" /> {t("users.userDetail.disableUser")}
+						</Button>
+					)}
 				</div>
 			</header>
 
@@ -259,6 +282,23 @@ export default function UserDetailView() {
 					</AlertDialogFooter>
 				</AlertDialogContent>
 			</AlertDialog>
+
+			<AlertDialog open={pendingReEnable} onOpenChange={setPendingReEnable}>
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>{t("users.reEnable.confirmTitle")}</AlertDialogTitle>
+						<AlertDialogDescription>{t("users.reEnable.confirmDesc", { email: user.email })}</AlertDialogDescription>
+					</AlertDialogHeader>
+					<AlertDialogFooter>
+						<AlertDialogCancel>{t("users.cancel")}</AlertDialogCancel>
+						<AlertDialogAction onClick={onConfirmReEnable} data-testid="user-detail-reenable-confirm">
+							{t("users.reEnable.confirm")}
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
+
+			<EditUserSheet user={user} open={editOpen} onOpenChange={setEditOpen} />
 		</div>
 	);
 }
