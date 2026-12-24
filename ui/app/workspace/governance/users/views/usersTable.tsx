@@ -386,6 +386,37 @@ export default function UsersTable() {
 							</Button>
 						)}
 					</div>
+					{resetToken &&
+						(() => {
+							const origin = typeof window !== "undefined" ? window.location.origin : "";
+							const fullLink = `${origin}/invite/${resetToken}`;
+							return (
+								<div className="space-y-2">
+									<p className="text-muted-foreground text-xs">{t("users.resetFullLinkLabel")}</p>
+									<div className="bg-muted flex items-center gap-2 rounded-sm p-3 font-mono text-xs">
+										<a
+											href={fullLink}
+											target="_blank"
+											rel="noreferrer"
+											className="text-primary flex-1 break-all underline-offset-2 hover:underline"
+											data-testid="users-reset-link-full"
+										>
+											{fullLink}
+										</a>
+										<Button
+											variant="ghost"
+											size="icon"
+											onClick={() => copy(fullLink)}
+											title={t("users.resetFullLinkCopy")}
+											aria-label={t("users.resetFullLinkCopy")}
+											data-testid="users-reset-link-copy"
+										>
+											<Copy className="h-4 w-4" />
+										</Button>
+									</div>
+								</div>
+							);
+						})()}
 					<DialogFooter>
 						<Button onClick={() => setResetToken(null)} data-testid="users-reset-token-close">
 							{t("users.close")}

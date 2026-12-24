@@ -17,11 +17,13 @@ const mocks = vi.hoisted(() => ({
 		refetch: vi.fn(),
 	},
 	accept: vi.fn(),
+	decline: vi.fn(),
 }));
 
 vi.mock("@/lib/store/apis", () => ({
 	useGetInvitationByTokenQuery: () => mocks.queryState,
 	useAcceptInvitationMutation: () => [mocks.accept, { isLoading: false }],
+	useDeclineInvitationMutation: () => [mocks.decline, { isLoading: false }],
 	getErrorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 
@@ -66,6 +68,7 @@ const pendingInvitation = {
 describe("InvitationAcceptView", () => {
 	beforeEach(() => {
 		mocks.accept.mockReset();
+		mocks.decline.mockReset();
 		mocks.queryState = {
 			data: undefined,
 			isLoading: false,
@@ -135,6 +138,34 @@ describe("InvitationAcceptView", () => {
 			expect(message).not.toContain("inviteAccept.");
 		});
 		expect(mocks.accept).not.toHaveBeenCalled();
+	});
+
+	it("declines a pending invitation and renders the declined terminal state", async () => {
+		mocks.queryState.data = pendingInvitation;
+		mocks.decline.mockReturnValue({
+			unwrap: () => Promise.resolve({ message: "Invitation declined" }),
+		});
+		render(<InvitationAcceptView token="tok-1" />);
+		fireEvent.click(screen.getByTestId("invite-accept-decline"));
+		await waitFor(() => {
+			expect(screen.getByTestId("invite-accept-failure")).toBeTruthy();
+		});
+		expect(screen.getByTestId("invite-accept-failure-title").textContent).toBe("inviteAccept.declinedTitle");
+		expect(screen.queryByTestId("invite-accept-form")).toBeNull();
+		expect(mocks.decline).toHaveBeenCalledWith("tok-1");
+	});
+
+	it("reloads the invitation when decline returns 410", async () => {
+		mocks.queryState.data = pendingInvitation;
+		mocks.decline.mockReturnValue({
+			unwrap: () => Promise.reject({ status: 410, message: "Invitation is no longer valid" }),
+		});
+		render(<InvitationAcceptView token="tok-1" />);
+		fireEvent.click(screen.getByTestId("invite-accept-decline"));
+		await waitFor(() => {
+			expect(mocks.queryState.refetch).toHaveBeenCalledTimes(1);
+		});
+		expect(screen.getByTestId("invite-accept-decline-error")).toBeTruthy();
 	});
 
 	it("accepts a valid submission and guides the user to /member", async () => {

@@ -569,6 +569,18 @@ type ConfigStore interface {
 	// Returns ErrInvitationNotFound / ErrInvitationNotUsable (both map to 410
 	// Gone at the handler layer) when the token is unknown or already spent.
 	AcceptInvitationTx(ctx context.Context, in AcceptInvitationInput) (*AcceptInvitationOutput, error)
+	// RotateInvitationToken re-issues a pending invitation link atomically:
+	// rotates the token, resets expires_at to now+DefaultInvitationTTL, keeps
+	// status pending, and bumps updated_at. The row is locked and re-validated
+	// inside the transaction so a concurrent accept/revoke cannot race. Returns
+	// ErrInvitationNotFound (404) when the row doesn't match teamID+invID, and
+	// ErrInvitationNotUsable (409) when the invitation is no longer pending.
+	RotateInvitationToken(ctx context.Context, teamID, invID string, now time.Time) (*tables.TableInvitation, error)
+	// DeclineInvitation marks a usable pending invitation as declined inside a
+	// transaction, under a row lock. Returns ErrInvitationNotFound or
+	// ErrInvitationNotUsable (both map to 410 Gone at the handler layer) when the
+	// token is unknown or already terminal/expired.
+	DeclineInvitation(ctx context.Context, token string, now time.Time) (*tables.TableInvitation, error)
 
 	// KeyRequest CRUD (Phase 2). Approval happens at the handler layer
 	// where admin manually creates the VK; the row here is just the audit

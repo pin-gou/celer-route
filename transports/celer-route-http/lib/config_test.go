@@ -1346,6 +1346,14 @@ func (m *MockConfigStore) AcceptInvitationTx(ctx context.Context, in configstore
 	return nil, configstore.ErrInvitationNotFound
 }
 
+func (m *MockConfigStore) RotateInvitationToken(ctx context.Context, teamID, invID string, now time.Time) (*tables.TableInvitation, error) {
+	return nil, configstore.ErrInvitationNotFound
+}
+
+func (m *MockConfigStore) DeclineInvitation(ctx context.Context, token string, now time.Time) (*tables.TableInvitation, error) {
+	return nil, configstore.ErrInvitationNotFound
+}
+
 func (m *MockConfigStore) ApplyReconciliationTx(ctx context.Context, row *tables.TableBillingReconciliation, correctedRows []tables.TableModelPricing) error {
 	return nil
 }

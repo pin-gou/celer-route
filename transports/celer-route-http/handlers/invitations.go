@@ -51,6 +51,7 @@ func (h *InvitationHandler) RegisterRoutes(r *router.Router, adminMW ...schemas.
 	r.POST("/api/governance/teams/{team_id}/invitations", lib.ChainMiddlewares(h.createInvitation, adminMW...))
 	r.GET("/api/governance/teams/{team_id}/invitations", lib.ChainMiddlewares(h.listInvitations, adminMW...))
 	r.POST("/api/governance/teams/{team_id}/invitations/{inv_id}/revoke", lib.ChainMiddlewares(h.revokeInvitation, adminMW...))
+	r.POST("/api/governance/teams/{team_id}/invitations/{inv_id}/resend", lib.ChainMiddlewares(h.resendInvitation, adminMW...))
 	// Batch C-D: team members listing, used by the /workspace/governance/teams/[id]
 	// detail page. The store-side ListTeamMembers already returns rows
 	// filtered by status (admin/user-management/spec §5.3); this handler is
@@ -69,6 +70,7 @@ func (h *InvitationHandler) RegisterRoutes(r *router.Router, adminMW ...schemas.
 	// still mount it explicitly here without any auth middleware.
 	r.GET("/api/invitations/{token}", h.getInvitationByToken)
 	r.POST("/api/invitations/{token}/accept", h.acceptInvitation)
+	r.POST("/api/invitations/{token}/decline", h.declineInvitation)
 }
 
 // createInvitation handles POST /api/governance/teams/:id/invitations.
@@ -205,6 +207,40 @@ func (h *InvitationHandler) revokeInvitation(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	SendJSON(ctx, map[string]any{"invitation": invitationView(inv)})
+}
+
+// resendInvitation handles
+// POST /api/governance/teams/{team_id}/invitations/{inv_id}/resend.
+//
+// Only pending invitations can be resent. The store rotates the token, resets
+// expires_at to now+7d, keeps status pending, and bumps updated_at inside one
+// locked transaction, so the old link stops working immediately. Non-pending
+// invitations return 409 Conflict; an unknown invitation/team pair is 404.
+func (h *InvitationHandler) resendInvitation(ctx *fasthttp.RequestCtx) {
+	teamID := ctx.UserValue("team_id").(string)
+	invID := ctx.UserValue("inv_id").(string)
+	if teamID == "" || invID == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "team_id and invitation id are required")
+		return
+	}
+	inv, err := h.store.RotateInvitationToken(ctx, teamID, invID, time.Now().UTC())
+	if err != nil {
+		switch {
+		case errors.Is(err, configstore.ErrInvitationNotFound):
+			SendError(ctx, fasthttp.StatusNotFound, "Invitation not found")
+		case errors.Is(err, configstore.ErrInvitationNotUsable):
+			SendError(ctx, fasthttp.StatusConflict, "Only pending invitations can be resent")
+		default:
+			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to resend invitation: %v", err))
+		}
+		return
+	}
+	logger.Info("Invitation resent: team=%s invitation=%s (operator=%s)", teamID, invID, h.adminUserIDFromContext(ctx))
+	SendJSON(ctx, map[string]any{
+		"token":      inv.Token,
+		"link":       "/invite/" + inv.Token,
+		"expires_at": inv.ExpiresAt.UTC().Format(time.RFC3339),
+	})
 }
 
 // listTeamMembers handles GET /api/governance/teams/:team_id/members.
@@ -569,6 +605,30 @@ func (h *InvitationHandler) acceptInvitation(ctx *fasthttp.RequestCtx) {
 		"user":    memberUserView(result.User),
 		"team_id": result.Invitation.TeamID,
 	}, fasthttp.StatusCreated)
+}
+
+// declineInvitation handles POST /api/invitations/:token/decline. Public
+// (unauthenticated) like GET/accept: the token is the proof of authorization.
+// Only a usable pending invitation can be declined (200); unknown, expired, or
+// already-terminal tokens all map to 410 Gone so token validity is not an
+// oracle, and a repeat decline can never overwrite a terminal state.
+func (h *InvitationHandler) declineInvitation(ctx *fasthttp.RequestCtx) {
+	token := ctx.UserValue("token").(string)
+	if token == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "token is required")
+		return
+	}
+	if _, err := h.store.DeclineInvitation(ctx, token, time.Now().UTC()); err != nil {
+		switch {
+		case errors.Is(err, configstore.ErrInvitationNotFound),
+			errors.Is(err, configstore.ErrInvitationNotUsable):
+			SendError(ctx, fasthttp.StatusGone, "Invitation is no longer valid")
+		default:
+			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to decline invitation: %v", err))
+		}
+		return
+	}
+	SendJSON(ctx, map[string]any{"message": "Invitation declined"})
 }
 
 // invitationView is the admin-facing JSON shape. We expose token here

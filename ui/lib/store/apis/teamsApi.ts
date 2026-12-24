@@ -28,7 +28,7 @@ export interface TeamInvitation {
 	team_id: string;
 	email: string;
 	role_in_team: string;
-	status: "pending" | "accepted" | "revoked" | "expired";
+	status: "pending" | "accepted" | "declined" | "revoked" | "expired";
 	token?: string;
 	expires_at: string;
 	created_at: string;
@@ -52,6 +52,12 @@ export interface CreateTeamInvitationResponse {
 	invitation: TeamInvitation;
 	link: string;
 	token: string;
+}
+
+export interface ResendTeamInvitationResponse {
+	token: string;
+	link: string;
+	expires_at: string;
 }
 
 export const teamsApi = baseApi.injectEndpoints({
@@ -91,6 +97,17 @@ export const teamsApi = baseApi.injectEndpoints({
 			invalidatesTags: (_r, _e, { teamID }) => [{ type: "TeamInvitations", id: teamID }],
 		}),
 
+		// POST .../invitations/{inv_id}/resend. Only pending invitations can be
+		// resent (409 otherwise); the backend rotates the token and resets expiry
+		// to now + 7d, so the list must refetch to show the new token/expiry.
+		resendTeamInvitation: builder.mutation<ResendTeamInvitationResponse, { teamID: string; invitationID: string }>({
+			query: ({ teamID, invitationID }) => ({
+				url: `/governance/teams/${encodeURIComponent(teamID)}/invitations/${encodeURIComponent(invitationID)}/resend`,
+				method: "POST",
+			}),
+			invalidatesTags: (_r, _e, { teamID }) => [{ type: "TeamInvitations", id: teamID }],
+		}),
+
 		// PUT .../members/{user_id}. The backend rejects `owner` with 400, so the
 		// type narrows to the two accepted roles.
 		updateTeamMemberRole: builder.mutation<
@@ -123,6 +140,7 @@ export const {
 	useListTeamInvitationsQuery,
 	useCreateTeamInvitationMutation,
 	useRevokeTeamInvitationMutation,
+	useResendTeamInvitationMutation,
 	useUpdateTeamMemberRoleMutation,
 	useRemoveTeamMemberMutation,
 } = teamsApi;

@@ -6922,6 +6922,84 @@ func (s *RDBConfigStore) AcceptInvitationTx(ctx context.Context, in AcceptInvita
 	return &out, nil
 }
 
+// RotateInvitationToken re-issues a pending invitation link atomically. The
+// row is locked FOR UPDATE on Postgres and re-validated inside the
+// transaction so a concurrent accept/revoke cannot leave the rotation racing
+// against a terminal transition. Only pending invitations are eligible; the
+// caller maps ErrInvitationNotUsable to 409 Conflict.
+func (s *RDBConfigStore) RotateInvitationToken(ctx context.Context, teamID, invID string, now time.Time) (*tables.TableInvitation, error) {
+	if strings.TrimSpace(teamID) == "" || strings.TrimSpace(invID) == "" {
+		return nil, ErrInvitationNotFound
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var out tables.TableInvitation
+	err := s.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var inv tables.TableInvitation
+		err := dbForUpdate(tx).First(&inv, "id = ? AND team_id = ?", invID, teamID).Error
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrInvitationNotFound
+			}
+			return err
+		}
+		if inv.Status != tables.InvitationStatusPending {
+			return ErrInvitationNotUsable
+		}
+		inv.Token = uuid.New().String()
+		inv.Status = tables.InvitationStatusPending
+		inv.ExpiresAt = now.Add(tables.DefaultInvitationTTL)
+		inv.UpdatedAt = now
+		if err := tx.Save(&inv).Error; err != nil {
+			return err
+		}
+		out = inv
+		return nil
+	})
+	if err != nil {
+		return nil, s.parseGormError(err)
+	}
+	return &out, nil
+}
+
+// DeclineInvitation moves a usable pending invitation to declined atomically.
+// Unknown tokens and already-terminal/expired rows both return sentinel errors
+// the handler maps to 410 Gone so token validity is not an oracle.
+func (s *RDBConfigStore) DeclineInvitation(ctx context.Context, token string, now time.Time) (*tables.TableInvitation, error) {
+	if strings.TrimSpace(token) == "" {
+		return nil, ErrInvitationNotFound
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var out tables.TableInvitation
+	err := s.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var inv tables.TableInvitation
+		err := dbForUpdate(tx).First(&inv, "token = ?", token).Error
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrInvitationNotFound
+			}
+			return err
+		}
+		if !inv.IsUsable(now) {
+			return ErrInvitationNotUsable
+		}
+		inv.MarkDeclined()
+		inv.UpdatedAt = now
+		if err := tx.Save(&inv).Error; err != nil {
+			return err
+		}
+		out = inv
+		return nil
+	})
+	if err != nil {
+		return nil, s.parseGormError(err)
+	}
+	return &out, nil
+}
+
 // CreateKeyRequest inserts a new key_requests row. Status defaults to
 // 'pending' on insert; the BeforeSave hook enforces the kind enum.
 func (s *RDBConfigStore) CreateKeyRequest(ctx context.Context, req *tables.TableKeyRequest) error {

@@ -131,6 +131,47 @@ func (f *fakeInvitationStore) GetInvitationByToken(_ context.Context, token stri
 	return &cp, nil
 }
 
+func (f *fakeInvitationStore) RotateInvitationToken(_ context.Context, teamID, invID string, now time.Time) (*tables.TableInvitation, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("RotateInvitationToken")
+	for token, inv := range f.invitations {
+		if inv.ID != invID || inv.TeamID != teamID {
+			continue
+		}
+		if inv.Status != tables.InvitationStatusPending {
+			return nil, configstore.ErrInvitationNotUsable
+		}
+		delete(f.invitations, token)
+		inv.Token = "tok-rotated-" + invID
+		inv.Status = tables.InvitationStatusPending
+		inv.ExpiresAt = now.Add(tables.DefaultInvitationTTL)
+		inv.UpdatedAt = now
+		cp := *inv
+		f.invitations[cp.Token] = &cp
+		ret := cp
+		return &ret, nil
+	}
+	return nil, configstore.ErrInvitationNotFound
+}
+
+func (f *fakeInvitationStore) DeclineInvitation(_ context.Context, token string, now time.Time) (*tables.TableInvitation, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("DeclineInvitation")
+	inv, ok := f.invitations[token]
+	if !ok {
+		return nil, configstore.ErrInvitationNotFound
+	}
+	if !inv.IsUsable(now) {
+		return nil, configstore.ErrInvitationNotUsable
+	}
+	inv.MarkDeclined()
+	inv.UpdatedAt = now
+	cp := *inv
+	return &cp, nil
+}
+
 func (f *fakeInvitationStore) GetUserByEmail(_ context.Context, email string) (*tables.TableUser, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1001,5 +1042,169 @@ func TestRemoveTeamMember_IdempotentAndUnknownMember(t *testing.T) {
 	h.removeTeamMember(ctx)
 	if ctx.Response.StatusCode() != fasthttp.StatusNotFound {
 		t.Fatalf("unknown team: want 404, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+}
+
+// --- Phase 2.1/2.2: resend + decline handlers ------------------------------
+
+func resendCtx(teamID, invID string) *fasthttp.RequestCtx {
+	ctx := &fasthttp.RequestCtx{}
+	ctx.SetUserValue("team_id", teamID)
+	ctx.SetUserValue("inv_id", invID)
+	return ctx
+}
+
+func TestResendInvitationRotatesTokenAndExtendsExpiry(t *testing.T) {
+	SetLogger(&mockLogger{})
+	store := newFakeInvitationStore()
+	inv := usableInvitation("tok-resend-old", "team-7", "alice@example.com")
+	store.seedInvitation(inv)
+
+	h := &InvitationHandler{store: store}
+	ctx := resendCtx("team-7", inv.ID)
+	h.resendInvitation(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	var resp struct {
+		Token     string `json:"token"`
+		Link      string `json:"link"`
+		ExpiresAt string `json:"expires_at"`
+	}
+	if err := json.Unmarshal(ctx.Response.Body(), &resp); err != nil {
+		t.Fatalf("decode response: %v (body=%s)", err, ctx.Response.Body())
+	}
+	if resp.Token == "" || resp.Token == "tok-resend-old" {
+		t.Fatalf("token must rotate, got %q", resp.Token)
+	}
+	if resp.Link != "/invite/"+resp.Token {
+		t.Fatalf("link got %q, want /invite/%s", resp.Link, resp.Token)
+	}
+	if resp.ExpiresAt == "" {
+		t.Fatalf("expires_at missing")
+	}
+	if got := store.invitationByToken("tok-resend-old"); got != nil {
+		t.Fatalf("old token must stop resolving after resend")
+	}
+	updated := store.invitationByToken(resp.Token)
+	if updated == nil {
+		t.Fatalf("new token must resolve")
+	}
+	if updated.Status != tables.InvitationStatusPending {
+		t.Fatalf("status got %q, want pending", updated.Status)
+	}
+	if !updated.IsUsable(time.Now().UTC()) {
+		t.Fatalf("resent invitation must be usable")
+	}
+	if !store.called("RotateInvitationToken") {
+		t.Fatalf("handler must delegate rotation to the store transaction")
+	}
+}
+
+func TestResendInvitationConflictForNonPending(t *testing.T) {
+	SetLogger(&mockLogger{})
+	statuses := []string{
+		tables.InvitationStatusAccepted,
+		tables.InvitationStatusRevoked,
+		tables.InvitationStatusDeclined,
+		tables.InvitationStatusExpired,
+	}
+	for _, status := range statuses {
+		t.Run(status, func(t *testing.T) {
+			store := newFakeInvitationStore()
+			inv := usableInvitation("tok-resend-"+status, "team-7", status+"@example.com")
+			inv.Status = status
+			store.seedInvitation(inv)
+
+			h := &InvitationHandler{store: store}
+			ctx := resendCtx("team-7", inv.ID)
+			h.resendInvitation(ctx)
+			if ctx.Response.StatusCode() != fasthttp.StatusConflict {
+				t.Fatalf("want 409 for %s, got %d (body=%s)", status, ctx.Response.StatusCode(), ctx.Response.Body())
+			}
+			if got := store.invitationByToken("tok-resend-" + status); got == nil || got.Token != "tok-resend-"+status {
+				t.Fatalf("rejected resend must not rotate the token")
+			}
+		})
+	}
+}
+
+func TestResendInvitationNotFound(t *testing.T) {
+	SetLogger(&mockLogger{})
+	store := newFakeInvitationStore()
+	h := &InvitationHandler{store: store}
+
+	ctx := resendCtx("team-7", "missing-inv")
+	h.resendInvitation(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusNotFound {
+		t.Fatalf("want 404, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+}
+
+func TestDeclineInvitationHappyPath(t *testing.T) {
+	store := newFakeInvitationStore()
+	store.seedInvitation(usableInvitation("tok-decline-ok", "team-7", "bob@example.com"))
+
+	h := &InvitationHandler{store: store}
+	ctx := invitationLookupCtx("tok-decline-ok")
+	h.declineInvitation(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	inv := store.invitationByToken("tok-decline-ok")
+	if inv == nil || inv.Status != tables.InvitationStatusDeclined {
+		t.Fatalf("invitation must be declined, got %+v", inv)
+	}
+
+	// A second decline is a terminal-state 410.
+	ctx = invitationLookupCtx("tok-decline-ok")
+	h.declineInvitation(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusGone {
+		t.Fatalf("repeat decline: want 410, got %d", ctx.Response.StatusCode())
+	}
+}
+
+func TestDeclineInvitationGoneForTerminalAndExpired(t *testing.T) {
+	cases := []struct {
+		name      string
+		status    string
+		expiresAt time.Time
+	}{
+		{"accepted", tables.InvitationStatusAccepted, time.Now().UTC().Add(time.Hour)},
+		{"revoked", tables.InvitationStatusRevoked, time.Now().UTC().Add(time.Hour)},
+		{"declined", tables.InvitationStatusDeclined, time.Now().UTC().Add(time.Hour)},
+		{"expired", tables.InvitationStatusExpired, time.Now().UTC().Add(time.Hour)},
+		{"pending but past expiry", tables.InvitationStatusPending, time.Now().UTC().Add(-time.Hour)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newFakeInvitationStore()
+			inv := usableInvitation("tok-decline-state", "team-7", "carl@example.com")
+			inv.Status = tc.status
+			inv.ExpiresAt = tc.expiresAt
+			store.seedInvitation(inv)
+
+			h := &InvitationHandler{store: store}
+			ctx := invitationLookupCtx("tok-decline-state")
+			h.declineInvitation(ctx)
+			if ctx.Response.StatusCode() != fasthttp.StatusGone {
+				t.Fatalf("want 410 for %s, got %d (body=%s)", tc.name, ctx.Response.StatusCode(), ctx.Response.Body())
+			}
+			if got := store.invitationByToken("tok-decline-state"); got.Status != tc.status {
+				t.Fatalf("rejected decline must not overwrite status: got %q want %q", got.Status, tc.status)
+			}
+		})
+	}
+}
+
+func TestDeclineInvitationUnknownTokenGone(t *testing.T) {
+	store := newFakeInvitationStore()
+	h := &InvitationHandler{store: store}
+	ctx := invitationLookupCtx("tok-decline-missing")
+	h.declineInvitation(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusGone {
+		t.Fatalf("want 410, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
 	}
 }

@@ -157,14 +157,14 @@
 
 ### Phase 2：邀请生命周期补齐——重发、拒绝、完整链接与再次复制（P1）
 
-- [ ] 2.1 后端：新增 `POST /api/governance/teams/{team_id}/invitations/{inv_id}/resend`（仅 pending 可重发：轮换 token、`expires_at = now + 7d`、状态保持 pending，返回 `{token, link, expires_at}`；其它状态返回 409）
-- [ ] 2.2 后端：新增公共 `POST /api/invitations/{token}/decline`（仅 pending 可拒绝 → status=declined，返回 200；已终态返回 410）；补 handler + store 测试
-- [ ] 2.3 后端：补 `ConfigStore` 层方法（如 `RotateInvitationToken` / `DeclineInvitation`）与对应测试（`framework/configstore/invitation_test.go` 等），保持在事务内完成锁 + 校验
-- [ ] 2.4 前端：邀请接受页增加「拒绝邀请」按钮（调用 decline，成功后展示已拒绝态）；失败处理与现有 410 态一致
-- [ ] 2.5 前端：邀请成功卡片展示完整可点击 URL（`window.location.origin + "/invite/" + token`）与「复制完整链接」按钮；**保留**既有 `team-members-invite-token` / `-copy` testid，新增 `team-members-invite-link-full` / `-copy`
-- [ ] 2.6 前端：邀请列表的 pending 行增加「复制链接」与「重新生成链接」动作（复用 `invitationsApi` 新 hook），重发成功 toast + 刷新列表；角色列同步本地化（`teams.role_*`）
-- [ ] 2.7 前端：管理员重置密码弹窗展示完整 `/invite/<token>` 链接与复制完整链接按钮（保留 `users-reset-token-copy`，新增 `users-reset-link-copy`）
-- [ ] 2.8 i18n：`en/`、`zh-CN/` 补齐重发/拒绝/复制链接文案
+- [x] 2.1 后端：新增 `POST /api/governance/teams/{team_id}/invitations/{inv_id}/resend`（仅 pending 可重发：轮换 token、`expires_at = now + 7d`、状态保持 pending，返回 `{token, link, expires_at}`；其它状态返回 409）
+- [x] 2.2 后端：新增公共 `POST /api/invitations/{token}/decline`（仅 pending 可拒绝 → status=declined，返回 200；已终态返回 410）；补 handler + store 测试
+- [x] 2.3 后端：补 `ConfigStore` 层方法（如 `RotateInvitationToken` / `DeclineInvitation`）与对应测试（`framework/configstore/invitation_test.go` 等），保持在事务内完成锁 + 校验
+- [x] 2.4 前端：邀请接受页增加「拒绝邀请」按钮（调用 decline，成功后展示已拒绝态）；失败处理与现有 410 态一致
+- [x] 2.5 前端：邀请成功卡片展示完整可点击 URL（`window.location.origin + "/invite/" + token`）与「复制完整链接」按钮；**保留**既有 `team-members-invite-token` / `-copy` testid，新增 `team-members-invite-link-full` / `-copy`
+- [x] 2.6 前端：邀请列表的 pending 行增加「复制链接」与「重新生成链接」动作（复用 `invitationsApi` 新 hook），重发成功 toast + 刷新列表；角色列同步本地化（`teams.role_*`）
+- [x] 2.7 前端：管理员重置密码弹窗展示完整 `/invite/<token>` 链接与复制完整链接按钮（保留 `users-reset-token-copy`，新增 `users-reset-link-copy`）
+- [x] 2.8 i18n：`en/`、`zh-CN/` 补齐重发/拒绝/复制链接文案
 
 **涉及文件**：
 - `transports/celer-route-http/handlers/invitations.go`、`invitations_test.go`

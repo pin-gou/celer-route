@@ -31,6 +31,7 @@ import {
 	useListTeamInvitationsQuery,
 	useListTeamMembersQuery,
 	useRemoveTeamMemberMutation,
+	useResendTeamInvitationMutation,
 	useRevokeTeamInvitationMutation,
 	useUpdateTeamMemberRoleMutation,
 } from "@/lib/store";
@@ -45,6 +46,7 @@ import {
 	Loader2,
 	MoreHorizontal,
 	Plus,
+	RefreshCw,
 	Shield,
 	Trash2,
 	UserMinus,
@@ -66,12 +68,13 @@ import MemberQuotaSheet from "./memberQuotaSheet";
 export default function TeamMembersView() {
 	const { teamId } = useParams({ from: "/workspace/governance/teams/$teamId/members" });
 	const { t } = useTranslation("governance-ui");
-	const { copy } = useCopyToClipboard();
+	const { copy } = useCopyToClipboard({ successMessage: t("teams.inviteLinkCopied") });
 
 	const [inviteSheetOpen, setInviteSheetOpen] = useState(false);
 	const [pendingRevoke, setPendingRevoke] = useState<string | null>(null);
 	const [inviteLink, setInviteLink] = useState<{ token: string; link: string; email: string } | null>(null);
 	const [quotaMember, setQuotaMember] = useState<TeamMember | null>(null);
+	const [resendingID, setResendingID] = useState<string | null>(null);
 
 	const { data: teamResp, isLoading: teamLoading, error: teamError } = useGetTeamQuery(teamId);
 	const team = teamResp?.team;
@@ -85,6 +88,7 @@ export default function TeamMembersView() {
 
 	const [createTeamInvitation, { isLoading: isCreatingInvite }] = useCreateTeamInvitationMutation();
 	const [revokeTeamInvitation] = useRevokeTeamInvitationMutation();
+	const [resendTeamInvitation] = useResendTeamInvitationMutation();
 
 	const members = membersData?.members ?? [];
 	const invitations = invitationsData?.invitations ?? [];
@@ -107,6 +111,24 @@ export default function TeamMembersView() {
 			setPendingRevoke(null);
 		} catch (e) {
 			toast.error(getErrorMessage(e));
+		}
+	};
+
+	const copyInvitationLink = (token?: string) => {
+		if (!token) return;
+		const origin = typeof window !== "undefined" ? window.location.origin : "";
+		copy(`${origin}/invite/${token}`);
+	};
+
+	const onResend = async (invitationID: string) => {
+		setResendingID(invitationID);
+		try {
+			await resendTeamInvitation({ teamID: teamId, invitationID }).unwrap();
+			toast.success(t("teams.inviteResent"));
+		} catch (e) {
+			toast.error(getErrorMessage(e));
+		} finally {
+			setResendingID(null);
 		}
 	};
 
@@ -253,7 +275,9 @@ export default function TeamMembersView() {
 								invitations.map((inv) => (
 									<TableRow key={inv.id} data-testid={`team-invitation-${inv.id}`}>
 										<TableCell className="font-mono text-xs">{inv.email}</TableCell>
-										<TableCell>{inv.role_in_team}</TableCell>
+										<TableCell>
+											<Badge variant="outline">{t(`teams.role_${inv.role_in_team}`, { defaultValue: inv.role_in_team })}</Badge>
+										</TableCell>
 										<TableCell>
 											<Badge variant={inv.status === "pending" ? "default" : inv.status === "accepted" ? "secondary" : "outline"}>
 												{t(`teams.inviteStatus_${inv.status}`)}
@@ -262,14 +286,40 @@ export default function TeamMembersView() {
 										<TableCell className="text-muted-foreground text-xs">{new Date(inv.expires_at).toLocaleString()}</TableCell>
 										<TableCell className="text-right">
 											{inv.status === "pending" && (
-												<Button
-													variant="ghost"
-													size="icon"
-													onClick={() => setPendingRevoke(inv.id)}
-													data-testid={`team-invitation-revoke-${inv.id}`}
-												>
-													<Trash2 className="h-4 w-4" />
-												</Button>
+												<div className="flex items-center justify-end gap-1">
+													<Button
+														variant="ghost"
+														size="icon"
+														disabled={!inv.token}
+														title={t("teams.copyLink")}
+														aria-label={t("teams.copyLink")}
+														onClick={() => copyInvitationLink(inv.token)}
+														data-testid={`team-invitation-copy-${inv.id}`}
+													>
+														<CopyGlyph className="h-4 w-4" />
+													</Button>
+													<Button
+														variant="ghost"
+														size="icon"
+														disabled={resendingID === inv.id}
+														title={t("teams.resendLink")}
+														aria-label={t("teams.resendLink")}
+														onClick={() => onResend(inv.id)}
+														data-testid={`team-invitation-resend-${inv.id}`}
+													>
+														{resendingID === inv.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+													</Button>
+													<Button
+														variant="ghost"
+														size="icon"
+														title={t("teams.confirmRevoke")}
+														aria-label={t("teams.confirmRevoke")}
+														onClick={() => setPendingRevoke(inv.id)}
+														data-testid={`team-invitation-revoke-${inv.id}`}
+													>
+														<Trash2 className="h-4 w-4" />
+													</Button>
+												</div>
 											)}
 										</TableCell>
 									</TableRow>
@@ -303,7 +353,7 @@ export default function TeamMembersView() {
 						<CardTitle className="text-base">{t("teams.inviteLinkTitle", { email: inviteLink.email })}</CardTitle>
 						<CardDescription>{t("teams.inviteLinkDesc")}</CardDescription>
 					</CardHeader>
-					<CardContent>
+					<CardContent className="space-y-3">
 						<div className="bg-muted flex items-center gap-2 rounded-sm p-3 font-mono text-xs">
 							<code className="flex-1 break-all" data-testid="team-members-invite-token">
 								{inviteLink.token}
@@ -312,7 +362,36 @@ export default function TeamMembersView() {
 								<CopyGlyph className="h-4 w-4" />
 							</Button>
 						</div>
-						<p className="text-muted-foreground mt-2 text-xs">{t("teams.inviteLinkUrl", { link: inviteLink.link })}</p>
+						{(() => {
+							const origin = typeof window !== "undefined" ? window.location.origin : "";
+							const fullLink = `${origin}${inviteLink.link}`;
+							return (
+								<div className="space-y-2">
+									<p className="text-muted-foreground text-xs">{t("teams.inviteLinkUrl", { link: inviteLink.link })}</p>
+									<div className="bg-muted flex items-center gap-2 rounded-sm p-3 font-mono text-xs">
+										<a
+											href={fullLink}
+											target="_blank"
+											rel="noreferrer"
+											className="text-primary flex-1 break-all underline-offset-2 hover:underline"
+											data-testid="team-members-invite-link-full"
+										>
+											{fullLink}
+										</a>
+										<Button
+											variant="ghost"
+											size="icon"
+											onClick={() => copy(fullLink)}
+											title={t("teams.copyFullLink")}
+											aria-label={t("teams.copyFullLink")}
+											data-testid="team-members-invite-link-copy"
+										>
+											<CopyGlyph className="h-4 w-4" />
+										</Button>
+									</div>
+								</div>
+							);
+						})()}
 					</CardContent>
 				</Card>
 			)}

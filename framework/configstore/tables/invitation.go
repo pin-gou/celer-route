@@ -121,3 +121,8 @@ func (i *TableInvitation) MarkAccepted(now time.Time) {
 func (i *TableInvitation) MarkRevoked() {
 	i.Status = InvitationStatusRevoked
 }
+
+// MarkDeclined flips the row to declined. Same caveat as MarkAccepted.
+func (i *TableInvitation) MarkDeclined() {
+	i.Status = InvitationStatusDeclined
+}

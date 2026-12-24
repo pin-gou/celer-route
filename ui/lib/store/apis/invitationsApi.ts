@@ -1,6 +1,6 @@
 import { baseApi } from "./baseApi";
 
-// Public invitation-accept surface for /invite/$token. Both endpoints are
+// Public invitation-accept surface for /invite/$token. All endpoints are
 // unauthenticated: the token in the path is the proof of authorization, and
 // the accept page must work before the invitee has any session.
 
@@ -38,6 +38,10 @@ export interface AcceptInvitationResponse {
 	team_id: string;
 }
 
+export interface DeclineInvitationResponse {
+	message: string;
+}
+
 export const invitationsApi = baseApi.injectEndpoints({
 	overrideExisting: false,
 	endpoints: (builder) => ({
@@ -55,7 +59,14 @@ export const invitationsApi = baseApi.injectEndpoints({
 				body,
 			}),
 		}),
+
+		declineInvitation: builder.mutation<DeclineInvitationResponse, string>({
+			query: (token) => ({
+				url: `/invitations/${encodeURIComponent(token)}/decline`,
+				method: "POST",
+			}),
+		}),
 	}),
 });
 
-export const { useGetInvitationByTokenQuery, useAcceptInvitationMutation } = invitationsApi;
+export const { useGetInvitationByTokenQuery, useAcceptInvitationMutation, useDeclineInvitationMutation } = invitationsApi;

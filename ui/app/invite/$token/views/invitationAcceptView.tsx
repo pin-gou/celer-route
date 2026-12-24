@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useBranding } from "@/lib/hooks/useBranding";
-import { getErrorMessage, useAcceptInvitationMutation, useGetInvitationByTokenQuery } from "@/lib/store/apis";
+import { getErrorMessage, useAcceptInvitationMutation, useDeclineInvitationMutation, useGetInvitationByTokenQuery } from "@/lib/store/apis";
 import { InviteAcceptFormSchema, inviteAcceptFormSchema } from "@/lib/types/schemas";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Eye, EyeOff } from "lucide-react";
@@ -82,11 +82,14 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 	const [mounted, setMounted] = useState(false);
 	const [showPassword, setShowPassword] = useState(false);
 	const [submitError, setSubmitError] = useState("");
+	const [declineError, setDeclineError] = useState("");
 	const [acceptedEmail, setAcceptedEmail] = useState<string | null>(null);
 	const [hasAccepted, setHasAccepted] = useState(false);
+	const [hasDeclined, setHasDeclined] = useState(false);
 
 	const { data, isLoading, isFetching, isError, error, refetch } = useGetInvitationByTokenQuery(token);
 	const [acceptInvitation, { isLoading: isAccepting }] = useAcceptInvitationMutation();
+	const [declineInvitation, { isLoading: isDeclining }] = useDeclineInvitationMutation();
 
 	const {
 		register,
@@ -121,13 +124,31 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 		}
 	};
 
+	const onDecline = async () => {
+		setDeclineError("");
+		try {
+			await declineInvitation(token).unwrap();
+			setHasDeclined(true);
+		} catch (err) {
+			if (errorStatus(err) === 410) {
+				// Terminal already (accepted/revoked/expired/declined): mirror the
+				// existing 410 semantics by reloading the invitation so the page
+				// renders the precise terminal state instead of a stale form.
+				setDeclineError(getErrorMessage(err));
+				refetch();
+			} else {
+				setDeclineError(getErrorMessage(err));
+			}
+		}
+	};
+
 	const invitation = data?.invitation;
 	const failureReason = failureReasonFor(invitation?.status);
-	const showFailure = !hasAccepted && !!data && (!data.usable || invitation?.status !== "pending");
-	const showNetworkError = !hasAccepted && isError && isNetworkError(error);
-	const showLookupError = !hasAccepted && isError && !isNetworkError(error);
-	const showLoading = !hasAccepted && isLoading;
-	const showForm = !hasAccepted && !!data?.usable && invitation?.status === "pending";
+	const showFailure = !hasAccepted && !hasDeclined && !!data && (!data.usable || invitation?.status !== "pending");
+	const showNetworkError = !hasAccepted && !hasDeclined && isError && isNetworkError(error);
+	const showLookupError = !hasAccepted && !hasDeclined && isError && !isNetworkError(error);
+	const showLoading = !hasAccepted && !hasDeclined && isLoading;
+	const showForm = !hasAccepted && !hasDeclined && !!data?.usable && invitation?.status === "pending";
 
 	const roleKey =
 		invitation?.role_in_team === "admin" ? "teams.role_admin" : invitation?.role_in_team === "member" ? "teams.role_member" : null;
@@ -208,6 +229,17 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 						</div>
 					)}
 
+					{hasDeclined && (
+						<div className="space-y-2 text-center" data-testid="invite-accept-failure">
+							<h1 className="text-foreground text-lg font-semibold" data-testid="invite-accept-failure-title">
+								{t("inviteAccept.declinedTitle")}
+							</h1>
+							<p className="text-muted-foreground text-sm" data-testid="invite-accept-failure-desc">
+								{t("inviteAccept.declinedDesc")}
+							</p>
+						</div>
+					)}
+
 					{showFailure &&
 						(() => {
 							const copy = selectFailureCopy(t, failureReason);
@@ -257,6 +289,11 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 								{submitError && (
 									<div className="bg-destructive/10 text-destructive rounded-sm p-3 text-sm" data-testid="invite-accept-submit-error">
 										{submitError}
+									</div>
+								)}
+								{declineError && (
+									<div className="bg-destructive/10 text-destructive rounded-sm p-3 text-sm" data-testid="invite-accept-decline-error">
+										{declineError}
 									</div>
 								)}
 
@@ -340,10 +377,21 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 									type="submit"
 									className="h-9 w-full text-sm"
 									isLoading={isAccepting}
-									disabled={isAccepting}
+									disabled={isAccepting || isDeclining}
 									data-testid="invite-accept-submit"
 								>
 									{isAccepting ? t("inviteAccept.submitting") : t("inviteAccept.submit")}
+								</Button>
+								<Button
+									type="button"
+									variant="outline"
+									className="h-9 w-full text-sm"
+									isLoading={isDeclining}
+									disabled={isAccepting || isDeclining}
+									onClick={onDecline}
+									data-testid="invite-accept-decline"
+								>
+									{isDeclining ? t("inviteAccept.declining") : t("inviteAccept.decline")}
 								</Button>
 							</form>
 						</>
