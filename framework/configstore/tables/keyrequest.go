@@ -44,6 +44,7 @@ type TableKeyRequest struct {
 	Purpose          string     `gorm:"type:varchar(500);not null" json:"purpose"`
 	RequestedModels  *string    `gorm:"type:text" json:"requested_models,omitempty"`
 	BudgetLimit      *float64   `gorm:"type:decimal(20,6)" json:"budget_limit,omitempty"`
+	ResetDuration    *string    `gorm:"type:varchar(50)" json:"reset_duration,omitempty"`
 	Status           string     `gorm:"type:varchar(20);default:'pending';index" json:"status"`
 	ApprovedByUserID *string    `gorm:"type:varchar(255);index" json:"approved_by_user_id,omitempty"`
 	DecisionNote     *string    `gorm:"type:varchar(1000)" json:"decision_note,omitempty"`

@@ -92,6 +92,7 @@ func (h *KeyRequestHandler) submit(ctx *fasthttp.RequestCtx) {
 		TeamID          string   `json:"team_id"`
 		RequestedModels []string `json:"requested_models,omitempty"`
 		BudgetLimit     *float64 `json:"budget_limit,omitempty"`
+		ResetDuration   string   `json:"reset_duration,omitempty"`
 	}{}
 	if err := json.Unmarshal(ctx.PostBody(), &payload); err != nil {
 		SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
@@ -107,6 +108,16 @@ func (h *KeyRequestHandler) submit(ctx *fasthttp.RequestCtx) {
 	default:
 		SendError(ctx, fasthttp.StatusBadRequest, "kind must be join_team, extend_quota, or add_vk")
 		return
+	}
+	// reset_duration is optional and additive. When provided it must parse to a
+	// positive duration using the same grammar as budget reset windows; an empty
+	// or whitespace-only value is treated as "not provided" (stored as NULL).
+	resetDuration := strings.TrimSpace(payload.ResetDuration)
+	if resetDuration != "" {
+		if d, err := tables.ParseDuration(resetDuration); err != nil || d <= 0 {
+			SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("invalid reset_duration (must be a positive duration): %s", resetDuration))
+			return
+		}
 	}
 
 	// Authorization gate: confirm the caller's membership state matches
@@ -161,6 +172,9 @@ func (h *KeyRequestHandler) submit(ctx *fasthttp.RequestCtx) {
 	}
 	if payload.BudgetLimit != nil {
 		req.BudgetLimit = payload.BudgetLimit
+	}
+	if resetDuration != "" {
+		req.ResetDuration = &resetDuration
 	}
 	if err := h.store.CreateKeyRequest(ctx, req); err != nil {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to create key request: %v", err))
@@ -594,6 +608,7 @@ func keyRequestView(r *tables.TableKeyRequest, teamName string) map[string]any {
 		"purpose":             r.Purpose,
 		"requested_models":    models,
 		"budget_limit":        r.BudgetLimit,
+		"reset_duration":      r.ResetDuration,
 		"status":              r.Status,
 		"approved_by_user_id": r.ApprovedByUserID,
 		"decision_note":       r.DecisionNote,

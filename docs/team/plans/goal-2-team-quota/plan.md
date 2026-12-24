@@ -125,11 +125,11 @@
 
 ### Phase 1：extend_quota 后端——`reset_duration` 存储与 additive API（P0 · R1 后端）
 
-- [ ] 1.1 **red before green**：先补/改测试——`framework/configstore` 迁移测试验证 `key_requests` 可按 `add_key_request_reset_duration_column` 增加可空列且已有行保持 NULL；`transports/.../keyrequests_test.go` 覆盖提交 `extend_quota` 接受并持久化 `reset_duration`、列表/详情 `keyRequestView` 返回 `reset_duration`、非法值 400、未提供保持 null；先确认失败原因符合预期
-- [ ] 1.2 `framework/configstore/tables/keyrequest.go`：`TableKeyRequest` 增加可空字段 `ResetDuration *string`（`gorm:"type:varchar(50)" json:"reset_duration,omitempty"`）
-- [ ] 1.3 `framework/configstore/migrations.go`：新增迁移 `add_key_request_reset_duration_column`（复用 `addColumnIfNotExists` / `dropColumnIfExists`，SQLite + Postgres 双路径），注册进 `configstoreMigrationSteps`
-- [ ] 1.4 `transports/celer-route-http/handlers/keyrequests.go`：`submit` payload 接受可选 `reset_duration`（trim 后校验为正 duration，支持现有枚举如 `30s/5m/1h/1d/1w/1M/1Q`，非法 400）；`keyRequestView` 增加 `reset_duration`（additive）；`listMine` / `listAll` 返回值保持一致
-- [ ] 1.5 清理/更新因字段新增受影响的 fake store 与测试期望；确认既有 `member_quota_applied` 行为测试通过（无 grant 时返回 false）
+- [x] 1.1 **red before green**：先补/改测试——`framework/configstore` 迁移测试验证 `key_requests` 可按 `add_key_request_reset_duration_column` 增加可空列且已有行保持 NULL；`transports/.../keyrequests_test.go` 覆盖提交 `extend_quota` 接受并持久化 `reset_duration`、列表/详情 `keyRequestView` 返回 `reset_duration`、非法值 400、未提供保持 null；先确认失败原因符合预期
+- [x] 1.2 `framework/configstore/tables/keyrequest.go`：`TableKeyRequest` 增加可空字段 `ResetDuration *string`（`gorm:"type:varchar(50)" json:"reset_duration,omitempty"`）
+- [x] 1.3 `framework/configstore/migrations.go`：新增迁移 `add_key_request_reset_duration_column`（复用 `addColumnIfNotExists` / `dropColumnIfExists`，SQLite + Postgres 双路径），注册进 `configstoreMigrationSteps`
+- [x] 1.4 `transports/celer-route-http/handlers/keyrequests.go`：`submit` payload 接受可选 `reset_duration`（trim 后校验为正 duration，支持现有枚举如 `30s/5m/1h/1d/1w/1M/1Q`，非法 400）；`keyRequestView` 增加 `reset_duration`（additive）；`listMine` / `listAll` 返回值保持一致
+- [x] 1.5 清理/更新因字段新增受影响的 fake store 与测试期望；确认既有 `member_quota_applied` 行为测试通过（无 grant 时返回 false）
 
 **涉及文件**：
 - `framework/configstore/tables/keyrequest.go`

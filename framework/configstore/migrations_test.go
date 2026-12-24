@@ -3123,3 +3123,95 @@ func TestMigrationAddScopeTeamIDToVirtualKeys(t *testing.T) {
 	assert.False(t, db.Migrator().HasIndex(&tables.TableVirtualKey{}, virtualKeyScopeTeamIDIndexName),
 		"rollback should have dropped the scope_team_id index")
 }
+
+// seedLegacyKeyRequestTable reproduces a pre-migration key_requests table
+// (no reset_duration column) with one existing row.
+func seedLegacyKeyRequestTable(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	require.NoError(t, db.Exec(`CREATE TABLE key_requests (
+		id varchar(255) PRIMARY KEY,
+		user_id varchar(255) NOT NULL,
+		team_id varchar(255) NOT NULL,
+		kind varchar(40) NOT NULL,
+		purpose varchar(500) NOT NULL,
+		requested_models text,
+		budget_limit decimal(20,6),
+		status varchar(20) DEFAULT 'pending',
+		approved_by_user_id varchar(255),
+		decision_note varchar(1000),
+		virtual_key_id varchar(255),
+		expires_at timestamp,
+		created_at timestamp NOT NULL,
+		updated_at timestamp NOT NULL
+	)`).Error)
+	now := time.Now().UTC()
+	require.NoError(t, db.Exec(
+		`INSERT INTO key_requests (id, user_id, team_id, kind, purpose, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		"kr-legacy", "u-1", "team-1", tables.KeyRequestKindExtendQuota, "legacy row", tables.KeyRequestStatusPending, now, now,
+	).Error)
+	require.False(t, db.Migrator().HasColumn(&tables.TableKeyRequest{}, "reset_duration"),
+		"precondition: reset_duration must be absent to reproduce the upgrade path")
+}
+
+// TestMigrationAddKeyRequestResetDurationColumn covers the upgrade path for
+// key_requests.reset_duration: a table created before the column existed gets
+// the nullable column added by the registered migration, legacy rows keep
+// reset_duration NULL, and replaying the migration is a no-op. SQLite runs the
+// full migration chain (pinning registration); Postgres is covered when the
+// test database is available.
+func TestMigrationAddKeyRequestResetDurationColumn(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) {
+		db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+			Logger: logger.Default.LogMode(logger.Silent),
+		})
+		require.NoError(t, err)
+		ctx := context.Background()
+		seedLegacyKeyRequestTable(t, db)
+
+		require.NoError(t, triggerMigrations(ctx, db, testMigrationLogger))
+		require.True(t, db.Migrator().HasColumn(&tables.TableKeyRequest{}, "reset_duration"),
+			"migration should add key_requests.reset_duration")
+
+		var legacyReset *string
+		require.NoError(t, db.Table("key_requests").Select("reset_duration").Where("id = ?", "kr-legacy").Scan(&legacyReset).Error)
+		require.Nil(t, legacyReset, "legacy key_requests rows must keep reset_duration NULL")
+
+		// Idempotent re-run of the full migration chain.
+		require.NoError(t, triggerMigrations(ctx, db, testMigrationLogger))
+	})
+
+	pgDB, err := gorm.Open(postgres.Open(postgresDSN), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		return
+	}
+	sqlDB, err := pgDB.DB()
+	if err != nil || sqlDB.Ping() != nil {
+		return
+	}
+	if err := pgDB.Exec("CREATE SCHEMA IF NOT EXISTS " + pgTestSchema).Error; err != nil {
+		return
+	}
+	t.Run("postgres", func(t *testing.T) {
+		ctx := context.Background()
+		pgDB.Exec("DROP TABLE IF EXISTS key_requests CASCADE")
+		pgDB.Exec(`CREATE TABLE IF NOT EXISTS migrations (id VARCHAR(255) PRIMARY KEY)`)
+		pgDB.Exec("DELETE FROM migrations WHERE id = ?", "add_key_request_reset_duration_column")
+		t.Cleanup(func() {
+			pgDB.Exec("DELETE FROM migrations WHERE id = ?", "add_key_request_reset_duration_column")
+			pgDB.Exec("DROP TABLE IF EXISTS key_requests CASCADE")
+		})
+
+		seedLegacyKeyRequestTable(t, pgDB)
+		require.NoError(t, migrationAddKeyRequestResetDurationColumn(ctx, pgDB, testMigrationLogger))
+		require.True(t, pgDB.Migrator().HasColumn(&tables.TableKeyRequest{}, "reset_duration"),
+			"migration should add key_requests.reset_duration")
+
+		var legacyReset *string
+		require.NoError(t, pgDB.Table("key_requests").Select("reset_duration").Where("id = ?", "kr-legacy").Scan(&legacyReset).Error)
+		require.Nil(t, legacyReset, "legacy key_requests rows must keep reset_duration NULL")
+
+		require.NoError(t, migrationAddKeyRequestResetDurationColumn(ctx, pgDB, testMigrationLogger))
+	})
+}

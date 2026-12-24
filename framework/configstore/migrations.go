@@ -481,6 +481,7 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"add_virtual_key_user_id_column"}, run: migrationAddVirtualKeyUserIDColumn},
 	{IDs: []string{"add_invitations_table"}, run: migrationAddInvitationsTable},
 	{IDs: []string{"add_key_requests_table"}, run: migrationAddKeyRequestsTable},
+	{IDs: []string{"add_key_request_reset_duration_column"}, run: migrationAddKeyRequestResetDurationColumn},
 	{IDs: []string{"add_alert_tables"}, run: migrationAddAlertTables},
 	{IDs: []string{"add_webhook_jobs_payload_json_column"}, run: migrationAddWebhookJobsPayloadJSONColumn},
 	{IDs: []string{"add_standard_prices_table"}, run: migrationAddStandardPricesTable},
@@ -12490,6 +12491,35 @@ func migrationAddKeyRequestsTable(ctx context.Context, db *gorm.DB, logger schem
 	}})
 	if err := m.Migrate(); err != nil {
 		return fmt.Errorf("error while running add_key_requests_table migration: %s", err.Error())
+	}
+	return nil
+}
+
+// migrationAddKeyRequestResetDurationColumn adds the nullable reset_duration
+// column to key_requests. Existing rows stay NULL (the admin UI treats that as
+// "not specified"); the column stores the member's requested reset window for
+// extend_quota requests. Idempotent on SQLite and Postgres via
+// addColumnIfNotExists / dropColumnIfExists.
+func migrationAddKeyRequestResetDurationColumn(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_key_request_reset_duration_column"
+	logger.Info("[configstore] starting migration %s", migrationName)
+	defer logger.Info("[configstore] finished migration %s", migrationName)
+	m := migrator.New(db, migrator.DefaultOptions, []*migrator.Migration{{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			if err := addColumnIfNotExists(tx, logger, &tables.TableKeyRequest{}, "reset_duration"); err != nil {
+				return fmt.Errorf("failed to add reset_duration column to key_requests: %w", err)
+			}
+			return nil
+		},
+		Rollback: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			return dropColumnIfExists(tx, logger, &tables.TableKeyRequest{}, "reset_duration")
+		},
+	}})
+	if err := m.Migrate(); err != nil {
+		return fmt.Errorf("error while running add_key_request_reset_duration_column migration: %s", err.Error())
 	}
 	return nil
 }

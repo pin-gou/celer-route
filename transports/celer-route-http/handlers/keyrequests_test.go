@@ -810,3 +810,236 @@ func TestListMineKeyRequestsExposesRenderFieldsAndTeamName(t *testing.T) {
 		}
 	}
 }
+
+// seedActiveMembership seeds an active membership for userID in teamID.
+func seedActiveMembership(store *fakeKeyRequestStore, teamID, userID string) {
+	now := time.Now().UTC()
+	store.seedMembership(&tables.TableTeamMember{
+		ID:         "m-" + userID + "-" + teamID,
+		TeamID:     teamID,
+		UserID:     userID,
+		RoleInTeam: tables.TeamMemberRoleMember,
+		Status:     tables.TeamMemberStatusActive,
+		JoinedAt:   now,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	})
+}
+
+// TestKeyRequestSubmitExtendQuotaPersistsResetDuration pins the R1 round-trip
+// on the backend: submit accepts reset_duration, trims and persists it, and
+// both member listMine and admin listAll views return the stored value.
+func TestKeyRequestSubmitExtendQuotaPersistsResetDuration(t *testing.T) {
+	store := newFakeKeyRequestStore()
+	store.seedTeam(&tables.TableTeam{ID: "team-7", Name: "Acme Team"})
+	store.seedUser(&tables.TableUser{ID: "u-1", Email: "a@x.com", Role: tables.UserRoleMember, Status: tables.UserStatusActive})
+	seedActiveMembership(store, "team-7", "u-1")
+	h := &KeyRequestHandler{store: store}
+
+	ctx := submitCtx(map[string]any{
+		"kind":           tables.KeyRequestKindExtendQuota,
+		"purpose":        "raise my quota",
+		"team_id":        "team-7",
+		"budget_limit":   10.0,
+		"reset_duration": " 1M ",
+	}, "u-1")
+	h.submit(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusCreated {
+		t.Fatalf("want 201, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	var submitResp struct {
+		KeyRequest map[string]any `json:"key_request"`
+	}
+	if err := json.Unmarshal(ctx.Response.Body(), &submitResp); err != nil {
+		t.Fatalf("decode submit response: %v (body=%s)", err, ctx.Response.Body())
+	}
+	if got := submitResp.KeyRequest["reset_duration"]; got != "1M" {
+		t.Fatalf("submit response reset_duration = %v, want 1M", got)
+	}
+
+	store.mu.Lock()
+	var stored *tables.TableKeyRequest
+	for _, r := range store.keyReqs {
+		stored = r
+	}
+	store.mu.Unlock()
+	if stored == nil {
+		t.Fatal("expected the submitted key request to be persisted")
+	}
+	if stored.ResetDuration == nil || *stored.ResetDuration != "1M" {
+		t.Fatalf("stored reset_duration = %v, want 1M", stored.ResetDuration)
+	}
+
+	listMine := func() map[string]any {
+		reqCtx := &fasthttp.RequestCtx{}
+		reqCtx.SetUserValue(schemas.BifrostContextKeyMemberUserID, "u-1")
+		h.listMine(reqCtx)
+		if reqCtx.Response.StatusCode() != fasthttp.StatusOK {
+			t.Fatalf("listMine: want 200, got %d (body=%s)", reqCtx.Response.StatusCode(), reqCtx.Response.Body())
+		}
+		var resp struct {
+			KeyRequests []map[string]any `json:"key_requests"`
+		}
+		if err := json.Unmarshal(reqCtx.Response.Body(), &resp); err != nil {
+			t.Fatalf("decode listMine response: %v (body=%s)", err, reqCtx.Response.Body())
+		}
+		if len(resp.KeyRequests) != 1 {
+			t.Fatalf("listMine: want 1 request, got %d", len(resp.KeyRequests))
+		}
+		return resp.KeyRequests[0]
+	}
+	if got := listMine()["reset_duration"]; got != "1M" {
+		t.Fatalf("listMine reset_duration = %v, want 1M", got)
+	}
+
+	listAllCtx := &fasthttp.RequestCtx{}
+	h.listAll(listAllCtx)
+	if listAllCtx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("listAll: want 200, got %d (body=%s)", listAllCtx.Response.StatusCode(), listAllCtx.Response.Body())
+	}
+	var listAllResp struct {
+		KeyRequests []map[string]any `json:"key_requests"`
+	}
+	if err := json.Unmarshal(listAllCtx.Response.Body(), &listAllResp); err != nil {
+		t.Fatalf("decode listAll response: %v (body=%s)", err, listAllCtx.Response.Body())
+	}
+	if len(listAllResp.KeyRequests) != 1 {
+		t.Fatalf("listAll: want 1 request, got %d", len(listAllResp.KeyRequests))
+	}
+	if got := listAllResp.KeyRequests[0]["reset_duration"]; got != "1M" {
+		t.Fatalf("listAll reset_duration = %v, want 1M", got)
+	}
+}
+
+// TestKeyRequestSubmitExtendQuotaAcceptsKnownResetDurations pins the duration
+// grammar accepted on submit (same enum as budget reset windows).
+func TestKeyRequestSubmitExtendQuotaAcceptsKnownResetDurations(t *testing.T) {
+	for _, duration := range []string{"30s", "5m", "1h", "1d", "1w", "1M", "1Q"} {
+		t.Run(duration, func(t *testing.T) {
+			store := newFakeKeyRequestStore()
+			store.seedUser(&tables.TableUser{ID: "u-1", Email: "a@x.com", Role: tables.UserRoleMember, Status: tables.UserStatusActive})
+			seedActiveMembership(store, "team-7", "u-1")
+			h := &KeyRequestHandler{store: store}
+			ctx := submitCtx(map[string]any{
+				"kind":           tables.KeyRequestKindExtendQuota,
+				"purpose":        "raise my quota",
+				"team_id":        "team-7",
+				"reset_duration": duration,
+			}, "u-1")
+			h.submit(ctx)
+			if ctx.Response.StatusCode() != fasthttp.StatusCreated {
+				t.Fatalf("want 201 for %q, got %d (body=%s)", duration, ctx.Response.StatusCode(), ctx.Response.Body())
+			}
+		})
+	}
+}
+
+// TestKeyRequestSubmitExtendQuotaRejectsInvalidResetDuration pins that an
+// invalid window is rejected with 400 before any row is persisted.
+func TestKeyRequestSubmitExtendQuotaRejectsInvalidResetDuration(t *testing.T) {
+	for _, duration := range []string{"banana", "0s", "-1h", "1q", "1Mx"} {
+		t.Run(duration, func(t *testing.T) {
+			store := newFakeKeyRequestStore()
+			store.seedUser(&tables.TableUser{ID: "u-1", Email: "a@x.com", Role: tables.UserRoleMember, Status: tables.UserStatusActive})
+			seedActiveMembership(store, "team-7", "u-1")
+			h := &KeyRequestHandler{store: store}
+			ctx := submitCtx(map[string]any{
+				"kind":           tables.KeyRequestKindExtendQuota,
+				"purpose":        "raise my quota",
+				"team_id":        "team-7",
+				"reset_duration": duration,
+			}, "u-1")
+			h.submit(ctx)
+			if ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
+				t.Fatalf("want 400 for %q, got %d (body=%s)", duration, ctx.Response.StatusCode(), ctx.Response.Body())
+			}
+			store.mu.Lock()
+			count := len(store.keyReqs)
+			store.mu.Unlock()
+			if count != 0 {
+				t.Fatalf("invalid reset_duration must not persist a request, got %d", count)
+			}
+		})
+	}
+}
+
+// TestKeyRequestSubmitExtendQuotaWithoutResetDurationKeepsNull pins the
+// additive compatibility path: omitting reset_duration (or sending an empty
+// one) persists NULL and the view still carries the reset_duration key as null.
+func TestKeyRequestSubmitExtendQuotaWithoutResetDurationKeepsNull(t *testing.T) {
+	for name, extra := range map[string]map[string]any{
+		"omitted":      {},
+		"empty string": {"reset_duration": "   "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newFakeKeyRequestStore()
+			store.seedUser(&tables.TableUser{ID: "u-1", Email: "a@x.com", Role: tables.UserRoleMember, Status: tables.UserStatusActive})
+			seedActiveMembership(store, "team-7", "u-1")
+			h := &KeyRequestHandler{store: store}
+			body := map[string]any{
+				"kind":    tables.KeyRequestKindExtendQuota,
+				"purpose": "raise my quota",
+				"team_id": "team-7",
+			}
+			for k, v := range extra {
+				body[k] = v
+			}
+			ctx := submitCtx(body, "u-1")
+			h.submit(ctx)
+			if ctx.Response.StatusCode() != fasthttp.StatusCreated {
+				t.Fatalf("want 201, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+			}
+			var resp struct {
+				KeyRequest map[string]any `json:"key_request"`
+			}
+			if err := json.Unmarshal(ctx.Response.Body(), &resp); err != nil {
+				t.Fatalf("decode response: %v (body=%s)", err, ctx.Response.Body())
+			}
+			got, ok := resp.KeyRequest["reset_duration"]
+			if !ok {
+				t.Fatalf("view must include reset_duration key, body=%s", ctx.Response.Body())
+			}
+			if got != nil {
+				t.Fatalf("reset_duration = %v, want null", got)
+			}
+			store.mu.Lock()
+			var stored *tables.TableKeyRequest
+			for _, r := range store.keyReqs {
+				stored = r
+			}
+			store.mu.Unlock()
+			if stored == nil || stored.ResetDuration != nil {
+				t.Fatalf("stored reset_duration = %v, want nil", stored)
+			}
+		})
+	}
+}
+
+// TestApproveExtendQuotaWithoutGrantReportsNotApplied pins that approving an
+// extend_quota request without a grant still returns member_quota_applied=false
+// and leaves the member's quota untouched.
+func TestApproveExtendQuotaWithoutGrantReportsNotApplied(t *testing.T) {
+	store := newFakeKeyRequestStore()
+	store.seedUser(&tables.TableUser{ID: "u-1", Email: "a@x.com", Role: tables.UserRoleMember, Status: tables.UserStatusActive})
+	newExtendQuotaRequest(store, "kr-1", "u-1")
+	h := &KeyRequestHandler{store: store}
+
+	ctx := approveCtx("kr-1", map[string]any{"decision_note": "approved without quota change"})
+	h.approve(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	var resp struct {
+		MemberQuotaApplied bool `json:"member_quota_applied"`
+	}
+	if err := json.Unmarshal(ctx.Response.Body(), &resp); err != nil {
+		t.Fatalf("decode response: %v (body=%s)", err, ctx.Response.Body())
+	}
+	if resp.MemberQuotaApplied {
+		t.Fatal("approving without a grant must report member_quota_applied=false")
+	}
+	if mc := store.memberQuotaConfig("u-1"); mc != nil {
+		t.Fatal("approving without a grant must not create a model config")
+	}
+}
