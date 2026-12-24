@@ -20,7 +20,8 @@ const NAV_ITEMS = [
 ] as const;
 
 // Standalone chrome for the member portal (/member/home, /member/keys,
-// /member/usage, /member/setup-guide). Deliberately does NOT reuse
+// /member/requests, /member/usage, /member/settings, /member/setup-guide).
+// Deliberately does NOT reuse
 // ClientLayout: no admin Sidebar / CommandPalette / OnboardingWidget /
 // WebSocketProvider, and no /api/config bootstrap call. The only network
 // calls are member-scoped (auth-status from the parent loader, /member/me,

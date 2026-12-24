@@ -22,6 +22,8 @@ export interface AdminUserView {
 
 export interface AdminUserMembership {
 	team_id: string;
+	/** Display name resolved by the handler; empty when the team no longer exists. */
+	team_name?: string;
 	role_in_team: string;
 	status: string;
 	joined_at: string;
@@ -32,6 +34,8 @@ export interface AdminUserVKRef {
 	name: string;
 	is_active: boolean;
 	team_id: string | null;
+	/** Display name resolved by the handler; empty when the key has no team. */
+	team_name?: string;
 	updated_at: string;
 }
 

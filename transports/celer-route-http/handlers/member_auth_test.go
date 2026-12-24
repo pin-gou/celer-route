@@ -24,10 +24,12 @@ import (
 type fakeMemberConfigStore struct {
 	configstore.ConfigStore
 
-	mu        sync.Mutex
-	users     map[string]*tables.TableUser // keyed by email (lowercased)
-	usersByID map[string]*tables.TableUser
-	sessions  map[string]*tables.SessionsTable // keyed by random half of encoded token
+	mu          sync.Mutex
+	users       map[string]*tables.TableUser // keyed by email (lowercased)
+	usersByID   map[string]*tables.TableUser
+	sessions    map[string]*tables.SessionsTable // keyed by random half of encoded token
+	teams       map[string]*tables.TableTeam
+	memberships []tables.TableTeamMember
 }
 
 func newFakeMemberConfigStore() *fakeMemberConfigStore {
@@ -35,6 +37,7 @@ func newFakeMemberConfigStore() *fakeMemberConfigStore {
 		users:     map[string]*tables.TableUser{},
 		usersByID: map[string]*tables.TableUser{},
 		sessions:  map[string]*tables.SessionsTable{},
+		teams:     map[string]*tables.TableTeam{},
 	}
 }
 
@@ -134,7 +137,15 @@ func (f *fakeMemberConfigStore) UpdateUserLastLoginAt(_ context.Context, id stri
 }
 
 func (f *fakeMemberConfigStore) GetUserTeamMemberships(_ context.Context, _ string) ([]tables.TableTeamMember, error) {
-	return nil, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]tables.TableTeamMember(nil), f.memberships...), nil
+}
+
+func (f *fakeMemberConfigStore) GetTeam(_ context.Context, id string) (*tables.TableTeam, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.teams[id], nil
 }
 
 // newMemberCtx builds an empty fasthttp request context suitable for
@@ -438,6 +449,57 @@ func TestMemberMeReturnsUserPayload(t *testing.T) {
 	// Defense-in-depth: password_hash must not be on the wire.
 	if _, leaked := user["password_hash"]; leaked {
 		t.Fatalf("password_hash leaked: %v", user)
+	}
+}
+
+func TestMemberMeReturnsEnrichedActiveTeams(t *testing.T) {
+	store := newFakeMemberConfigStore()
+	u := &tables.TableUser{
+		ID:          "user-1",
+		Email:       "alice@example.com",
+		DisplayName: "Alice",
+		Role:        tables.UserRoleMember,
+		Status:      tables.UserStatusActive,
+	}
+	if err := u.SetPassword("hunter2"); err != nil {
+		t.Fatalf("SetPassword: %v", err)
+	}
+	store.seedUser(t, u)
+	store.teams["team-1"] = &tables.TableTeam{ID: "team-1", Name: "Platform"}
+	store.memberships = []tables.TableTeamMember{
+		{TeamID: "team-1", UserID: "user-1", RoleInTeam: tables.TeamMemberRoleOwner, Status: tables.TeamMemberStatusActive, JoinedAt: time.Now()},
+		{TeamID: "team-2", UserID: "user-1", RoleInTeam: tables.TeamMemberRoleMember, Status: tables.TeamMemberStatusRemoved, JoinedAt: time.Now()},
+	}
+
+	h := NewMemberSessionHandler(store)
+	ctx := newMemberCtx()
+	ctx.SetUserValue(schemas.BifrostContextKeyMemberUserID, "user-1")
+	h.me(ctx)
+
+	if status := ctx.Response.StatusCode(); status != fasthttp.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", status, ctx.Response.Body())
+	}
+	var payload struct {
+		Teams []map[string]any `json:"teams"`
+	}
+	if err := json.Unmarshal(ctx.Response.Body(), &payload); err != nil {
+		t.Fatalf("unmarshal: %v body=%s", err, ctx.Response.Body())
+	}
+	if len(payload.Teams) != 1 {
+		t.Fatalf("expected only the active membership, got %d teams: %v", len(payload.Teams), payload.Teams)
+	}
+	team := payload.Teams[0]
+	if team["id"] != "team-1" || team["team_id"] != "team-1" {
+		t.Fatalf("expected team id aliases team-1, got %v", team)
+	}
+	if team["name"] != "Platform" || team["team_name"] != "Platform" {
+		t.Fatalf("expected resolved team name Platform, got %v", team)
+	}
+	if team["role"] != tables.TeamMemberRoleOwner || team["role_in_team"] != tables.TeamMemberRoleOwner {
+		t.Fatalf("expected role owner, got %v", team)
+	}
+	if team["status"] != tables.TeamMemberStatusActive {
+		t.Fatalf("expected status active, got %v", team)
 	}
 }
 

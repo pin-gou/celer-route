@@ -172,9 +172,37 @@ func (h *MemberSessionHandler) me(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team memberships: %v", err))
 		return
 	}
+	// Only active memberships belong on the portal's "Teams" card; removed /
+	// invited rows are lifecycle history, not current access. Enrich each row
+	// with the team's display name and the `id`/`name`/`role` aliases the
+	// member UI renders (the raw team_members row only carries ids + role_in_team).
+	active := make([]tables.TableTeamMember, 0, len(memberships))
+	teamIDs := make([]string, 0, len(memberships))
+	for i := range memberships {
+		if memberships[i].Status == tables.TeamMemberStatusActive {
+			active = append(active, memberships[i])
+			teamIDs = append(teamIDs, memberships[i].TeamID)
+		}
+	}
+	teamNames := resolveTeamNamesByIDs(ctx, h.store, teamIDs)
+	teams := make([]map[string]any, 0, len(active))
+	for i := range active {
+		m := active[i]
+		name := teamNames[m.TeamID]
+		teams = append(teams, map[string]any{
+			"id":           m.TeamID,
+			"name":         name,
+			"role":         m.RoleInTeam,
+			"team_id":      m.TeamID,
+			"team_name":    name,
+			"role_in_team": m.RoleInTeam,
+			"status":       m.Status,
+			"joined_at":    m.JoinedAt.UTC().Format(time.RFC3339),
+		})
+	}
 	SendJSON(ctx, map[string]any{
 		"user":     memberUserView(user),
-		"teams":    memberships,
+		"teams":    teams,
 		"is_admin": user.Role == tables.UserRoleAdmin,
 	})
 }

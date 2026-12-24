@@ -1,13 +1,11 @@
 // @vitest-environment jsdom
 //
-// Phase-2 P0 unlock — the /member landing page's Quick
-// Actions card used to render three disabled, self-pointing links
-// (Batch C-A placeholder). This test pins the new contract: every
-// Quick Action is an enabled Link whose href points at the matching
-// Phase-2 sub-route — /member/keys, /member/usage,
-// /member/setup-guide. The redirect-to-/member/login
-// load-time auth gate is exercised separately by the Playwright
-// route-mount smoke at tests/e2e/features/member-portal/.
+// Pins the /member/home Quick Actions contract: every Quick Action is an
+// enabled Link whose href points at the matching member sub-route —
+// /member/keys, /member/usage, /member/setup-guide, /member/requests — and
+// the account card renders localized role/status values instead of raw keys.
+// The unauthenticated redirect-to-/member auth gate is exercised separately
+// by the Playwright route-mount smoke at tests/e2e/features/member-portal/.
 import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -61,11 +59,11 @@ vi.mock("react-i18next", () => ({
 				"users.memberPortal.role": "Role",
 				"users.memberPortal.lastLogin": "Last login",
 				"users.memberPortal.never": "Never",
-				"users.memberPortal.quickActions": "Coming soon",
+				"users.memberPortal.quickActions": "Quick actions",
 				"users.memberPortal.quickActionsHint": "…",
-				status_active: "Active",
-				status_pending: "Pending",
-				status_disabled: "Disabled",
+				"users.memberPortal.status_active": "Active",
+				"users.memberPortal.status_pending": "Pending",
+				"users.memberPortal.status_disabled": "Disabled",
 				role_admin: "Admin",
 				role_member: "Member",
 				role_owner: "Owner",
@@ -123,6 +121,11 @@ describe("MemberPortalView — Quick Actions", () => {
 		const teamRow = screen.getByTestId("member-team-t1");
 		expect(teamRow.textContent).toContain("Member");
 		expect(teamRow.textContent).not.toContain("teams.role_member");
+	});
+
+	it("renders account status via the localized memberPortal.status_* keys", () => {
+		renderPortal();
+		expect(screen.getByTestId("member-status").textContent).toBe("Active");
 	});
 
 	it("does not render Quick Action buttons in a disabled state", () => {

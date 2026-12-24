@@ -209,7 +209,7 @@ export default function UsersTable() {
 						<SelectItem value="all">{t("users.statusAll")}</SelectItem>
 						{STATUS_OPTIONS.map((s) => (
 							<SelectItem key={s} value={s}>
-								{t(`status_${s}`)}
+								{t(`users.status_${s}`)}
 							</SelectItem>
 						))}
 					</SelectContent>
@@ -299,7 +299,7 @@ export default function UsersTable() {
 									</TableCell>
 									<TableCell>
 										<Badge variant={statusVariant(user.status)} data-testid={`users-status-${user.id}`}>
-											{t(`status_${user.status}`)}
+											{t(`users.status_${user.status}`)}
 										</Badge>
 									</TableCell>
 									<TableCell className="text-muted-foreground text-xs">

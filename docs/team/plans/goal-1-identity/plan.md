@@ -429,10 +429,10 @@
 
 ### Phase 10：文案 / i18n 一致性收尾与 `docs/team` 文档同步（P1 / P2）
 
-- [ ] 10.1 修正误导文案：`users.memberPortal.quickActions`（「即将开放」→ 实际可用区标题）、`users.memberPortal.keyRequests`（标签改为「我的密钥」或指向申请中心的新标签，确保文案与目的地一致）、`users.keyRequests.joinDesc`（指向治理 → 成员申请审批）、角色原值/团队 id 原值等零星残留
-- [ ] 10.2 巡检 `ui/src/__tests__/i18n/namespace-sanity.test.ts` 与现有 i18n 测试、`ui/scripts/i18n-key-usage-baseline.json`：确保新增 key 都被代码引用、无死 key；跑 `cd ui && npm run i18n:check` 与 `npm run i18n:usage -- --strict`（若脚本存在）
-- [ ] 10.3 同步文档：更新 `docs/team/status.md`（新路由 `/member/*`、`/invite/$token`、`/workspace/governance/key-requests`、成员自助能力、owner 状态）与 `docs/team/README.md` 流程描述；保留原「地雷清单」并补充新增端点/约束
-- [ ] 10.4 全仓检查旧路径/旧文案残留（`/workspace/member`、`即将开放` 等）并清理代码注释里的过时说明（不改 `docs/design` 已删除内容）
+- [x] 10.1 修正误导文案：`users.memberPortal.quickActions`（「即将开放」→ 实际可用区标题）、`users.memberPortal.keyRequests`（标签改为「我的密钥」或指向申请中心的新标签，确保文案与目的地一致）、`users.keyRequests.joinDesc`（指向治理 → 成员申请审批）、角色原值/团队 id 原值等零星残留
+- [x] 10.2 巡检 `ui/src/__tests__/i18n/namespace-sanity.test.ts` 与现有 i18n 测试、`ui/scripts/i18n-key-usage-baseline.json`：确保新增 key 都被代码引用、无死 key；跑 `cd ui && npm run i18n:check` 与 `npm run i18n:usage -- --strict`（若脚本存在）
+- [x] 10.3 同步文档：更新 `docs/team/status.md`（新路由 `/member/*`、`/invite/$token`、`/workspace/governance/key-requests`、成员自助能力、owner 状态）与 `docs/team/README.md` 流程描述；保留原「地雷清单」并补充新增端点/约束
+- [x] 10.4 全仓检查旧路径/旧文案残留（`/workspace/member`、`即将开放` 等）并清理代码注释里的过时说明（不改 `docs/design` 已删除内容）
 
 **涉及文件**：
 - `ui/locales/en/governance-ui.json`、`ui/locales/zh-CN/governance-ui.json`（及涉及的其它命名空间）

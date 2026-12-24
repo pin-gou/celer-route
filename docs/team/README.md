@@ -34,16 +34,21 @@
 
 ```
 管理员在团队下创建邀请 (/api/governance/teams/{id}/invitations)
-   ↓  生成一次性链接（7 天有效）
-被邀请人打开链接，提交密码 (/api/invitations/{token}/accept)   ← 事务：建 user + 建 team_members + 标记 accepted
+   ↓  生成一次性链接 /invite/<token>（7 天有效；列表可再次复制/重发/吊销，被邀请人可拒绝）
+被邀请人打开 /invite/<token>，提交密码 (/api/invitations/{token}/accept)   ← 事务：建 user + 建 team_members + 标记 accepted
    ↓
-成员独立登录 (/api/member/login) → 进入成员门户 /workspace/member
-   ├─ 我的密钥（My Keys）
-   ├─ 我的用量 / 额度水位（My Usage）
-   └─ 接入指南（Setup Guide）
+成员独立登录 (/api/member/login，登录页 /member) → 进入成员门户 /member/*
+   ├─ 首页 /member/home（账号信息、团队与角色、快捷入口）
+   ├─ 我的密钥 /member/keys（自助创建 / 轮换 / 停用；密钥值仅创建或轮换时显示一次）
+   ├─ 我的申请 /member/requests（join_team / extend_quota / add_vk 提交与撤回）
+   ├─ 我的用量 /member/usage（用量与额度水位）
+   ├─ 接入指南 /member/setup-guide
+   └─ 账号设置 /member/settings（改资料 / 改密码 / 退出所有设备）
    ↓
-管理员侧：改角色（owner / admin / member，最后一名 active owner 不可降级或移除）/ 移除成员（软删）/ 停用账号（级联停用其全部 VK）/ 重置密码
+管理员侧：成员申请审批 /workspace/governance/key-requests / 编辑成员与改角色（owner / admin / member，最后一名 active owner 不可降级或移除）/ 重新启用 / 移除成员（软删）/ 停用账号（级联停用其全部 VK）/ 重置密码（复用 /invite/<token>）
 ```
+
+> 成员门户统一使用 `/member/*`（不保留旧路径重定向），管理员审批队列位于「治理 → 成员申请」`/workspace/governance/key-requests`。
 
 ### 业务价值
 
@@ -82,9 +87,11 @@ LLM 预算通常按团队采购（一份套餐 / 一个团队 provider key 池�
 ② 申请—审批闭环（`key_requests`）：
 
 ```
-成员提交 join_team / extend_quota / add_vk
+成员在 /member/requests（或首页快捷入口）提交 join_team / extend_quota / add_vk
+  ├─ join_team 用团队选择器（GET /api/member/teams，不再手填团队 ID）
+  └─ pending 申请可自助撤回（POST /api/member/key-requests/{id}/cancel）
         ↓
-管理员审批
+管理员在 治理 → 成员申请 (/workspace/governance/key-requests) 审批
   ├─ join_team    → 自动创建 active 的 team_members 行（申请者立即获得团队访问权）
   ├─ extend_quota → 带 budget_limit + reset_duration 时，自动写入/更新 user 作用域预算并热加载
   └─ add_vk       → 仍由管理员在管理面单独建 VK（保持“管理员是 VK 生命周期唯一负责人”）
@@ -211,11 +218,11 @@ Step4 User 预算 / 限流 / user 作用域模型配置
 ```
 管理员：建团队 → 绑 provider key → 配团队预算/限流/模型策略/定价档
    ↓
-邀请成员 → 成员接受并设密码 → 成员登录门户
+邀请成员 → 成员打开 /invite/<token> 接受并设密码 → 成员登录 /member 进入门户 /member/*
    ↓
-成员申请额度/加入团队 → 管理员审批（自动落额度/自动建成员）
+成员申请额度/加入团队 → 管理员在 /workspace/governance/key-requests 审批（自动落额度/自动建成员）
    ↓
-成员自助建 VK（继承团队套餐，按策略收窄）
+成员自助建 / 轮换 / 停用 VK（继承团队套餐，按策略收窄）
    ↓
 请求走治理链：ProviderConfig → VK → Team → Customer + User 预算/限流 + 团队模型 ACL
    ↓
@@ -237,6 +244,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置
 | 阶段 5 | 分账闭环：`standard_prices` / `team_pricing_profiles` / 对账 + 网关盈亏 + 缓存可观测 |
 | 阶段 6 A/B/C | team 级模型 ACL、加密硬化、alerting + reports + 团队/用户详情页 |
 | 阶段 7 | 每部署可配 Argon2id salt |
+| 阶段 8 | 身份与成员体系体验闭环：`/invite/$token` 落地页、`/member/*` 独立门户、审批队列、成员自助账户与密钥、管理端用户编辑/重新启用、owner 分配与最后 owner 约束 |
 
 ## 两个刻意取舍
 

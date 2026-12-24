@@ -104,30 +104,52 @@ func (h *UserManagementHandler) getUser(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team memberships: %v", err))
 		return
 	}
-	membershipViews := make([]map[string]any, 0, len(memberships))
-	for i := range memberships {
-		m := memberships[i]
-		membershipViews = append(membershipViews, map[string]any{
-			"team_id":      m.TeamID,
-			"role_in_team": m.RoleInTeam,
-			"status":       m.Status,
-			"joined_at":    m.JoinedAt.UTC().Format(time.RFC3339),
-		})
-	}
 
 	// List VKs the user owns. We pull a lightweight summary (no provider
 	// configs / no provider key details) so the boundary from data-model
 	// §5.1 — "member-side views never expose Provider Key metadata" — is
 	// preserved even when admin reads the user-detail page.
 	vks, _, err := h.store.ListVirtualKeysByUserID(ctx, userID, 200, 0)
+
+	// Resolve team names once so the detail page shows readable team names
+	// instead of raw team ids. Lookup failures fall back to the id in the UI.
+	teamIDs := make([]string, 0, len(memberships)+len(vks))
+	for i := range memberships {
+		teamIDs = append(teamIDs, memberships[i].TeamID)
+	}
+	for i := range vks {
+		if vks[i].TeamID != nil && *vks[i].TeamID != "" {
+			teamIDs = append(teamIDs, *vks[i].TeamID)
+		}
+	}
+	teamNames := resolveTeamNamesByIDs(ctx, h.store, teamIDs)
+
+	membershipViews := make([]map[string]any, 0, len(memberships))
+	for i := range memberships {
+		m := memberships[i]
+		membershipViews = append(membershipViews, map[string]any{
+			"team_id":      m.TeamID,
+			"team_name":    teamNames[m.TeamID],
+			"role_in_team": m.RoleInTeam,
+			"status":       m.Status,
+			"joined_at":    m.JoinedAt.UTC().Format(time.RFC3339),
+		})
+	}
+
 	vkViews := make([]map[string]any, 0, len(vks))
 	if err == nil {
-		for _, vk := range vks {
+		for i := range vks {
+			vk := &vks[i]
+			teamName := ""
+			if vk.TeamID != nil {
+				teamName = teamNames[*vk.TeamID]
+			}
 			vkViews = append(vkViews, map[string]any{
 				"id":         vk.ID,
 				"name":       vk.Name,
 				"is_active":  vk.IsActiveValue(),
 				"team_id":    vk.TeamID,
+				"team_name":  teamName,
 				"updated_at": vk.UpdatedAt.UTC().Format(time.RFC3339),
 			})
 		}

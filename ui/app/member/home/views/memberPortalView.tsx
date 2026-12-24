@@ -8,16 +8,14 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { JoinTeamSheet } from "../../views/joinTeamSheet";
 
-// Member portal landing page — what members see after signing in.
-// This is intentionally minimal in Batch C-A (sub-batch A: identity
-// + admin user management). It surfaces:
+// Member portal landing page — what members see after signing in at /member.
+// It surfaces:
 //
 //   - the authenticated user's display_name + email + role
-//   - the teams they belong to (from /api/member/me.memberships)
+//   - their active teams with localized roles (from /api/member/me.teams)
 //   - a sign-out button that clears the member cookie
-//   - a placeholder for the upcoming portal sections (key requests,
-//     usage, etc.) — the cards stay clickable so the UI does not
-//     feel incomplete before Batch C-B/C-C land.
+//   - quick actions linking to the member sub-routes (/member/keys, usage,
+//     setup-guide, requests, settings) plus the join-team request sheet
 //
 // Phase 1 / data-model.md §5.1: this view NEVER exposes Provider Key
 // metadata — only the user's own VKs (id + name + is_active), which
@@ -97,7 +95,7 @@ export default function MemberPortalView() {
 						<div className="flex items-center justify-between">
 							<span className="text-muted-foreground">{t("users.memberPortal.status")}</span>
 							<span className="font-medium capitalize" data-testid="member-status">
-								{t(`status_${user.status}`)}
+								{t(`users.memberPortal.status_${user.status}`)}
 							</span>
 						</div>
 						<div className="flex items-center justify-between">
@@ -128,12 +126,17 @@ export default function MemberPortalView() {
 							<p className="text-muted-foreground">{t("users.memberPortal.noTeams")}</p>
 						) : (
 							<ul className="space-y-1">
-								{teams.map((m) => (
-									<li key={m.id} className="flex items-center justify-between" data-testid={`member-team-${m.id}`}>
-										<span className="font-medium">{m.name}</span>
-										<span className="text-muted-foreground">{t(`teams.role_${m.role}`, { defaultValue: m.role })}</span>
-									</li>
-								))}
+								{teams.map((m) => {
+									const teamID = m.id ?? m.team_id ?? "";
+									const teamName = m.name || m.team_name || m.team_id || teamID;
+									const role = m.role ?? m.role_in_team ?? "";
+									return (
+										<li key={teamID} className="flex items-center justify-between" data-testid={`member-team-${teamID}`}>
+											<span className="font-medium">{teamName}</span>
+											<span className="text-muted-foreground">{t(`teams.role_${role}`, { defaultValue: role })}</span>
+										</li>
+									);
+								})}
 							</ul>
 						)}
 					</CardContent>

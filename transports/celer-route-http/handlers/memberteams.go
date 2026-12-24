@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -42,6 +43,29 @@ func NewMemberTeamsHandler(store configstore.ConfigStore, governanceManager Gove
 func (h *MemberTeamsHandler) RegisterRoutes(r *router.Router, memberMW ...schemas.BifrostHTTPMiddleware) {
 	r.GET("/api/member/teams", lib.ChainMiddlewares(h.listJoinableTeams, memberMW...))
 	r.DELETE("/api/member/teams/{team_id}", lib.ChainMiddlewares(h.leaveTeam, memberMW...))
+}
+
+// resolveTeamNamesByIDs resolves display names for the given team ids, one
+// GetTeam per distinct id. Lookup failures degrade to an empty name rather
+// than failing the caller — a missing/deleted team must not hide a member's
+// memberships or virtual keys. Only id + name are fetched; no provider
+// credentials are touched.
+func resolveTeamNamesByIDs(ctx context.Context, store configstore.ConfigStore, teamIDs []string) map[string]string {
+	names := make(map[string]string, len(teamIDs))
+	for _, id := range teamIDs {
+		if id == "" {
+			continue
+		}
+		if _, ok := names[id]; ok {
+			continue
+		}
+		team, err := store.GetTeam(ctx, id)
+		if err != nil || team == nil {
+			continue
+		}
+		names[id] = team.Name
+	}
+	return names
 }
 
 // listJoinableTeams handles GET /api/member/teams. A team is joinable when

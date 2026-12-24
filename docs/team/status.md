@@ -12,11 +12,12 @@
 | 表（`framework/configstore/tables/`） | 归属纬度 | 关键字段 | 写路径现状 |
 | --- | --- | --- | --- |
 | `governance_teams`（`team.go`） | 团队 | `customer_id`、`rate_limit_id`、`source_id`、`calendar_aligned`、`budgets` 关系 | 已实现：`/api/governance/teams` CRUD |
-| `users`（`user.go`） | 全局成员账号 | `email` 唯一、`password_hash`（邀请接受前为 nil）、`status`=pending/active/disabled、`role`=admin/member | 已实现：邀请接受时创建；`/api/governance/users` 管理（含停用、重置密码令牌、删除级联） |
-| `team_members`（`teammember.go`） | 用户 × 团队 | `(team_id,user_id)` 唯一；`role_in_team`=owner/admin/member；`status`=invited/active/removed | 已实现：邀请接受 `AcceptInvitationTx`（可授予 owner/admin/member）、`join_team` 审批（只建 member）、角色修改（owner/admin/member）、移除（软删）；约束：最后一名 active owner 不可降级或移除（409） |
-| `invitations`（`invitation.go`） | 团队邀请 | `team_id`、`email`、`token` 唯一、`role_in_team`、`status`、`expires_at`(7d)、`created_by_user_id` | 已实现：创建/列表/吊销 + 公开接受 |
-| `key_requests`（`keyrequest.go`） | 用户 × 团队请求 | `kind`=join_team/extend_quota/add_vk、`status`、`virtual_key_id`、`approved_by_user_id`、`budget_limit` | 已实现：提交/我的/全量/approve/reject |
-| `governance_virtual_keys`（`virtualkey.go`） | VK（归属：team / customer / user，三者互斥；另可带 `scope_team_id` 继承团队治理） | `team_id`、`customer_id`、`user_id`、`scope_team_id`、`is_active`、`expires_at`、`last_used_at`、`budgets`、`provider_configs` | 已实现：管理面 CRUD（含 `user_id` / `scope_team_id`）＋成员自助 `POST /api/member/virtual-keys` |
+| `users`（`user.go`） | 全局成员账号 | `email` 唯一、`password_hash`（邀请接受前为 nil）、`status`=pending/active/disabled、`role`=admin/member | 已实现：邀请接受时创建；`/api/governance/users` 管理（编辑资料/角色、重新启用、停用、重置密码令牌、删除级联）；成员自助 `PUT /api/member/me`、改密码、退出所有设备 |
+| `team_members`（`teammember.go`） | 用户 × 团队 | `(team_id,user_id)` 唯一；`role_in_team`=owner/admin/member；`status`=invited/active/removed | 已实现：邀请接受 `AcceptInvitationTx`（可授予 owner/admin/member）、`join_team` 审批（只建 member）、角色修改（owner/admin/member）、移除（软删）、成员自助退出团队 `DELETE /api/member/teams/{team_id}`（软删 + 停用团队作用域 VK）；约束：最后一名 active owner 不可降级或移除（409） |
+| `invitations`（`invitation.go`） | 团队邀请 | `team_id`、`email`、`token` 唯一、`role_in_team`、`status`、`expires_at`(7d)、`created_by_user_id` | 已实现：创建/列表/吊销、重发（轮换 token + 续期 7d）、公开拒绝 `POST /api/invitations/{token}/decline`、公开查询 + 接受；公开视图返回 `team_name` |
+| `key_requests`（`keyrequest.go`） | 用户 × 团队请求 | `kind`=join_team/extend_quota/add_vk、`status`=pending/approved/rejected/cancelled、`virtual_key_id`、`approved_by_user_id`、`budget_limit`、`decision_note` | 已实现：提交/我的/全量/approve/reject + 成员撤回 `POST /api/member/key-requests/{id}/cancel` |
+| `governance_virtual_keys`（`virtualkey.go`） | VK（归属：team / customer / user，三者互斥；另可带 `scope_team_id` 继承团队治理） | `team_id`、`customer_id`、`user_id`、`scope_team_id`、`is_active`、`expires_at`、`last_used_at`、`budgets`、`provider_configs` | 已实现：管理面 CRUD（含 `user_id` / `scope_team_id`）＋成员自助 `POST /api/member/virtual-keys`、轮换 `POST /api/member/virtual-keys/{id}/rotate`、停用 `POST /api/member/virtual-keys/{id}/disable` |
+| `sessions`（`sessions.go`） | admin / member 登录会话 | `token`、`kind`=admin/member、`user_id`（成员会话归属，可空，迁移 `add_session_user_id_column`）、`expires_at` | 已实现：admin 登录 + member 登录；成员登录写入 `user_id`，改密码与退出所有设备按 `kind=member AND user_id=?` 撤销 |
 | `governance_budgets`（`budget.go`） | 可挂在 VK / Team / Customer / User 作用域模型配置 / ProviderConfig / ModelConfig 上 | `max_limit`、`current_usage`、`reset_duration`、`last_reset`、override 字段 | 已实现：CRUD、检查、用后回写 |
 | `governance_model_configs`（`modelconfig.go`） | 全局 / VK / 用户 / 团队作用域 | `scope`、`scope_id`、`model_name`、`provider`、`budgets`、`rate_limit_id` | 已实现：scoped 预算/限流检查；成员额度落在 `scope=user` + wildcard `model_name` 上 |
 | `team_model_policies`（`teammodelpolicy.go`） | 团队 × provider 模型策略 | `allowed_models`、`blacklisted_models`（黑名单优先；空白名单=全禁） | 已实现：管理面 CRUD + 请求门禁 + `/v1/models` 收窄 |
@@ -68,10 +69,15 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
 | 能力 | 状态 |
 | --- | --- |
 | Team / Customer / User / VK / ProviderConfig / ModelConfig 预算与限流的结构、CRUD、检查 | ✅ 已实现 |
-| 团队 CRUD、成员列表与增删改（改角色 / 移除）、邀请、成员登录（`/api/member/*`） | ✅ 已实现 |
+| 团队 CRUD、成员列表与增删改（改角色 / 移除）、邀请（创建/重发/吊销/拒绝/完整链接复制）、成员登录（`/api/member/*`） | ✅ 已实现 |
+| 成员门户路由与入口 | ✅ 已实现：成员登录 `/member`（已登录重定向 `/member/home`）；成员门户 `/member/home`、`/member/keys`、`/member/usage`、`/member/setup-guide`、`/member/requests`、`/member/settings`；邀请/重置密码接受页 `/invite/$token`；管理员审批队列 `/workspace/governance/key-requests`；旧成员门户路径已移除（不做旧路径重定向） |
 | `join_team` 审批自动建 membership | ✅ 已实现（固定创建 `member`，不提供 owner/admin 分配路径） |
 | 团队 owner 角色（分配 / 约束 / 展示） | ✅ 已实现：邀请与成员角色更新可授予 owner，最后一名 active owner 不可降级/移除（409），管理端与成员端角色本地化展示；**仅分配/约束/展示**，成员端 owner 管理团队权限不在本轮 |
-| 成员请求（`key_requests`）提交与审批 | ✅ 已实现（`extend_quota` 审批时自动落用户作用域预算并热加载；`add_vk` 不自动建 VK，管理员手动建） |
+| 成员请求（`key_requests`）提交与审批 | ✅ 已实现（成员 `/member/requests` 支持 join_team / extend_quota / add_vk 提交与撤回 pending；管理员在 `/workspace/governance/key-requests` 审批；`extend_quota` 审批时自动落用户作用域预算并热加载；`add_vk` 不自动建 VK，管理员手动建） |
+| 成员自助账户 | ✅ 已实现：改显示名 `PUT /api/member/me`、改密码 `POST /api/member/me/password`（旧会话失效需重新登录）、退出所有设备 `POST /api/member/me/logout-all`；`/member/settings` 提供表单 |
+| 成员团队自助 | ⚠️ 部分已实现：后端 `GET /api/member/teams`（可加入团队选择器使用）与 `DELETE /api/member/teams/{team_id}`（退出团队）已实现；成员门户暂无「退出团队」按钮（留作后续） |
+| 成员自助虚拟密钥管理 | ✅ 已实现：`/member/keys` 自助创建（继承团队共享配置）、轮换密钥值（仅返回一次新值、旧值立即失效）、停用；列表显示可读团队名 |
+| 管理端用户管理 | ✅ 已实现：用户列表/详情可编辑显示名与角色（admin/member）、重新启用 disabled 用户；停用 / 停用 VK / 删除差异有文案说明 |
 | 团队成本报表：summary/trend/details/forecast/cost-by-vk/cost-by-member | ✅ 已实现（`cost-by-member` 按 team 过滤；`cost-by-vk` 仍内存过滤，见地雷 #5） |
 | VK 的 `user_id` 注入到 `EvaluationRequest.UserID` | ✅ 已实现（`PreLLMHook` 从 VK 归属填充） |
 | `main.go` 在 `UserID != ""` 时跳过 VK 预算层级 | ✅ 已修复，带回归测试 |
@@ -85,13 +91,15 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
 | 告警闭环（规则 / 事件 / 通知 / 投影） | ✅ 已实现（`cache_miss_rate` 指标为 P1，创建即 422） |
 | 存量 `allow_all_keys` 团队 VK 的批量迁移 | ❌ 未实现（刻意只提供只读排查端点，修复需逐 key 显式列 key） |
 | 团队 `cost-by-vk` 的 SQL 级 team 过滤 | ❌ 未实现（先查全站排行再内存筛 team） |
+| 成员端 owner 管理团队（授权端点） | ❌ 未实现（本轮只补齐 owner 分配/约束/展示） |
 
 ## 5. 地雷清单（改动前必读）
 
 1. **`key_requests` 审批不是纯状态翻转**：`join_team` 通过时会创建 active `team_members` 行
    （申请者立即获得团队访问权）；`extend_quota` 通过时若带 `budget_limit + reset_duration`，
    会调用 `applyMemberQuota` 写入用户的 wildcard 模型配置预算——它会**删除该模型配置上其余 budgets，
-   只保留/更新一个**，不是累加。`add_vk` 仍由管理员单独建 VK，审批记录只回填 `virtual_key_id`。
+   只保留/更新一个**，不是累加（保留现有单预算语义）。`add_vk` 仍由管理员单独建 VK，审批记录只回填 `virtual_key_id`。
+   成员只能撤回自己的 `pending` 申请，已终态返回 409；非本人/不存在折叠为 404。
 2. **`TeamID` / `CustomerID` / `UserID` 三者互斥**：创建/更新时若同时给出会被拒。
    `scope_team_id` 是治理归属（继承团队预算/模型策略），与 owned `team_id` 相互独立；
    创建团队归属 VK 时两者若同时给出且不相等会被拒。`EffectiveTeamID()` 优先 owned `team_id`，其次 `scope_team_id`。
@@ -108,6 +116,15 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
    写规则后需失效缓存）；硬告警记录 `alert_event` 后交给 sidekiq 异步投递，不阻塞 402 响应。
 8. **最后一名 active owner 守卫**：成员角色更新与移除都在事务内统计 active owner（invited/removed 的 owner 不计入），
    目标为最后一名 active owner 时返回 409；`join_team` 审批永远只建 `member`，不会绕过 owner 分配路径。
+9. **成员自助 VK 的密钥值只返回一次**：创建与轮换响应才带明文 `value`，列表/详情只返回 `id`、`name`、
+   `team_name` 等元数据；轮换后旧值立即失效（数据库更新 + `ReloadVirtualKey` 刷新内存态），停用后密钥立即停用并从成员列表隐藏且不可在成员端重新启用。
+10. **成员会话撤销依赖 `sessions.user_id` 列**：改密码 / 退出所有设备只删除 `kind=member AND user_id=当前用户`
+    的会话；迁移 `add_session_user_id_column` 之前创建的旧会话 `user_id` 为 NULL，无法按用户撤销，最长 30 天自然过期。
+    本计划不新增管理员强制踢出成员会话的端点。
+11. **成员端点与管理端会话隔离**：`/api/member/*` 只接受成员会话 cookie（`bf_member_session`），admin cookie 不满足；
+    反之 member cookie 不能访问管理端点。登录/邀请接口失败不触发全局跳转，401 分流按当前路径判定。
+12. **`/api/member/me` 的 `teams` 只返回 active 状态成员关系**，并解析可读 `team_name`（同时带 `id`/`name`/`role` 与原始 `team_id`/`role_in_team` 别名）；
+    已退出/已移除的团队不会出现在成员门户团队列表里，要重新加入需走 `join_team` 申请。
 
 ## 6. 已知风险 / 待观察项
 
@@ -119,3 +136,5 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
   存量明文数据用 `celer-route-admin admin re-encrypt --confirm` 迁移。
 - **成员 `user_name` 不落日志**（只落 `user_id`）：报表基于 `user_id` 归因；
   若未来需要在日志列表直接展示姓名，需补解析且注意热路径开销。
+- **旧成员会话的撤销盲区**：`sessions.user_id` 列上线前的成员会话为 NULL，成员改密码/退出所有设备时不会被删除，
+  最长 30 天自然过期；如需立即全部失效，需要单独的存量迁移或运维清理脚本。

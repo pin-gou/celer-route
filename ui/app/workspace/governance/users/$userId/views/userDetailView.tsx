@@ -178,7 +178,7 @@ export default function UserDetailView() {
 						<div>
 							<div className="text-muted-foreground text-xs">{t("users.col_status")}</div>
 							<div>
-								<Badge variant={statusVariant(user.status)}>{t(`status_${user.status}`)}</Badge>
+								<Badge variant={statusVariant(user.status)}>{t(`users.status_${user.status}`)}</Badge>
 							</div>
 						</div>
 						<div className="col-span-2">
@@ -210,7 +210,9 @@ export default function UserDetailView() {
 										<div>
 											<div className="font-mono text-xs">{vk.name}</div>
 											<div className="text-muted-foreground text-xs">
-												{vk.team_id ? t("users.userDetail.teamScope", { team: vk.team_id }) : t("users.userDetail.userScope")}
+												{vk.team_id
+													? t("users.userDetail.teamScope", { team: vk.team_name || vk.team_id })
+													: t("users.userDetail.userScope")}
 											</div>
 										</div>
 										<Badge variant={vk.is_active ? "default" : "secondary"}>
@@ -239,7 +241,7 @@ export default function UserDetailView() {
 							{memberships.map((m) => (
 								<li key={m.team_id} className="flex items-center justify-between">
 									<Link to="/workspace/governance/teams/$teamId" params={{ teamId: m.team_id }} className="hover:underline">
-										{m.team_id}
+										{m.team_name || m.team_id}
 									</Link>
 									<span className="text-muted-foreground">
 										{t(`teams.role_${m.role_in_team}`, { defaultValue: m.role_in_team })} ·{" "}
