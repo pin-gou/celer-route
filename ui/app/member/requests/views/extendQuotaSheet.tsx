@@ -6,9 +6,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { getBudgetResetDurationOptions } from "@/lib/constants/governance";
-import { getErrorMessage, useMemberMeQuery, useSubmitKeyRequestMutation } from "@/lib/store";
+import { getErrorMessage, useMemberMeQuery, useMemberQuotaQuery, useSubmitKeyRequestMutation } from "@/lib/store";
 import { ExtendQuotaRequestFormSchema, extendQuotaRequestSchema } from "@/lib/types/schemas";
-import { normalizeActiveMemberTeams } from "@/lib/utils/keyRequestDisplay";
+import { formatKeyRequestBudget, normalizeActiveMemberTeams } from "@/lib/utils/keyRequestDisplay";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { AlertTriangle, Gauge, Loader2 } from "lucide-react";
 import { useEffect, useMemo } from "react";
@@ -25,15 +25,29 @@ export interface ExtendQuotaSheetProps {
 export function ExtendQuotaSheet({ open, onOpenChange, onSubmitted }: ExtendQuotaSheetProps) {
 	const { t } = useTranslation("governance-ui");
 	const me = useMemberMeQuery();
+	const quota = useMemberQuotaQuery();
 	const activeTeams = useMemo(() => normalizeActiveMemberTeams(me.data?.teams), [me.data]);
 	const durationOptions = useMemo(() => getBudgetResetDurationOptions(t), [t]);
+	const durationLabels = useMemo(() => new Map(durationOptions.map((option) => [option.value, option.label])), [durationOptions]);
 	const [submit, { isLoading }] = useSubmitKeyRequestMutation();
+
+	// Member quota is a single user-scoped wildcard model config
+	// (model_name="*", provider=nil). Show its first budget as the current
+	// quota total so the applicant can compare it against the requested total.
+	const currentBudget = useMemo(() => {
+		const scopes = quota.data?.scopes ?? [];
+		const wildcard =
+			scopes.find((scope) => scope.model_name === "*" && !scope.provider) ?? scopes.find((scope) => scope.model_name === "*");
+		const budgets = wildcard?.budgets ?? [];
+		return budgets[0] ?? null;
+	}, [quota.data]);
 
 	const {
 		register,
 		control,
 		handleSubmit,
 		reset,
+		watch,
 		formState: { errors },
 	} = useForm<ExtendQuotaRequestFormSchema>({
 		resolver: zodResolver(extendQuotaRequestSchema),
@@ -45,6 +59,14 @@ export function ExtendQuotaSheet({ open, onOpenChange, onSubmitted }: ExtendQuot
 		reset({ team_id: activeTeams[0]?.id ?? "", budget_limit: "", reset_duration: "1M", purpose: "" });
 	}, [open, activeTeams, reset]);
 
+	const budgetInput = watch("budget_limit");
+	const newTotalPreview = useMemo(() => {
+		const trimmed = (budgetInput ?? "").trim();
+		if (!trimmed) return null;
+		const parsed = Number(trimmed);
+		return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+	}, [budgetInput]);
+
 	const onSubmit = async (values: ExtendQuotaRequestFormSchema) => {
 		try {
 			await submit({
@@ -52,6 +74,7 @@ export function ExtendQuotaSheet({ open, onOpenChange, onSubmitted }: ExtendQuot
 				team_id: values.team_id,
 				purpose: values.purpose,
 				budget_limit: Number(values.budget_limit),
+				reset_duration: values.reset_duration,
 			}).unwrap();
 			toast.success(t("users.keyRequests.submitted"));
 			onOpenChange(false);
@@ -105,6 +128,37 @@ export function ExtendQuotaSheet({ open, onOpenChange, onSubmitted }: ExtendQuot
 								{errors.team_id.message}
 							</p>
 						)}
+					</div>
+
+					<div className="border-border bg-muted/30 space-y-2 rounded-sm border p-3" data-testid="extend-quota-quota-preview">
+						<div className="flex items-center justify-between gap-2 text-sm">
+							<span className="text-muted-foreground">{t("users.keyRequests.currentQuota")}</span>
+							<span className="font-medium tabular-nums" data-testid="extend-quota-current-quota">
+								{quota.isLoading
+									? "…"
+									: currentBudget
+										? formatKeyRequestBudget(currentBudget.max_limit)
+										: t("users.keyRequests.currentQuotaNone")}
+							</span>
+						</div>
+						{currentBudget && (
+							<div className="text-muted-foreground flex items-center justify-between gap-2 text-xs">
+								<span>
+									{t("users.keyRequests.resetDurationValue", {
+										duration: durationLabels.get(currentBudget.reset_duration) ?? currentBudget.reset_duration,
+									})}
+								</span>
+							</div>
+						)}
+						<div className="flex items-center justify-between gap-2 text-sm">
+							<span className="text-muted-foreground">{t("users.keyRequests.newTotal")}</span>
+							<span className="font-medium tabular-nums" data-testid="extend-quota-new-total">
+								{newTotalPreview !== null ? formatKeyRequestBudget(newTotalPreview) : "—"}
+							</span>
+						</div>
+						<p className="text-muted-foreground text-xs" data-testid="extend-quota-overwrite-hint">
+							{t("users.keyRequests.newTotalHint")}
+						</p>
 					</div>
 
 					<div className="space-y-2">

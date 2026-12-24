@@ -1780,6 +1780,9 @@ export const joinTeamRequestSchema = z.object({
 
 export type JoinTeamRequestFormSchema = z.infer<typeof joinTeamRequestSchema>;
 
+// extend_quota asks for a new quota TOTAL (approval overwrites the member's
+// current user-scoped budget rather than adding to it), so both budget_limit
+// and reset_duration stay required and must always be sent in the payload.
 export const extendQuotaRequestSchema = z.object({
 	team_id: z.string().trim().min(1, t("governance-ui:users.keyRequests.errors.teamRequired")),
 	budget_limit: z

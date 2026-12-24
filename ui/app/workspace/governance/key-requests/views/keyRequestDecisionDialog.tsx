@@ -57,15 +57,34 @@ function ApproveBody({
 		control,
 		handleSubmit,
 		reset,
+		watch,
 		formState: { errors },
 	} = useForm<ApproveKeyRequestFormSchema>({
 		resolver: zodResolver(approveKeyRequestSchema),
-		defaultValues: { budget_limit: "", reset_duration: "", virtual_key_id: "", decision_note: "" },
+		defaultValues: {
+			budget_limit: request.budget_limit != null ? String(request.budget_limit) : "",
+			reset_duration: request.reset_duration ?? "",
+			virtual_key_id: "",
+			decision_note: "",
+		},
 	});
 
+	// Prefill the applicant's requested budget + reset window so a direct
+	// approval applies the quota instead of silently flipping the status.
 	useEffect(() => {
-		reset({ budget_limit: "", reset_duration: "", virtual_key_id: "", decision_note: "" });
-	}, [request.id, reset]);
+		reset({
+			budget_limit: request.budget_limit != null ? String(request.budget_limit) : "",
+			reset_duration: request.reset_duration ?? "",
+			virtual_key_id: "",
+			decision_note: "",
+		});
+	}, [request.id, request.budget_limit, request.reset_duration, reset]);
+
+	const budgetInput = watch("budget_limit");
+	const resetDurationInput = watch("reset_duration");
+	const requestHasBudget = request.kind === "extend_quota" && request.budget_limit !== undefined && request.budget_limit !== null;
+	const requestHasPrefill = requestHasBudget || (request.reset_duration ?? "").trim() !== "";
+	const noGrantWarning = requestHasBudget && (budgetInput ?? "").trim() === "" && (resetDurationInput ?? "").trim() === "";
 
 	const onSubmit = (values: ApproveKeyRequestFormSchema) => {
 		const limitRaw = (values.budget_limit ?? "").trim();
@@ -85,6 +104,11 @@ function ApproveBody({
 					<p className="text-muted-foreground text-xs" data-testid="key-request-grant-hint">
 						{t("keyRequestsAdmin.grantOptionalHint")}
 					</p>
+					{requestHasPrefill && (
+						<p className="text-muted-foreground text-xs" data-testid="key-request-prefill-hint">
+							{t("keyRequestsAdmin.prefillHint")}
+						</p>
+					)}
 					<div className="space-y-2">
 						<Label htmlFor="key-request-budget-limit">{t("keyRequestsAdmin.budgetLimit")}</Label>
 						<Input
@@ -111,9 +135,11 @@ function ApproveBody({
 										<SelectValue placeholder={t("keyRequestsAdmin.resetDurationPlaceholder")} />
 									</SelectTrigger>
 									<SelectContent>
-										<SelectItem value="none">{t("keyRequestsAdmin.noGrant")}</SelectItem>
+										<SelectItem value="none" data-testid="key-request-reset-duration-none">
+											{t("keyRequestsAdmin.noGrant")}
+										</SelectItem>
 										{durationOptions.map((option) => (
-											<SelectItem key={option.value} value={option.value}>
+											<SelectItem key={option.value} value={option.value} data-testid={`key-request-reset-duration-option-${option.value}`}>
 												{option.label}
 											</SelectItem>
 										))}
@@ -127,6 +153,12 @@ function ApproveBody({
 							</p>
 						)}
 					</div>
+					{noGrantWarning && (
+						<Alert variant="warning" data-testid="key-request-no-grant-warning">
+							<AlertTriangle className="h-4 w-4" />
+							<AlertDescription>{t("keyRequestsAdmin.noGrantWarning")}</AlertDescription>
+						</Alert>
+					)}
 				</>
 			)}
 

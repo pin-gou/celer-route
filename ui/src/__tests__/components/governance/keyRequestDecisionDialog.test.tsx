@@ -10,6 +10,11 @@ import { KeyRequestDecisionDialog } from "@/app/workspace/governance/key-request
 import type { KeyRequest } from "@/lib/store/apis/keyRequestsApi";
 import { approveKeyRequestSchema, rejectKeyRequestSchema } from "@/lib/types/schemas";
 
+// Radix Select calls scrollIntoView when the option list opens; jsdom lacks it.
+if (typeof Element !== "undefined" && !Element.prototype.scrollIntoView) {
+	Element.prototype.scrollIntoView = () => {};
+}
+
 const extendQuotaRequest: KeyRequest = {
 	id: "kr-1",
 	user_id: "u-1",
@@ -20,6 +25,13 @@ const extendQuotaRequest: KeyRequest = {
 	status: "pending",
 	created_at: "2026-12-24T00:00:00Z",
 	updated_at: "2026-12-24T00:00:00Z",
+};
+
+const requestedQuotaRequest: KeyRequest = {
+	...extendQuotaRequest,
+	id: "kr-2",
+	budget_limit: 100,
+	reset_duration: "1M",
 };
 
 describe("approveKeyRequestSchema — paired grant validation", () => {
@@ -76,6 +88,60 @@ describe("KeyRequestDecisionDialog", () => {
 			expect(error.length).toBeGreaterThan(0);
 		});
 		expect(onApprove).not.toHaveBeenCalled();
+	});
+
+	it("prefills budget_limit and reset_duration from the request and submits them on direct approval", async () => {
+		const onApprove = vi.fn();
+		render(
+			<KeyRequestDecisionDialog
+				open
+				onOpenChange={() => {}}
+				mode="approve"
+				request={requestedQuotaRequest}
+				onApprove={onApprove}
+				onReject={() => {}}
+			/>,
+		);
+		expect((screen.getByTestId("key-request-budget-limit") as HTMLInputElement).value).toBe("100");
+		expect(screen.getByTestId("key-request-prefill-hint")).toBeTruthy();
+		expect(screen.queryByTestId("key-request-no-grant-warning")).toBeNull();
+
+		fireEvent.click(screen.getByTestId("key-request-approve-submit"));
+		await waitFor(() => {
+			expect(onApprove).toHaveBeenCalledTimes(1);
+		});
+		const payload = onApprove.mock.calls[0][0];
+		expect(payload.budget_limit).toBe(100);
+		expect(payload.reset_duration).toBe("1M");
+	});
+
+	it("warns when a budgeted request is approved with no grant", async () => {
+		const onApprove = vi.fn();
+		render(
+			<KeyRequestDecisionDialog
+				open
+				onOpenChange={() => {}}
+				mode="approve"
+				request={requestedQuotaRequest}
+				onApprove={onApprove}
+				onReject={() => {}}
+			/>,
+		);
+		fireEvent.keyDown(screen.getByTestId("key-request-reset-duration"), { key: "ArrowDown" });
+		fireEvent.click(await screen.findByTestId("key-request-reset-duration-none"));
+		fireEvent.change(screen.getByTestId("key-request-budget-limit"), { target: { value: "" } });
+
+		await waitFor(() => {
+			expect(screen.getByTestId("key-request-no-grant-warning")).toBeTruthy();
+		});
+
+		fireEvent.click(screen.getByTestId("key-request-approve-submit"));
+		await waitFor(() => {
+			expect(onApprove).toHaveBeenCalledTimes(1);
+		});
+		const payload = onApprove.mock.calls[0][0];
+		expect(payload.budget_limit).toBeUndefined();
+		expect(payload.reset_duration).toBeUndefined();
 	});
 
 	it("shows an inline error and does not call onReject without a decision note", async () => {

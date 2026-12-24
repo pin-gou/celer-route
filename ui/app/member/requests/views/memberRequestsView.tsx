@@ -7,6 +7,7 @@ import { getErrorMessage, useCancelKeyRequestMutation, useListMyKeyRequestsQuery
 import type { KeyRequestListParams, KeyRequestStatus } from "@/lib/store/apis/keyRequestsApi";
 import {
 	formatKeyRequestBudget,
+	formatKeyRequestResetDuration,
 	keyRequestKindLabelKey,
 	keyRequestStatusLabelKey,
 	keyRequestStatusVariant,
@@ -141,7 +142,16 @@ export default function MemberRequestsView() {
 										<TableCell className="max-w-[240px] text-xs whitespace-normal">
 											{request.decision_note || <span className="text-muted-foreground">—</span>}
 										</TableCell>
-										<TableCell className="text-xs tabular-nums">{formatKeyRequestBudget(request.budget_limit)}</TableCell>
+										<TableCell className="text-xs tabular-nums">
+											<span data-testid={`member-request-budget-${request.id}`}>{formatKeyRequestBudget(request.budget_limit)}</span>
+											{request.reset_duration && (
+												<p className="text-muted-foreground mt-1" data-testid={`member-request-reset-duration-${request.id}`}>
+													{t("users.keyRequests.resetDurationValue", {
+														duration: formatKeyRequestResetDuration(request.reset_duration, t),
+													})}
+												</p>
+											)}
+										</TableCell>
 										<TableCell className="text-muted-foreground text-xs">{new Date(request.created_at).toLocaleString()}</TableCell>
 										<TableCell className="text-right">
 											{request.status === "pending" && (

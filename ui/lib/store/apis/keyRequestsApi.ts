@@ -2,9 +2,10 @@ import { baseApi } from "./baseApi";
 
 // Key-request wire surface — wraps
 // transports/celer-route-http/handlers/keyrequests.go. Members submit
-// join_team / extend_quota / add_vk requests and can cancel their own
-// pending rows; admins list every row and approve/reject from the
-// governance queue. Field names mirror keyRequestView() exactly.
+// join_team / extend_quota / add_vk requests (extend_quota carries the
+// requested reset window) and can cancel their own pending rows; admins
+// list every row and approve/reject from the governance queue. Field names
+// mirror keyRequestView() exactly.
 
 export type KeyRequestKind = "join_team" | "extend_quota" | "add_vk";
 export type KeyRequestStatus = "pending" | "approved" | "rejected" | "cancelled";
@@ -18,6 +19,7 @@ export interface KeyRequest {
 	purpose: string;
 	requested_models?: string[] | null;
 	budget_limit?: number | null;
+	reset_duration?: string | null;
 	status: KeyRequestStatus;
 	approved_by_user_id?: string | null;
 	decision_note?: string | null;
@@ -32,6 +34,7 @@ export interface KeyRequestSubmitRequest {
 	team_id: string;
 	requested_models?: string[];
 	budget_limit?: number;
+	reset_duration?: string;
 }
 
 export interface KeyRequestListParams {

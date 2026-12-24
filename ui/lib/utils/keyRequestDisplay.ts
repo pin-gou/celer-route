@@ -1,5 +1,7 @@
+import { getBudgetResetDurationOptions } from "@/lib/constants/governance";
 import type { KeyRequestKind, KeyRequestStatus } from "@/lib/store/apis/keyRequestsApi";
 import type { MemberTeamMembership } from "@/lib/store/apis/sessionApi";
+import type { TFunction } from "i18next";
 
 // Translation keys are relative to the governance-ui namespace — the views
 // call t() bound to that namespace.
@@ -44,6 +46,13 @@ export function formatKeyRequestBudget(value?: number | null): string {
 	} catch {
 		return String(value);
 	}
+}
+
+export function formatKeyRequestResetDuration(duration: string | null | undefined, t: TFunction): string {
+	const trimmed = (duration ?? "").trim();
+	if (!trimmed) return "—";
+	const option = getBudgetResetDurationOptions(t).find((candidate) => candidate.value === trimmed);
+	return option?.label ?? trimmed;
 }
 
 export interface ActiveMemberTeam {

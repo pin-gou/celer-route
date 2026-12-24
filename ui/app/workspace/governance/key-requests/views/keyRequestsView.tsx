@@ -14,6 +14,7 @@ import {
 import type { KeyRequest, KeyRequestKind, KeyRequestListParams, KeyRequestStatus } from "@/lib/store/apis/keyRequestsApi";
 import {
 	formatKeyRequestBudget,
+	formatKeyRequestResetDuration,
 	keyRequestKindLabelKey,
 	keyRequestStatusLabelKey,
 	keyRequestStatusVariant,
@@ -64,9 +65,14 @@ export default function KeyRequestsView() {
 
 	const onApprove = async (payload: KeyRequestApprovePayload) => {
 		if (!decision) return;
+		const request = decision.request;
 		try {
-			await approveKeyRequest({ reqID: decision.request.id, body: payload }).unwrap();
-			toast.success(t("keyRequestsAdmin.approved"));
+			const result = await approveKeyRequest({ reqID: request.id, body: payload }).unwrap();
+			if (request.kind === "extend_quota" && request.budget_limit != null && result.member_quota_applied === false) {
+				toast.warning(t("keyRequestsAdmin.approvedNotApplied"));
+			} else {
+				toast.success(t("keyRequestsAdmin.approved"));
+			}
 			setDecision(null);
 		} catch (e) {
 			toast.error(getErrorMessage(e));
@@ -190,7 +196,16 @@ export default function KeyRequestsView() {
 												</p>
 											)}
 										</TableCell>
-										<TableCell className="text-xs tabular-nums">{formatKeyRequestBudget(request.budget_limit)}</TableCell>
+										<TableCell className="text-xs tabular-nums">
+											<span data-testid={`key-requests-budget-${request.id}`}>{formatKeyRequestBudget(request.budget_limit)}</span>
+											{request.reset_duration && (
+												<p className="text-muted-foreground mt-1" data-testid={`key-requests-reset-duration-${request.id}`}>
+													{t("keyRequestsAdmin.resetDurationValue", {
+														duration: formatKeyRequestResetDuration(request.reset_duration, t),
+													})}
+												</p>
+											)}
+										</TableCell>
 										<TableCell className="text-muted-foreground text-xs">{new Date(request.created_at).toLocaleString()}</TableCell>
 										<TableCell className="text-right">
 											{request.status === "pending" ? (

@@ -165,12 +165,12 @@
 
 ### Phase 2：extend_quota 前端闭环——当前额度、新总额语义、审批预填与生效反馈（P0 · R1 前端）
 
-- [ ] 2.1 `ui/lib/store/apis/keyRequestsApi.ts` / `ui/lib/types/schemas.ts`：`KeyRequest` 增加 `reset_duration?: string | null`；`KeyRequestSubmitRequest` 增加 `reset_duration?: string`；更新 `extendQuotaRequestSchema`（保留必填，提交 payload 必带）及必要类型
-- [ ] 2.2 `ui/app/member/requests/views/extendQuotaSheet.tsx`：接入 `useMemberQuotaQuery()`（优先 `scope=user` wildcard 预算）展示「当前额度」，根据输入展示「申请后的新总额」预览；明确文案说明管理员批准后为**覆盖为新总额**（非累加），并提交 `reset_duration`；保留既有 `member-extend-quota-*` / `extend-quota-*` testid，新增当前额度/新总额 testid
-- [ ] 2.3 `ui/app/workspace/governance/key-requests/views/keyRequestDecisionDialog.tsx`：`extend_quota` 弹窗打开时预填请求中的 `budget_limit` 与 `reset_duration`（`useEffect` 依赖 `request.id` 重置）；保留「不发放额度」选项，但当请求带 `budget_limit` 且管理员清空/选择 no grant 时在弹窗内显式警告「将批准但不会改变额度」；保留成对校验与既有 testid
-- [ ] 2.4 `ui/app/workspace/governance/key-requests/views/keyRequestsView.tsx` / `memberRequestsView.tsx` / `ui/lib/utils/keyRequestDisplay.ts`：审批成功后消费响应 `member_quota_applied`——为 false 且请求带预算时显示明确提示（而非普通成功 toast）；请求行展示 `budget_limit` 与 `reset_duration`（格式化窗口），成员可看到自己申请的额度/窗口
-- [ ] 2.5 i18n：`ui/locales/en/governance-ui.json`、`ui/locales/zh-CN/governance-ui.json` 补齐/修正文案（current quota、new total、覆盖语义、no-grant warning、approved-but-not-applied、reset duration 展示）；LLM token 保持「词元」
-- [ ] 2.6 vitest：更新/新增 `ui/src/__tests__/components/governance/keyRequestDecisionDialog.test.tsx`（预填、no-grant 警告、成对校验）与成员申请表单/审批视图用例（提交带 reset_duration、消费 `member_quota_applied`）；保留既有断言并补充新 testid
+- [x] 2.1 `ui/lib/store/apis/keyRequestsApi.ts` / `ui/lib/types/schemas.ts`：`KeyRequest` 增加 `reset_duration?: string | null`；`KeyRequestSubmitRequest` 增加 `reset_duration?: string`；更新 `extendQuotaRequestSchema`（保留必填，提交 payload 必带）及必要类型
+- [x] 2.2 `ui/app/member/requests/views/extendQuotaSheet.tsx`：接入 `useMemberQuotaQuery()`（优先 `scope=user` wildcard 预算）展示「当前额度」，根据输入展示「申请后的新总额」预览；明确文案说明管理员批准后为**覆盖为新总额**（非累加），并提交 `reset_duration`；保留既有 `member-extend-quota-*` / `extend-quota-*` testid，新增当前额度/新总额 testid
+- [x] 2.3 `ui/app/workspace/governance/key-requests/views/keyRequestDecisionDialog.tsx`：`extend_quota` 弹窗打开时预填请求中的 `budget_limit` 与 `reset_duration`（`useEffect` 依赖 `request.id` 重置）；保留「不发放额度」选项，但当请求带 `budget_limit` 且管理员清空/选择 no grant 时在弹窗内显式警告「将批准但不会改变额度」；保留成对校验与既有 testid
+- [x] 2.4 `ui/app/workspace/governance/key-requests/views/keyRequestsView.tsx` / `memberRequestsView.tsx` / `ui/lib/utils/keyRequestDisplay.ts`：审批成功后消费响应 `member_quota_applied`——为 false 且请求带预算时显示明确提示（而非普通成功 toast）；请求行展示 `budget_limit` 与 `reset_duration`（格式化窗口），成员可看到自己申请的额度/窗口
+- [x] 2.5 i18n：`ui/locales/en/governance-ui.json`、`ui/locales/zh-CN/governance-ui.json` 补齐/修正文案（current quota、new total、覆盖语义、no-grant warning、approved-but-not-applied、reset duration 展示）；LLM token 保持「词元」
+- [x] 2.6 vitest：更新/新增 `ui/src/__tests__/components/governance/keyRequestDecisionDialog.test.tsx`（预填、no-grant 警告、成对校验）与成员申请表单/审批视图用例（提交带 reset_duration、消费 `member_quota_applied`）；保留既有断言并补充新 testid
 
 **涉及文件**：
 - `ui/lib/store/apis/keyRequestsApi.ts`、`ui/lib/types/schemas.ts`、`ui/lib/utils/keyRequestDisplay.ts`
