@@ -454,13 +454,13 @@
 
 ### Phase 11：真实成员登录 E2E 覆盖与本机运行时验证（P2 + 运行时验证）
 
-- [ ] 11.1 E2E：新增/更新 `tests/e2e/features/member-portal/` 用例：
+- [x] 11.1 E2E：新增/更新 `tests/e2e/features/member-portal/` 用例：
   - 邀请接受页：打开 `/invite/<token>` → 设置密码 → 成功提示 → 用新账号登录 `/member` → 落入 `/member/home`
   - 已登录成员 journey：`/member/home` → `/member/keys`（创建密钥、看到一次性值、轮换、停用）→ `/member/usage` → `/member/setup-guide` → `/member/settings`（改资料/退出登录）；断言无管理侧栏元素（如管理导航/CommandPalette）出现
   - 成员申请链路：成员发起 `join_team` 申请 → 管理员在 `/workspace/governance/key-requests` 批准 → 成员看到状态变化（若需要新增 member fixture/helper，放在 `tests/e2e/core/` 下复用）
   - 更新既有未登录重定向断言：`/member/keys|usage|setup-guide` → 重定向 `/member`
-- [ ] 11.2 新增 member fixture/helper（`tests/e2e/core/fixtures/` 或现有模式）：通过 admin API 建团队/邀请/接受、或提供测试种子而造成可复用的 member session 登录态
-- [ ] 11.3 运行时环境准备（`local`，用户已确认需要 `prepare_env`）：
+- [x] 11.2 新增 member fixture/helper（`tests/e2e/core/fixtures/` 或现有模式）：通过 admin API 建团队/邀请/接受、或提供测试种子而造成可复用的 member session 登录态
+- [x] 11.3 运行时环境准备（`local`，用户已确认需要 `prepare_env`）：
   - `export PG_AGENT_SESSION="$(date -u +%Y-%m-%d)-team-ux"`
   - 执行 prepare_env（环境已就绪可先 `describe_env` 确认后跳过）：
     `python3 .pg/skills/src/runtime/bin/pg-invoke-hook.py --caller pg-agent --session "$PG_AGENT_SESSION" --env local --action prepare_env`
@@ -468,8 +468,8 @@
     - `celer-route-api` / `celer-route-api-1`：`stop` → `start` → `health_check`
     - `ui-dev` / `ui-dev-1`：`stop` → `start` → `health_check`
     （`--env local --role <role> --instance <instance> --action <action>`，全部经 `pg-invoke-hook.py`，禁止直接 `bash .pg/hooks/*.sh`）
-- [ ] 11.4 运行时冒烟：在 local 环境用 admin 凭据（`.pg/hooks/local/prepare.sh` / fixture 如提供）走一遍：创建邀请 → `/invite/<token>` 接受 → `/member` 登录 → `/member/home` → 创建密钥 → 提交申请 → 管理员审批，确认无 404/401 误跳转/控制台错误；把命令与结果写入计划完成说明（不提交临时日志）
-- [ ] 11.5 跑 E2E 验证：`make run-e2e FLOW=member-portal`（或能覆盖上述 spec 的 flow），必要时同时跑 `FLOW=governance` 中受影响用例
+- [x] 11.4 运行时冒烟：在 local 环境用 admin 凭据（`.pg/hooks/local/prepare.sh` / fixture 如提供）走一遍：创建邀请 → `/invite/<token>` 接受 → `/member` 登录 → `/member/home` → 创建密钥 → 提交申请 → 管理员审批，确认无 404/401 误跳转/控制台错误；把命令与结果写入计划完成说明（不提交临时日志）
+- [x] 11.5 跑 E2E 验证：`make run-e2e FLOW=member-portal`（或能覆盖上述 spec 的 flow），必要时同时跑 `FLOW=governance` 中受影响用例
 
 **涉及文件**：
 - `tests/e2e/features/member-portal/member-portal.spec.ts`（改）
@@ -488,3 +488,9 @@
 - 新 E2E 以真实成员身份覆盖邀请接受、登录、门户导航、密钥自助管理、成员申请审批链路与退出；旧 URL 重定向断言更新且通过。
 - `local` 环境按 hooks 协议完成 prepare_env（或确认就绪）→ stop + start → health_check → 冒烟验证通过；结果记录在阶段完成说明中。
 - 提交前执行 `cd ui && npm run format && npm run i18n:check`，工作区无未提交改动（除本阶段提交本身）。
+
+**Phase 11 完成说明**：
+- **11.1 / 11.2**：新增 `tests/e2e/core/fixtures/member.fixture.ts`（admin 会话保障、建团队/团队共享配置 VK/邀请/接受、成员 UI 登录、清理与“无管理壳”断言）；更新 `member-portal.spec.ts`（6 条未登录重定向 + 已登录成员 journey：建/轮换/停用密钥、usage/setup-guide/settings 改资料/退出，断言无 sidebar/CommandPalette/workspace 链接），新增 `invitation-accept.spec.ts`（邀请接受→登录→`/member/home`、已用/已撤销失败态）与 `member-requests.spec.ts`（成员 `join_team` 申请→管理员 `/workspace/governance/key-requests` 批准→成员状态变更并获得团队）。
+- **11.3**：`PG_AGENT_SESSION="2026-12-24-team-ux"`；`pg-invoke-hook.py --env local --action prepare_env --wait-for-completion` 通过（provider/key/routing-rule/model-config 校验通过）；两个角色依次 `stop` → `start` → `health_check` 均通过（`ui-dev` 3008 / `celer-route-api` 9080 返回 200；API start 需在调用环境中补 `PATH=/usr/local/go/bin:$PATH`，首次因 go 不在 hook PATH 失败后重试成功）。
+- **11.4**：在 local 环境（admin / CelerRoute-2026，auth enabled）运行临时冒烟脚本（未提交）：管理端登录→建团队/团队共享 VK/邀请→public GET/POST 接受→成员登录→`/member/me`、`auth-status`→`/member/virtual-keys` 创建/轮换/停用→提交 `join_team`→管理员审批→成员 me/key-requests 回读；全部 200/201 且清理完成。另以临时 Playwright 脚本走 UI（邀请失败页→成员登录→home/keys/requests/usage/settings/setup-guide→创建密钥→提交申请→管理端批准），响应与 console 均无 4xx/错误。额外观察（未在本阶段范围修复）：① 已登录状态下整页刷新 `/member` 当前会触发 `MatchInnerImpl` 异常显示空白页（loader `redirect({ href: "/member/home" })`，Phase 3 遗留）；② 成员壳退出登录后因 `MemberSession` 失效触发一次无害 `401 GET /api/member/me`（cookie 已清理，无页面误跳转）。
+- **11.5**：`BASE_URL=http://localhost:3008 SKIP_WEB_SERVER=1 make run-e2e FLOW=member-portal` → 11 passed；`cd ui && npm run format && npm run i18n:check`、`npm run lint`（0 errors）、`npm run build` 均通过。

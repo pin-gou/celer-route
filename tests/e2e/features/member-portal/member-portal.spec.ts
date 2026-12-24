@@ -1,52 +1,152 @@
 import { expect, test } from "../../core/fixtures/base.fixture";
+import {
+	apiPath,
+	expectMemberShellWithoutAdminChrome,
+	loginMemberViaUI,
+	openMemberBrowser,
+	provisionMember,
+} from "../../core/fixtures/member.fixture";
 
-// Member-portal smoke: Phase-2 P0 surfaces at /member/{keys,usage,setup-guide}.
-// These are pure route-mount smoke tests. We don't log in (the
-// member-side fixture is a follow-up); instead we prove the new routes
-// are owned by the SPA — not the static 404 page — by asserting that
-// the parent layout's auth-gate loader redirects an unauthenticated
-// visitor to /member, which is the actual member-login path Batch C-A
-// registered (ui/app/member/layout.tsx). That loader is the
-// same one that guards /member/* today; the new sub-routes
-// only get to render under it, so this also confirms TanStack Router
-// is registering /member/keys|usage|setup-guide (otherwise
-// we'd hit 404, not the loader redirect).
-//
-// The Quick-Actions hrefs on the /member landing page are
-// covered separately by the vitest unit test in
-// ui/src/__tests__/components/memberPortal/quickActions.test.tsx —
-// that test renders the portal view directly with a mocked RTK
-// Query hook, so it doesn't need a member session.
-test.describe("Member portal — Phase-2 P0 surfaces", () => {
-	test("/member/keys is owned by the SPA (redirects unauthenticated to /member)", async ({ page }) => {
-		const response = await page.goto("/member/keys");
-		expect(response).not.toBeNull();
-		await expect(page).toHaveURL(/\/member(?:\?.*)?$/, { timeout: 10_000 });
-		const body = await page.locator("body").innerText();
-		expect(body).not.toMatch(/Page not found/);
-		// And the member-login form is rendered (so we know /member
-		// is wired, not just a placeholder).
-		await expect(page.getByTestId("member-login-form")).toBeVisible();
-		await expect(page.getByTestId("member-login-email")).toBeVisible();
-		await expect(page.getByTestId("member-login-password")).toBeVisible();
-		await expect(page.getByTestId("member-login-submit")).toBeVisible();
-	});
+// Member-portal smoke: /member/{home,keys,usage,setup-guide,requests,settings}
+// are owned by the SPA (not the static 404 page) and guarded by the /member
+// layout loader, which redirects an unauthenticated visitor to the member
+// login surface at /member.
+const PROTECTED_MEMBER_ROUTES = ["/member/home", "/member/keys", "/member/usage", "/member/setup-guide", "/member/requests", "/member/settings"];
 
-	test("/member/usage is owned by the SPA (redirects unauthenticated to /member)", async ({ page }) => {
-		const response = await page.goto("/member/usage");
-		expect(response).not.toBeNull();
-		await expect(page).toHaveURL(/\/member(?:\?.*)?$/, { timeout: 10_000 });
-		const body = await page.locator("body").innerText();
-		expect(body).not.toMatch(/Page not found/);
-		await expect(page.getByTestId("member-login-form")).toBeVisible();
-	});
+test.describe("Member portal — unauthenticated redirects", () => {
+	for (const route of PROTECTED_MEMBER_ROUTES) {
+		test(`${route} redirects unauthenticated visitors to /member`, async ({ page }) => {
+			const response = await page.goto(route);
+			expect(response).not.toBeNull();
+			await expect(page).toHaveURL(/\/member(?:\?.*)?$/, { timeout: 10_000 });
+			const body = await page.locator("body").innerText();
+			expect(body).not.toMatch(/Page not found/);
+			await expect(page.getByTestId("member-login-form")).toBeVisible();
+			await expect(page.getByTestId("member-login-email")).toBeVisible();
+			await expect(page.getByTestId("member-login-password")).toBeVisible();
+			await expect(page.getByTestId("member-login-submit")).toBeVisible();
+		});
+	}
+});
 
-	test("/member/setup-guide is owned by the SPA (redirects unauthenticated to /member)", async ({ page }) => {
-		const response = await page.goto("/member/setup-guide");
-		expect(response).not.toBeNull();
-		await expect(page).toHaveURL(/\/member(?:\?.*)?$/, { timeout: 10_000 });
-		const body = await page.locator("body").innerText();
-		expect(body).not.toMatch(/Page not found/);
-		await expect(page.getByTestId("member-login-form")).toBeVisible();
+test.describe("Member portal — signed-in member journey", () => {
+	test("navigates home → keys → usage → setup-guide → settings, manages a key, and signs out", async ({ browser, baseURL, request }) => {
+		const member = await provisionMember({ request, withSharedConfig: true });
+		const { context, page } = await openMemberBrowser(browser, baseURL);
+
+		try {
+			await loginMemberViaUI(page, member.email, member.password);
+
+			// Home: identity + team + member-only chrome.
+			await expect(page.getByTestId("member-shell-email")).toContainText(member.email);
+			await expect(page.getByTestId(`member-team-${member.team.id}`)).toBeVisible();
+			await expectMemberShellWithoutAdminChrome(page);
+
+			// Keys: create → one-time value → rotate → disable.
+			await page.getByTestId("member-shell-nav-keys").click();
+			await expect(page).toHaveURL(/\/member\/keys$/);
+			await expect(page.getByTestId("member-keys")).toBeVisible();
+			await expect(page.getByTestId("member-keys-title")).toBeVisible();
+
+			const keyName = `journey-key-${Date.now()}`;
+			await page.getByTestId("member-key-create-open").click();
+			await expect(page.getByTestId("member-key-create-sheet")).toBeVisible();
+			await expect(page.getByTestId("member-key-create-team-resolved")).toContainText(member.team.name);
+			await page.getByTestId("member-key-create-name").fill(keyName);
+
+			const [createResponse] = await Promise.all([
+				page.waitForResponse((r) => apiPath(r.url()) === "/api/member/virtual-keys" && r.request().method() === "POST"),
+				page.getByTestId("member-key-create-submit").click(),
+			]);
+			expect(createResponse.status()).toBe(201);
+			const createBody = (await createResponse.json()) as {
+				virtual_key: { id: string; name: string; value: string };
+			};
+			const vkId = createBody.virtual_key.id;
+			const createdValue = createBody.virtual_key.value;
+			expect(createdValue).toMatch(/^sk-bf-/);
+
+			await expect(page.getByTestId("member-key-created-warning")).toBeVisible();
+			await expect(page.getByTestId("member-key-created-value")).toHaveText(createdValue);
+			await page.getByTestId("member-key-create-done").click();
+			await expect(page.getByTestId("member-key-create-sheet")).toHaveCount(0);
+
+			const keyRow = page.getByTestId(`member-keys-row-${vkId}`);
+			await expect(keyRow).toBeVisible();
+			await expect(keyRow).toContainText(keyName);
+
+			// Rotate exposes a fresh one-time value.
+			await page.getByTestId(`member-keys-rotate-${vkId}`).click();
+			await expect(page.getByTestId("member-key-rotate-sheet")).toBeVisible();
+			const [rotateResponse] = await Promise.all([
+				page.waitForResponse((r) => apiPath(r.url()) === `/api/member/virtual-keys/${vkId}/rotate` && r.request().method() === "POST"),
+				page.getByTestId("member-key-rotate-submit").click(),
+			]);
+			expect(rotateResponse.status()).toBe(200);
+			const rotateBody = (await rotateResponse.json()) as {
+				virtual_key: { id: string; value: string };
+			};
+			const rotatedValue = rotateBody.virtual_key.value;
+			expect(rotatedValue).toMatch(/^sk-bf-/);
+			expect(rotatedValue).not.toBe(createdValue);
+			await expect(page.getByTestId("member-key-rotate-created-warning")).toBeVisible();
+			await expect(page.getByTestId("member-key-rotate-created-value")).toHaveText(rotatedValue);
+			await page.getByTestId("member-key-rotate-done").click();
+			await expect(page.getByTestId("member-key-rotate-sheet")).toHaveCount(0);
+
+			// Disable removes the key from the active list.
+			await page.getByTestId(`member-keys-disable-${vkId}`).click();
+			await expect(page.getByTestId("member-key-disable-dialog")).toBeVisible();
+			const [disableResponse] = await Promise.all([
+				page.waitForResponse((r) => apiPath(r.url()) === `/api/member/virtual-keys/${vkId}/disable` && r.request().method() === "POST"),
+				page.getByTestId("member-key-disable-confirm").click(),
+			]);
+			expect(disableResponse.status()).toBe(200);
+			await expect(page.getByTestId(`member-keys-row-${vkId}`)).toHaveCount(0);
+
+			// Usage: member-scoped view reflects no active keys after disable.
+			await page.getByTestId("member-shell-nav-usage").click();
+			await expect(page).toHaveURL(/\/member\/usage$/);
+			await expect(page.getByTestId("member-usage")).toBeVisible();
+			await expect(page.getByTestId("member-usage-title")).toBeVisible();
+			await expect(page.getByTestId("member-usage-vk-count")).toHaveText("0");
+
+			// Setup guide: available base URL and no active keys listed.
+			await page.getByTestId("member-shell-nav-setup-guide").click();
+			await expect(page).toHaveURL(/\/member\/setup-guide$/);
+			await expect(page.getByTestId("member-setup-guide")).toBeVisible();
+			await expect(page.getByTestId("member-setup-guide-base-url")).not.toBeEmpty();
+			await expect(page.getByTestId("member-setup-guide-no-keys")).toBeVisible();
+
+			// Settings: update profile, then sign out.
+			await page.getByTestId("member-shell-nav-settings").click();
+			await expect(page).toHaveURL(/\/member\/settings$/);
+			await expect(page.getByTestId("member-settings")).toBeVisible();
+			await expect(page.getByTestId("member-settings-email")).toHaveValue(member.email);
+			await expectMemberShellWithoutAdminChrome(page);
+
+			const updatedName = `Updated Member ${Date.now()}`;
+			await page.getByTestId("member-settings-display-name").fill(updatedName);
+			const [profileResponse] = await Promise.all([
+				page.waitForResponse((r) => apiPath(r.url()) === "/api/member/me" && r.request().method() === "PUT"),
+				page.getByTestId("member-settings-profile-submit").click(),
+			]);
+			expect(profileResponse.status()).toBe(200);
+			await page.reload();
+			await expect(page.getByTestId("member-settings")).toBeVisible();
+			await expect(page.getByTestId("member-settings-display-name")).toHaveValue(updatedName);
+
+			const [logoutResponse] = await Promise.all([
+				page.waitForResponse((r) => apiPath(r.url()) === "/api/member/logout" && r.request().method() === "POST"),
+				page.getByTestId("member-shell-signout").click(),
+			]);
+			expect(logoutResponse.status()).toBe(200);
+			await expect(page).toHaveURL(/\/member(?:\?.*)?$/);
+			await expect(page.getByTestId("member-login-form")).toBeVisible();
+			await expect(page.getByTestId("member-shell")).toHaveCount(0);
+		} finally {
+			await context.close();
+			await member.cleanup();
+		}
 	});
 });
