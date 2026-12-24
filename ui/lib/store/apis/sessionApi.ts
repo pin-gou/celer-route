@@ -47,6 +47,17 @@ export interface MemberTeamMembership {
 	id: string;
 	name: string;
 	role: string;
+	/** Active / invited / removed — present on the raw membership shape. */
+	status?: string;
+	team_id?: string;
+	team_name?: string;
+	role_in_team?: string;
+}
+
+// GET /api/member/teams — teams the member is not already an active member of.
+// The join_team request picker uses this list; only id + name are exposed.
+export interface MemberJoinableTeamsResponse {
+	teams: { id: string; name: string }[];
 }
 
 export interface MemberLoginResponse {
@@ -272,6 +283,10 @@ export const sessionApi = baseApi.injectEndpoints({
 			query: () => ({ url: "/member/me", method: "GET" }),
 			providesTags: ["MemberSession"],
 		}),
+		memberJoinableTeams: builder.query<MemberJoinableTeamsResponse, void>({
+			query: () => ({ url: "/member/teams", method: "GET" }),
+			providesTags: ["MemberSession"],
+		}),
 		// ── Member portal surfaces (Phase-2 P0 unlock) ───────────────
 		// GET /api/member/virtual-keys — list the active, non-expired
 		// VKs owned by the current member. Provider-key metadata is
@@ -328,6 +343,7 @@ export const {
 	useMemberLoginMutation,
 	useMemberLogoutMutation,
 	useMemberMeQuery,
+	useMemberJoinableTeamsQuery,
 	useMemberVirtualKeysQuery,
 	useCreateMemberVirtualKeyMutation,
 	useMemberVirtualKeyQuotaQuery,

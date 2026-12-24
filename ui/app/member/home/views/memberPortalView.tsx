@@ -2,7 +2,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { getErrorMessage, useMemberLogoutMutation, useMemberMeQuery } from "@/lib/store";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { LogOut, RefreshCw, ShieldCheck, UserPlus, Users } from "lucide-react";
+import { ClipboardList, LogOut, RefreshCw, ShieldCheck, UserPlus, Users } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -159,6 +159,12 @@ export default function MemberPortalView() {
 					<Button asChild variant="outline">
 						<Link to="/member/keys" data-testid="member-portal-keys">
 							{t("users.memberPortal.keyRequests")}
+						</Link>
+					</Button>
+					<Button asChild variant="outline">
+						<Link to="/member/requests" data-testid="member-portal-requests">
+							<ClipboardList className="mr-2 h-4 w-4" />
+							{t("users.memberPortal.requests")}
 						</Link>
 					</Button>
 					<Button variant="outline" onClick={() => setJoinSheetOpen(true)} data-testid="member-portal-join-team">

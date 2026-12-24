@@ -242,6 +242,7 @@ export const baseApi = createApi({
 		"RtkRenderers",
 		"CatalogBundles",
 		"LogsStorage",
+		"KeyRequests",
 	],
 	endpoints: () => ({}),
 });

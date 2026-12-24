@@ -43,10 +43,12 @@ vi.mock("@/lib/store", () => ({
 
 // react-i18next must return predictable labels for our assertions.
 vi.mock("react-i18next", () => ({
+	initReactI18next: { type: "3rdParty", init: () => {} },
 	useTranslation: () => ({
 		t: (key: string) => {
 			const lookup: Record<string, string> = {
 				"users.memberPortal.keyRequests": "Key requests",
+				"users.memberPortal.requests": "My requests",
 				"users.memberPortal.usage": "Usage",
 				"users.memberPortal.setupGuide": "Setup guide",
 				"users.memberPortal.signOut": "Sign out",
@@ -106,6 +108,8 @@ describe("MemberPortalView — Quick Actions", () => {
 		expect(keys.getAttribute("href")).toBe("/member/keys");
 		expect(usage.getAttribute("href")).toBe("/member/usage");
 		expect(billing.getAttribute("href")).toBe("/member/setup-guide");
+		const requests = screen.getByTestId("member-portal-requests");
+		expect(requests.getAttribute("href")).toBe("/member/requests");
 	});
 
 	it("does not render Quick Action buttons in a disabled state", () => {

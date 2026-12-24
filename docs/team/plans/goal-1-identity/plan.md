@@ -261,21 +261,21 @@
 
 ### Phase 5：key request 前端闭环——管理员审批队列 + 成员申请中心 + 团队选择器（P0 / P1 / P2）
 
-- [ ] 5.1 RTK Query：`ui/lib/store/apis/keyRequestsApi.ts` 增加 `listAllKeyRequests`（admin，支持 status/kind/team/user/分页筛选）、`approveKeyRequest`、`rejectKeyRequest`，细粒度 tags（如 `KeyRequests` + per-team id），成员侧 `submit/listMine/cancelKeyRequest` 齐全
-- [ ] 5.2 管理员审批页：新增 `ui/app/workspace/governance/key-requests/{layout,page,views}`，列表展示申请人/团队/kind/状态/理由/预算字段/时间；pending 行提供 approve / reject 弹窗：
+- [x] 5.1 RTK Query：`ui/lib/store/apis/keyRequestsApi.ts` 增加 `listAllKeyRequests`（admin，支持 status/kind/team/user/分页筛选）、`approveKeyRequest`、`rejectKeyRequest`，细粒度 tags（如 `KeyRequests` + per-team id），成员侧 `submit/listMine/cancelKeyRequest` 齐全
+- [x] 5.2 管理员审批页：新增 `ui/app/workspace/governance/key-requests/{layout,page,views}`，列表展示申请人/团队/kind/状态/理由/预算字段/时间；pending 行提供 approve / reject 弹窗：
   - `extend_quota`：批准时可选填 `budget_limit` + `reset_duration`（两者必须成对，表单 zod 校验；后端已支持自动落用户作用域预算）
   - `join_team`：批准仅确认
   - `add_vk`：批准时可回填 `virtual_key_id`（可选，提醒仍需管理员单独建 VK）
   - 拒绝需填 `decision_note`；成功后 invalidate 列表
-- [ ] 5.3 导航：`ui/hooks/useNavItems.tsx` 在 Access Control（治理）下增加「成员申请 / Key Requests」入口（RBAC 沿用现有 settings/governance 权限判断），并支持路由 `/workspace/governance/key-requests`
-- [ ] 5.4 成员端申请中心：新增 `ui/app/member/requests/{layout,page,views}`：
+- [x] 5.3 导航：`ui/hooks/useNavItems.tsx` 在 Access Control（治理）下增加「成员申请 / Key Requests」入口（RBAC 沿用现有 settings/governance 权限判断），并支持路由 `/workspace/governance/key-requests`
+- [x] 5.4 成员端申请中心：新增 `ui/app/member/requests/{layout,page,views}`：
   - 「我的申请」列表（状态、kind、团队名、决策备注、grant 金额）与 pending 行「撤回」按钮
   - 三种申请发起 Sheet：`join_team`（团队用实体选择器，不再手填 UUID）、`extend_quota`（选择自己 active 团队 + budget_limit/reset_duration + purpose）、`add_vk`（选择团队 + purpose + requested_models 可选）
   - `joinTeamSheet` 改造为使用新选择器并复用校验（保留旧 `join-team*` testid 不删除；新增选择器的 testid）
-- [ ] 5.5 新增实体选择器 `ui/components/entitySelectors/memberTeamSelector.tsx`：遵循 `entitySelector.tsx` 契约（`useEntitySelectorSearch`、memoized options、LabelResolver、`OwnProps & EntitySelectorModeProps`、默认页大小），数据源走 `GET /api/member/teams`（仅用于 join_team 选择可加入团队）；不要手写 picker
-- [ ] 5.6 成员壳导航（Phase 3 的 `MemberShell`）加入「成员申请」入口；门户快捷操作接入新路由
-- [ ] 5.7 i18n：`en/`、`zh-CN/` 补齐管理审批页与成员申请中心全部文案；跑 `npm run i18n:check`
-- [ ] 5.8 单测：为审批弹窗的 grant 成对校验、成员申请状态映射补 vitest 用例（可参考 `ui/src/__tests__/components/memberPortal/quickActions.test.tsx` 的 mock 方式）
+- [x] 5.5 新增实体选择器 `ui/components/entitySelectors/memberTeamSelector.tsx`：遵循 `entitySelector.tsx` 契约（`useEntitySelectorSearch`、memoized options、LabelResolver、`OwnProps & EntitySelectorModeProps`、默认页大小），数据源走 `GET /api/member/teams`（仅用于 join_team 选择可加入团队）；不要手写 picker
+- [x] 5.6 成员壳导航（Phase 3 的 `MemberShell`）加入「成员申请」入口；门户快捷操作接入新路由
+- [x] 5.7 i18n：`en/`、`zh-CN/` 补齐管理审批页与成员申请中心全部文案；跑 `npm run i18n:check`
+- [x] 5.8 单测：为审批弹窗的 grant 成对校验、成员申请状态映射补 vitest 用例（可参考 `ui/src/__tests__/components/memberPortal/quickActions.test.tsx` 的 mock 方式）
 
 **涉及文件**：
 - `ui/lib/store/apis/keyRequestsApi.ts`、`ui/lib/store/apis/sessionApi.ts`、`ui/lib/store/apis/teamsApi.ts`（如团队查询共用类型）

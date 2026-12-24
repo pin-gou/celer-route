@@ -69,7 +69,8 @@
 		"reports": "Reports",
 		"reportsStandardPrices": "Standard Prices",
 		"reportsGatewayDelta": "Gateway Delta",
-		"extensions": "Extensions"
+		"extensions": "Extensions",
+		"keyRequests": "Key Requests"
 	},
 	"action": {
 		"save": "Save",

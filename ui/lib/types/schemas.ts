@@ -1721,6 +1721,86 @@ export const inviteAcceptFormSchema = z
 
 export type InviteAcceptFormSchema = z.infer<typeof inviteAcceptFormSchema>;
 
+// ── Key request forms (member apply sheets + admin decision dialog) ──────
+
+const parsePositiveAmount = (value: string | undefined): number | null => {
+	const trimmed = (value ?? "").trim();
+	if (!trimmed) return null;
+	const parsed = Number(trimmed);
+	if (!Number.isFinite(parsed) || parsed <= 0) return null;
+	return parsed;
+};
+
+export const joinTeamRequestSchema = z.object({
+	team_id: z.string().trim().min(1, t("governance-ui:users.keyRequests.errors.teamRequired")),
+	purpose: z.string().trim().min(1, t("governance-ui:users.keyRequests.errors.purposeRequired")),
+});
+
+export type JoinTeamRequestFormSchema = z.infer<typeof joinTeamRequestSchema>;
+
+export const extendQuotaRequestSchema = z.object({
+	team_id: z.string().trim().min(1, t("governance-ui:users.keyRequests.errors.teamRequired")),
+	budget_limit: z
+		.string()
+		.trim()
+		.min(1, t("governance-ui:users.keyRequests.errors.budgetInvalid"))
+		.refine((value) => parsePositiveAmount(value) !== null, {
+			message: t("governance-ui:users.keyRequests.errors.budgetInvalid"),
+		}),
+	reset_duration: z.string().trim().min(1, t("governance-ui:users.keyRequests.errors.resetDurationRequired")),
+	purpose: z.string().trim().min(1, t("governance-ui:users.keyRequests.errors.purposeRequired")),
+});
+
+export type ExtendQuotaRequestFormSchema = z.infer<typeof extendQuotaRequestSchema>;
+
+export const addVkRequestSchema = z.object({
+	team_id: z.string().trim().min(1, t("governance-ui:users.keyRequests.errors.teamRequired")),
+	purpose: z.string().trim().min(1, t("governance-ui:users.keyRequests.errors.purposeRequired")),
+	requested_models: z.string().max(500, t("governance-ui:users.keyRequests.errors.modelsTooLong")).optional(),
+});
+
+export type AddVkRequestFormSchema = z.infer<typeof addVkRequestSchema>;
+
+// Admin approve: for extend_quota a grant is either empty (status flip only)
+// or both halves together. A limit with no window (or vice versa) is rejected
+// inline — mirrors the backend's paired-field check.
+export const approveKeyRequestSchema = z
+	.object({
+		budget_limit: z.string().optional(),
+		reset_duration: z.string().optional(),
+		virtual_key_id: z.string().optional(),
+		decision_note: z.string().optional(),
+	})
+	.superRefine((data, ctx) => {
+		const limitRaw = (data.budget_limit ?? "").trim();
+		const durationRaw = (data.reset_duration ?? "").trim();
+		const hasLimit = limitRaw !== "";
+		const hasDuration = durationRaw !== "";
+		if (hasLimit !== hasDuration) {
+			ctx.addIssue({
+				code: "custom",
+				path: [hasLimit ? "reset_duration" : "budget_limit"],
+				message: t("governance-ui:keyRequestsAdmin.errors.grantPair"),
+			});
+			return;
+		}
+		if (hasLimit && parsePositiveAmount(limitRaw) === null) {
+			ctx.addIssue({
+				code: "custom",
+				path: ["budget_limit"],
+				message: t("governance-ui:keyRequestsAdmin.errors.budgetPositive"),
+			});
+		}
+	});
+
+export type ApproveKeyRequestFormSchema = z.infer<typeof approveKeyRequestSchema>;
+
+export const rejectKeyRequestSchema = z.object({
+	decision_note: z.string().trim().min(1, t("governance-ui:keyRequestsAdmin.errors.decisionNoteRequired")),
+});
+
+export type RejectKeyRequestFormSchema = z.infer<typeof rejectKeyRequestSchema>;
+
 // Export type inference helpers
 export type SecretVar = z.infer<typeof secretVarSchema>;
 export type MCPClientUpdateSchema = z.infer<typeof mcpClientUpdateSchema>;

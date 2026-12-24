@@ -8,6 +8,7 @@ import {
 	Boxes,
 	Building2,
 	ChartColumnBig,
+	ClipboardList,
 	ChevronsLeftRightEllipsis,
 	Flag,
 	FlaskConical,
@@ -338,6 +339,13 @@ export function useNavItems() {
 						description: "Manage teams, members & team policies",
 						hidden: true,
 					},
+					{
+						title: t("nav.keyRequests"),
+						url: "/workspace/governance/key-requests",
+						icon: ClipboardList,
+						description: "Review member key requests",
+						hidden: true,
+					},
 				],
 			},
 			{
@@ -352,6 +360,13 @@ export function useNavItems() {
 				url: "/workspace/governance/teams",
 				icon: Building2,
 				description: "Manage teams, members & team policies",
+				hasAccess: isDbConnected ? hasSettingsAccess : false,
+			},
+			{
+				title: t("nav.keyRequests"),
+				url: "/workspace/governance/key-requests",
+				icon: ClipboardList,
+				description: "Review member key requests",
 				hasAccess: isDbConnected ? hasSettingsAccess : false,
 			},
 			{

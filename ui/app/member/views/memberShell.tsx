@@ -4,7 +4,7 @@ import { ThemeToggle } from "@/components/themeToggle";
 import { useBranding } from "@/lib/hooks/useBranding";
 import { getErrorMessage, useMemberLogoutMutation, useMemberMeQuery } from "@/lib/store";
 import { Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
-import { Activity, BookOpen, Home, KeyRound, LogOut } from "lucide-react";
+import { Activity, BookOpen, ClipboardList, Home, KeyRound, LogOut } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -13,6 +13,7 @@ import { toast } from "sonner";
 const NAV_ITEMS = [
 	{ to: "/member/home", labelKey: "users.memberPortal.nav.home", icon: Home, testId: "member-shell-nav-home" },
 	{ to: "/member/keys", labelKey: "users.memberPortal.nav.keys", icon: KeyRound, testId: "member-shell-nav-keys" },
+	{ to: "/member/requests", labelKey: "users.memberPortal.nav.requests", icon: ClipboardList, testId: "member-shell-nav-requests" },
 	{ to: "/member/usage", labelKey: "users.memberPortal.nav.usage", icon: Activity, testId: "member-shell-nav-usage" },
 	{ to: "/member/setup-guide", labelKey: "users.memberPortal.nav.setupGuide", icon: BookOpen, testId: "member-shell-nav-setup-guide" },
 ] as const;
