@@ -203,12 +203,12 @@
 
 ### Phase 3：团队成员生命周期收口——removed 重新加入、最后 owner 守卫、成员退出团队（P0/P1 · R2/R5/R4）
 
-- [ ] 3.1 **red before green（后端）**：`keyrequests_test.go` 新增用例——`removed` membership 的 `join_team` 申请批准后恢复为 `active`、`role_in_team=member`、`joined_at` 更新；旧团队作用域 VK 不被自动重新启用；`invited` 状态审批行为明确（返回 409 或按定义处理，不静默 approved 却未生效）；`memberteams_test.go` 新增最后一名 active owner 调用 `leaveTeam` 返回 409 且不改状态/不停用 VK，多 owner/普通成员可正常退出
-- [ ] 3.2 ConfigStore：增加事务可用的 membership 恢复/创建支持（如 `RestoreTeamMemberForJoin` 或扩展 `CreateTeamMember` / `UpdateKeyRequest` 接受可选 `tx ...*gorm.DB`）；`RestoreTeamMemberForJoin` 将 `(team_id,user_id)` 行更新为 `status=active`、`role_in_team=member`、`joined_at=now`、`updated_at=now`，保留历史行
-- [ ] 3.3 `transports/celer-route-http/handlers/keyrequests.go`：`join_team` 审批在同一事务内完成 membership 创建/恢复与 key_request 状态更新；`existing` 为 `removed` 时恢复，`nil` 时创建，已 `active` 时不重复创建，`invited` 时不静默通过（返回可读 409）；不调用 re-enable VK
-- [ ] 3.4 `transports/celer-route-http/handlers/memberteams.go`：`leaveTeam` 在事务内先复用 `CountActiveTeamOwners(ctx, teamID, tx)`，当成员为 active owner 且 owners <= 1 返回 `configstore.ErrLastTeamOwner` → HTTP 409（文案与管理员移除一致）；随后执行软删与停用团队作用域 VK/reload 不变
-- [ ] 3.5 前端：`ui/lib/store/apis/sessionApi.ts` 增加 `leaveMemberTeam` mutation（`DELETE /member/teams/{team_id}`，细粒度 invalidates `MemberSession`、`MemberVirtualKeys` 等）；`ui/app/member/home/views/memberPortalView.tsx` 在成员团队列表提供「退出团队」按钮 + 确认弹窗（说明会停用其团队作用域 VK、不可在成员端恢复），成功后 toast 并刷新；新增 `member-team-leave-{teamID}` 等 testid，保留既有 `member-team-{teamID}` 等
-- [ ] 3.6 i18n en/zh-CN 新增退出团队相关文案；vitest 覆盖确认弹窗/409 错误提示；更新既有成员门户测试 mock
+- [x] 3.1 **red before green（后端）**：`keyrequests_test.go` 新增用例——`removed` membership 的 `join_team` 申请批准后恢复为 `active`、`role_in_team=member`、`joined_at` 更新；旧团队作用域 VK 不被自动重新启用；`invited` 状态审批行为明确（返回 409 或按定义处理，不静默 approved 却未生效）；`memberteams_test.go` 新增最后一名 active owner 调用 `leaveTeam` 返回 409 且不改状态/不停用 VK，多 owner/普通成员可正常退出
+- [x] 3.2 ConfigStore：增加事务可用的 membership 恢复/创建支持（如 `RestoreTeamMemberForJoin` 或扩展 `CreateTeamMember` / `UpdateKeyRequest` 接受可选 `tx ...*gorm.DB`）；`RestoreTeamMemberForJoin` 将 `(team_id,user_id)` 行更新为 `status=active`、`role_in_team=member`、`joined_at=now`、`updated_at=now`，保留历史行
+- [x] 3.3 `transports/celer-route-http/handlers/keyrequests.go`：`join_team` 审批在同一事务内完成 membership 创建/恢复与 key_request 状态更新；`existing` 为 `removed` 时恢复，`nil` 时创建，已 `active` 时不重复创建，`invited` 时不静默通过（返回可读 409）；不调用 re-enable VK
+- [x] 3.4 `transports/celer-route-http/handlers/memberteams.go`：`leaveTeam` 在事务内先复用 `CountActiveTeamOwners(ctx, teamID, tx)`，当成员为 active owner 且 owners <= 1 返回 `configstore.ErrLastTeamOwner` → HTTP 409（文案与管理员移除一致）；随后执行软删与停用团队作用域 VK/reload 不变
+- [x] 3.5 前端：`ui/lib/store/apis/sessionApi.ts` 增加 `leaveMemberTeam` mutation（`DELETE /member/teams/{team_id}`，细粒度 invalidates `MemberSession`、`MemberVirtualKeys` 等）；`ui/app/member/home/views/memberPortalView.tsx` 在成员团队列表提供「退出团队」按钮 + 确认弹窗（说明会停用其团队作用域 VK、不可在成员端恢复），成功后 toast 并刷新；新增 `member-team-leave-{teamID}` 等 testid，保留既有 `member-team-{teamID}` 等
+- [x] 3.6 i18n en/zh-CN 新增退出团队相关文案；vitest 覆盖确认弹窗/409 错误提示；更新既有成员门户测试 mock
 
 **涉及文件**：
 - `framework/configstore/store.go`、`framework/configstore/rdb.go`、`framework/configstore/rdbmemberlifecycle_test.go`（补恢复/守卫存储测试）

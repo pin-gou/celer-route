@@ -453,6 +453,15 @@
 			"billing": "Billing",
 			"setupGuide": "Setup guide",
 			"adminNote": "You are also an admin. Visit /workspace/config/security for the admin surface.",
+			"leaveTeam": {
+				"action": "Leave team",
+				"title": "Leave {{name}}?",
+				"confirmDescription": "Leaving this team revokes your team access and deactivates your API keys scoped to this team. These keys cannot be restored from the member portal; create new keys or ask an administrator if you need access again.",
+				"confirm": "Leave team",
+				"confirming": "Leaving…",
+				"cancel": "Cancel",
+				"success": "You have left {{name}}."
+			},
 			"requests": "My requests"
 		},
 		"keyRequests": {

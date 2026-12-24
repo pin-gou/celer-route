@@ -1303,11 +1303,15 @@ func (m *MockConfigStore) CountActiveTeamOwners(ctx context.Context, teamID stri
 	return 0, nil
 }
 
-func (m *MockConfigStore) CreateTeamMember(ctx context.Context, member *tables.TableTeamMember) error {
+func (m *MockConfigStore) CreateTeamMember(ctx context.Context, member *tables.TableTeamMember, tx ...*gorm.DB) error {
 	return nil
 }
 
 func (m *MockConfigStore) UpdateTeamMember(ctx context.Context, member *tables.TableTeamMember) error {
+	return nil
+}
+
+func (m *MockConfigStore) RestoreTeamMemberForJoin(ctx context.Context, teamID, userID string, joinedAt time.Time, tx ...*gorm.DB) error {
 	return nil
 }
 
@@ -1378,7 +1382,7 @@ func (m *MockConfigStore) ListKeyRequests(ctx context.Context, status, userID, t
 	return nil, 0, nil
 }
 
-func (m *MockConfigStore) UpdateKeyRequest(ctx context.Context, req *tables.TableKeyRequest) error {
+func (m *MockConfigStore) UpdateKeyRequest(ctx context.Context, req *tables.TableKeyRequest, tx ...*gorm.DB) error {
 	return nil
 }
 

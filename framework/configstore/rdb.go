@@ -6618,9 +6618,37 @@ func (s *RDBConfigStore) CountActiveTeamOwners(ctx context.Context, teamID strin
 
 // CreateTeamMember inserts a membership row. The unique index on
 // (team_id, user_id) raises a duplicate-key error if the same pair is
-// inserted twice; callers convert that into a 409.
-func (s *RDBConfigStore) CreateTeamMember(ctx context.Context, member *tables.TableTeamMember) error {
-	return s.DB().WithContext(ctx).Create(member).Error
+// inserted twice; callers convert that into a 409. The optional tx lets
+// join_team approval create the membership and update key_requests atomically.
+func (s *RDBConfigStore) CreateTeamMember(ctx context.Context, member *tables.TableTeamMember, tx ...*gorm.DB) error {
+	return s.teamMemberDB(tx).WithContext(ctx).Create(member).Error
+}
+
+// RestoreTeamMemberForJoin reactivates a removed membership row for an
+// approved join_team request. Role is fixed to member and joined_at is
+// refreshed to the approval time; the row itself survives so historical usage
+// stays attributable. UpdateColumns skips TableTeamMember.BeforeSave (which
+// would reject a bare model with empty team/user and doesn't validate the
+// targeted columns anyway), so updated_at is written explicitly.
+func (s *RDBConfigStore) RestoreTeamMemberForJoin(ctx context.Context, teamID, userID string, joinedAt time.Time, tx ...*gorm.DB) error {
+	if joinedAt.IsZero() {
+		joinedAt = time.Now().UTC()
+	}
+	res := s.teamMemberDB(tx).WithContext(ctx).Model(&tables.TableTeamMember{}).
+		Where("team_id = ? AND user_id = ?", teamID, userID).
+		UpdateColumns(map[string]any{
+			"status":       tables.TeamMemberStatusActive,
+			"role_in_team": tables.TeamMemberRoleMember,
+			"joined_at":    joinedAt.UTC(),
+			"updated_at":   time.Now().UTC(),
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // UpdateTeamMember saves all fields of an existing team_member row.
@@ -7073,9 +7101,14 @@ func (s *RDBConfigStore) ListKeyRequests(ctx context.Context, status, userID, te
 
 // UpdateKeyRequest persists the row back. Approval flips Status + writes
 // the approver + decision_note; the matching virtual_key_id back-fill is
-// optional and only relevant for add_vk / extend_quota.
-func (s *RDBConfigStore) UpdateKeyRequest(ctx context.Context, req *tables.TableKeyRequest) error {
-	return s.DB().WithContext(ctx).Save(req).Error
+// optional and only relevant for add_vk / extend_quota. The optional tx lets
+// join_team approval share one transaction with the membership change.
+func (s *RDBConfigStore) UpdateKeyRequest(ctx context.Context, req *tables.TableKeyRequest, tx ...*gorm.DB) error {
+	db := s.DB()
+	if len(tx) > 0 && tx[0] != nil {
+		db = tx[0]
+	}
+	return db.WithContext(ctx).Save(req).Error
 }
 
 // DisableUserVKeys flips every active VK owned by the given user to

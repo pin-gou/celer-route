@@ -148,6 +148,103 @@ func TestDeactivateTeamMemberScopedVirtualKeys(t *testing.T) {
 	assert.Empty(t, ids)
 }
 
+// TestRestoreTeamMemberForJoin pins the in-place rejoin restore: the historical
+// removed row survives (same id, count unchanged) and is rewritten to
+// status=active, role=member, joined_at=the supplied approval time and a fresh
+// updated_at. A missing pair returns ErrNotFound, and the tx form participates
+// in a caller-owned transaction.
+func TestRestoreTeamMemberForJoin(t *testing.T) {
+	store := newPhase2TestStore(t)
+	ctx := context.Background()
+	old := time.Now().UTC().Add(-72 * time.Hour)
+	require.NoError(t, store.CreateTeamMember(ctx, &tables.TableTeamMember{
+		ID:         "m-hist",
+		TeamID:     "team-1",
+		UserID:     "user-1",
+		RoleInTeam: tables.TeamMemberRoleOwner,
+		Status:     tables.TeamMemberStatusRemoved,
+		JoinedAt:   old,
+		CreatedAt:  old,
+		UpdatedAt:  old,
+	}))
+
+	now := time.Now().UTC()
+	require.NoError(t, store.RestoreTeamMemberForJoin(ctx, "team-1", "user-1", now))
+	got, err := store.GetTeamMembership(ctx, "team-1", "user-1")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "m-hist", got.ID, "restore must update the historical row in place")
+	assert.Equal(t, tables.TeamMemberStatusActive, got.Status)
+	assert.Equal(t, tables.TeamMemberRoleMember, got.RoleInTeam, "rejoin role is fixed to member")
+	assert.WithinDuration(t, now, got.JoinedAt, time.Second)
+	assert.True(t, got.UpdatedAt.After(old), "updated_at must be bumped")
+
+	var count int64
+	require.NoError(t, store.DB().WithContext(ctx).Model(&tables.TableTeamMember{}).Count(&count).Error)
+	assert.EqualValues(t, 1, count, "restore must not create a second row")
+
+	assert.ErrorIs(t, store.RestoreTeamMemberForJoin(ctx, "team-1", "ghost", now), ErrNotFound)
+
+	require.NoError(t, store.ExecuteTransaction(ctx, func(tx *gorm.DB) error {
+		return store.RestoreTeamMemberForJoin(ctx, "team-1", "user-1", now, tx)
+	}))
+}
+
+// TestJoinTeamRestoreAndKeyRequestUpdateTxIsAtomic pins the approval
+// transaction contract: restoring the membership and flipping key_requests to
+// approved share one transaction, so a failure rolls both back and a commit
+// persists both.
+func TestJoinTeamRestoreAndKeyRequestUpdateTxIsAtomic(t *testing.T) {
+	store := newPhase2TestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	require.NoError(t, store.CreateTeamMember(ctx, &tables.TableTeamMember{
+		ID: "m-1", TeamID: "team-1", UserID: "user-1",
+		RoleInTeam: tables.TeamMemberRoleMember, Status: tables.TeamMemberStatusRemoved,
+		JoinedAt: now.Add(-time.Hour), CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour),
+	}))
+	req := &tables.TableKeyRequest{
+		ID: "kr-1", UserID: "user-1", TeamID: "team-1",
+		Kind: tables.KeyRequestKindJoinTeam, Purpose: "rejoin",
+		Status: tables.KeyRequestStatusPending, CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, store.CreateKeyRequest(ctx, req))
+
+	err := store.ExecuteTransaction(ctx, func(tx *gorm.DB) error {
+		if err := store.RestoreTeamMemberForJoin(ctx, "team-1", "user-1", now, tx); err != nil {
+			return err
+		}
+		req.MarkApproved("admin", "", now)
+		if err := store.UpdateKeyRequest(ctx, req, tx); err != nil {
+			return err
+		}
+		return assert.AnError
+	})
+	require.ErrorIs(t, err, assert.AnError)
+	member, err := store.GetTeamMembership(ctx, "team-1", "user-1")
+	require.NoError(t, err)
+	require.NotNil(t, member)
+	assert.Equal(t, tables.TeamMemberStatusRemoved, member.Status, "restore must roll back with the transaction")
+	gotReq, err := store.GetKeyRequestByID(ctx, "kr-1")
+	require.NoError(t, err)
+	require.NotNil(t, gotReq)
+	assert.Equal(t, tables.KeyRequestStatusPending, gotReq.Status, "key request update must roll back with the transaction")
+
+	require.NoError(t, store.ExecuteTransaction(ctx, func(tx *gorm.DB) error {
+		if err := store.RestoreTeamMemberForJoin(ctx, "team-1", "user-1", now, tx); err != nil {
+			return err
+		}
+		req.MarkApproved("admin", "", now)
+		return store.UpdateKeyRequest(ctx, req, tx)
+	}))
+	member, err = store.GetTeamMembership(ctx, "team-1", "user-1")
+	require.NoError(t, err)
+	assert.Equal(t, tables.TeamMemberStatusActive, member.Status)
+	gotReq, err = store.GetKeyRequestByID(ctx, "kr-1")
+	require.NoError(t, err)
+	assert.Equal(t, tables.KeyRequestStatusApproved, gotReq.Status)
+}
+
 // TestRemoveTeamMemberTxIsAtomic pins the handler's transaction strategy: the
 // status flip and the key deactivation commit together or not at all. A failure
 // injected after the status update must leave the membership active.

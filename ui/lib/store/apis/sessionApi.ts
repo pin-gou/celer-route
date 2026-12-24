@@ -60,6 +60,14 @@ export interface MemberJoinableTeamsResponse {
 	teams: { id: string; name: string }[];
 }
 
+// DELETE /api/member/teams/{team_id} — member self-leave. On success the
+// membership becomes status=removed and every team-scoped VK owned by the
+// member for that team is deactivated; the response lists those key ids.
+export interface LeaveMemberTeamResponse {
+	message: string;
+	disabled_virtual_keys: string[];
+}
+
 export interface MemberLoginResponse {
 	message: string;
 	user: MemberUserView;
@@ -357,6 +365,14 @@ export const sessionApi = baseApi.injectEndpoints({
 			query: () => ({ url: "/member/teams", method: "GET" }),
 			providesTags: ["MemberSession"],
 		}),
+		// DELETE /api/member/teams/{team_id} — leave a team. Invalidates the
+		// member profile (teams list) and the key list so deactivated
+		// team-scoped keys disappear immediately; usage/quota/setup-guide all
+		// carry MemberSession too.
+		leaveMemberTeam: builder.mutation<LeaveMemberTeamResponse, { teamID: string }>({
+			query: ({ teamID }) => ({ url: `/member/teams/${encodeURIComponent(teamID)}`, method: "DELETE" }),
+			invalidatesTags: ["MemberSession", "MemberVirtualKeys"],
+		}),
 		// ── Member portal surfaces (Phase-2 P0 unlock) ───────────────
 		// GET /api/member/virtual-keys — list the active, non-expired
 		// VKs owned by the current member. Provider-key metadata is
@@ -429,6 +445,7 @@ export const {
 	useChangeMemberPasswordMutation,
 	useMemberLogoutAllMutation,
 	useMemberJoinableTeamsQuery,
+	useLeaveMemberTeamMutation,
 	useMemberVirtualKeysQuery,
 	useCreateMemberVirtualKeyMutation,
 	useRotateMemberVirtualKeyMutation,

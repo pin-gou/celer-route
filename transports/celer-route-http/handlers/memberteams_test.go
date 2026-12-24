@@ -258,6 +258,79 @@ func TestMemberLeaveTeamSoftDeletesAndDisablesScopedKeys(t *testing.T) {
 	}
 }
 
+// TestMemberLeaveTeamLastOwnerGuard pins R5: the last active owner cannot
+// self-leave through the member portal/API (409, same semantics as the admin
+// removal guard) and no membership/VK mutation runs. Invited/removed owners
+// do not keep a team from tripping the guard.
+func TestMemberLeaveTeamLastOwnerGuard(t *testing.T) {
+	store := newFakeMemberTeamsStore()
+	store.seedTeam(&tables.TableTeam{ID: "team-1", Name: "Team One"})
+	store.seedMembership(activeMember("team-1", "owner-1", tables.TeamMemberRoleOwner))
+	store.seedMembership(&tables.TableTeamMember{
+		ID: "m-removed-owner", TeamID: "team-1", UserID: "owner-removed",
+		RoleInTeam: tables.TeamMemberRoleOwner, Status: tables.TeamMemberStatusRemoved,
+	})
+	store.seedVirtualKey(&tables.TableVirtualKey{
+		ID: "vk-owner", UserID: schemas.Ptr("owner-1"), ScopeTeamID: schemas.Ptr("team-1"), IsActive: boolPtr(true),
+	})
+	mgr := &recordingGovernanceManager{}
+	h := NewMemberTeamsHandler(store, mgr)
+	ctx := memberTeamsCtx("owner-1", "team-1")
+	h.leaveTeam(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusConflict {
+		t.Fatalf("want 409, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if member := store.membership("team-1", "owner-1"); member == nil || member.Status != tables.TeamMemberStatusActive {
+		t.Fatalf("last owner membership must stay active, got %+v", member)
+	}
+	if vk := store.virtualKey("vk-owner"); vk == nil || !vk.IsActiveValue() {
+		t.Fatalf("last owner's team VK must stay active, got %+v", vk)
+	}
+	if len(mgr.reloaded) != 0 {
+		t.Fatalf("rejected leave must not reload any VK, got %v", mgr.reloaded)
+	}
+	if !store.called("CountActiveTeamOwners") {
+		t.Fatal("leaveTeam must consult CountActiveTeamOwners")
+	}
+	if store.called("UpdateTeamMemberStatus") || store.called("DeactivateTeamMemberScopedVirtualKeys") {
+		t.Fatal("rejected leave must not run any membership/VK mutation")
+	}
+}
+
+// TestMemberLeaveTeamOwnerAllowedWhenAnotherOwnerRemains pins the other side
+// of the guard: an active owner may leave once a second active owner exists,
+// and their team-scoped keys are still deactivated + reloaded.
+func TestMemberLeaveTeamOwnerAllowedWhenAnotherOwnerRemains(t *testing.T) {
+	store := newFakeMemberTeamsStore()
+	store.seedTeam(&tables.TableTeam{ID: "team-1", Name: "Team One"})
+	store.seedMembership(activeMember("team-1", "owner-1", tables.TeamMemberRoleOwner))
+	store.seedMembership(activeMember("team-1", "owner-2", tables.TeamMemberRoleOwner))
+	store.seedVirtualKey(&tables.TableVirtualKey{
+		ID: "vk-owner", UserID: schemas.Ptr("owner-1"), ScopeTeamID: schemas.Ptr("team-1"), IsActive: boolPtr(true),
+	})
+	mgr := &recordingGovernanceManager{}
+	h := NewMemberTeamsHandler(store, mgr)
+	ctx := memberTeamsCtx("owner-1", "team-1")
+	h.leaveTeam(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if m := store.membership("team-1", "owner-1"); m == nil || m.Status != tables.TeamMemberStatusRemoved {
+		t.Fatalf("leaving owner must become removed, got %+v", m)
+	}
+	if m := store.membership("team-1", "owner-2"); m == nil || m.Status != tables.TeamMemberStatusActive {
+		t.Fatalf("remaining owner must stay active, got %+v", m)
+	}
+	if vk := store.virtualKey("vk-owner"); vk == nil || vk.IsActiveValue() {
+		t.Fatalf("leaving owner's team VK must be deactivated, got %+v", vk)
+	}
+	if len(mgr.reloaded) != 1 || mgr.reloaded[0] != "vk-owner" {
+		t.Fatalf("governance reloads got %v, want [vk-owner]", mgr.reloaded)
+	}
+}
+
 // TestMemberLeaveTeamErrorMapping pins 401 / 404 / 409 without side effects.
 func TestMemberLeaveTeamErrorMapping(t *testing.T) {
 	t.Run("missing session", func(t *testing.T) {

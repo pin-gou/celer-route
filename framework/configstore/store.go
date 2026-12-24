@@ -537,8 +537,14 @@ type ConfigStore interface {
 	// in one team. Used inside the member role-update / removal transaction to
 	// enforce the "last active owner cannot be demoted or removed" invariant.
 	CountActiveTeamOwners(ctx context.Context, teamID string, tx ...*gorm.DB) (int64, error)
-	CreateTeamMember(ctx context.Context, member *tables.TableTeamMember) error
+	CreateTeamMember(ctx context.Context, member *tables.TableTeamMember, tx ...*gorm.DB) error
 	UpdateTeamMember(ctx context.Context, member *tables.TableTeamMember) error
+	// RestoreTeamMemberForJoin reactivates an existing removed membership row
+	// in place for an approved join_team request: status=active, role fixed to
+	// member (join requests never mint owner/admin), joined_at refreshed to the
+	// approval time, updated_at bumped. The historical row (and its ID) survives
+	// so usage attribution is preserved. Returns ErrNotFound when no row matches.
+	RestoreTeamMemberForJoin(ctx context.Context, teamID, userID string, joinedAt time.Time, tx ...*gorm.DB) error
 	// UpdateTeamMemberRole changes only role_in_team on the (team_id, user_id)
 	// row and bumps updated_at. Returns ErrNotFound when no row matches. The
 	// role enum is validated by the caller because a targeted column update
@@ -596,7 +602,7 @@ type ConfigStore interface {
 	CreateKeyRequest(ctx context.Context, req *tables.TableKeyRequest) error
 	GetKeyRequestByID(ctx context.Context, id string) (*tables.TableKeyRequest, error)
 	ListKeyRequests(ctx context.Context, status, userID, teamID string, limit, offset int) ([]tables.TableKeyRequest, int64, error)
-	UpdateKeyRequest(ctx context.Context, req *tables.TableKeyRequest) error
+	UpdateKeyRequest(ctx context.Context, req *tables.TableKeyRequest, tx ...*gorm.DB) error
 
 	// DisableUserVKeys flips every active VK owned by the given user to
 	// is_active=false (used by the offboarding flow in flows.md §4). It

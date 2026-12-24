@@ -118,6 +118,8 @@ func (h *MemberTeamsHandler) listJoinableTeams(ctx *fasthttp.RequestCtx) {
 //   - unknown team → 404
 //   - no membership row → 404
 //   - membership is not active (invited / removed) → 409
+//   - active owner is the last active owner → 409 (same guard/message as the
+//     admin removeTeamMember path, so a team cannot be left ownerless)
 //
 // On success the membership row is soft-deleted (status='removed') and every
 // VK owned by the caller and scoped to this team is deactivated in the same
@@ -160,6 +162,19 @@ func (h *MemberTeamsHandler) leaveTeam(ctx *fasthttp.RequestCtx) {
 
 	var disabled []string
 	err = h.store.ExecuteTransaction(ctx, func(tx *gorm.DB) error {
+		// The last active owner cannot self-leave: removing them would leave
+		// the team ownerless, mirroring removeTeamMember's invariant. Check
+		// inside the transaction before any mutation so a rejected leave leaves
+		// membership + team-scoped VKs untouched.
+		if member.Status == tables.TeamMemberStatusActive && member.RoleInTeam == tables.TeamMemberRoleOwner {
+			owners, cerr := h.store.CountActiveTeamOwners(ctx, teamID, tx)
+			if cerr != nil {
+				return cerr
+			}
+			if owners <= 1 {
+				return configstore.ErrLastTeamOwner
+			}
+		}
 		if err := h.store.UpdateTeamMemberStatus(ctx, teamID, userID, tables.TeamMemberStatusRemoved, tx); err != nil {
 			return err
 		}
@@ -171,11 +186,14 @@ func (h *MemberTeamsHandler) leaveTeam(ctx *fasthttp.RequestCtx) {
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, configstore.ErrNotFound) {
+		switch {
+		case errors.Is(err, configstore.ErrLastTeamOwner):
+			SendError(ctx, fasthttp.StatusConflict, "Cannot remove the last active team owner; promote another member to owner first")
+		case errors.Is(err, configstore.ErrNotFound):
 			SendError(ctx, fasthttp.StatusNotFound, "Team member not found")
-			return
+		default:
+			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to leave team: %v", err))
 		}
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to leave team: %v", err))
 		return
 	}
 

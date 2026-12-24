@@ -1,8 +1,18 @@
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "@/components/ui/alertDialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { getErrorMessage, useMemberLogoutMutation, useMemberMeQuery } from "@/lib/store";
+import { getErrorMessage, useLeaveMemberTeamMutation, useMemberLogoutMutation, useMemberMeQuery } from "@/lib/store";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { ClipboardList, LogOut, RefreshCw, ShieldCheck, UserPlus, Users } from "lucide-react";
+import { ClipboardList, LogOut, RefreshCw, ShieldCheck, UserMinus, UserPlus, Users } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -25,13 +35,27 @@ export default function MemberPortalView() {
 	const navigate = useNavigate();
 	const { data, isLoading, isError, error, refetch, isFetching } = useMemberMeQuery();
 	const [memberLogout, { isLoading: isLoggingOut }] = useMemberLogoutMutation();
+	const [leaveMemberTeam, { isLoading: isLeaving }] = useLeaveMemberTeamMutation();
 	const [joinSheetOpen, setJoinSheetOpen] = useState(false);
+	const [leaveTarget, setLeaveTarget] = useState<{ teamID: string; teamName: string } | null>(null);
 
 	const onSignOut = async () => {
 		try {
 			await memberLogout().unwrap();
 			toast.success(t("users.memberPortal.signedOut"));
 			navigate({ to: "/member" });
+		} catch (e) {
+			toast.error(getErrorMessage(e));
+		}
+	};
+
+	const onConfirmLeave = async () => {
+		if (!leaveTarget || isLeaving) return;
+		try {
+			await leaveMemberTeam({ teamID: leaveTarget.teamID }).unwrap();
+			toast.success(t("users.memberPortal.leaveTeam.success", { name: leaveTarget.teamName }));
+			setLeaveTarget(null);
+			refetch();
 		} catch (e) {
 			toast.error(getErrorMessage(e));
 		}
@@ -131,9 +155,23 @@ export default function MemberPortalView() {
 									const teamName = m.name || m.team_name || m.team_id || teamID;
 									const role = m.role ?? m.role_in_team ?? "";
 									return (
-										<li key={teamID} className="flex items-center justify-between" data-testid={`member-team-${teamID}`}>
-											<span className="font-medium">{teamName}</span>
-											<span className="text-muted-foreground">{t(`teams.role_${role}`, { defaultValue: role })}</span>
+										<li key={teamID} className="flex items-center justify-between gap-2" data-testid={`member-team-${teamID}`}>
+											<div className="flex flex-col">
+												<span className="font-medium">{teamName}</span>
+												<span className="text-muted-foreground text-xs">{t(`teams.role_${role}`, { defaultValue: role })}</span>
+											</div>
+											{teamID ? (
+												<Button
+													variant="ghost"
+													size="sm"
+													className="text-destructive hover:text-destructive"
+													onClick={() => setLeaveTarget({ teamID, teamName })}
+													data-testid={`member-team-leave-${teamID}`}
+												>
+													<UserMinus className="mr-1 h-3.5 w-3.5" />
+													{t("users.memberPortal.leaveTeam.action")}
+												</Button>
+											) : null}
 										</li>
 									);
 								})}
@@ -183,6 +221,34 @@ export default function MemberPortalView() {
 			</Card>
 
 			<JoinTeamSheet open={joinSheetOpen} onOpenChange={setJoinSheetOpen} onSubmitted={() => refetch()} />
+
+			<AlertDialog
+				open={!!leaveTarget}
+				onOpenChange={(open) => {
+					if (!open && !isLeaving) setLeaveTarget(null);
+				}}
+			>
+				<AlertDialogContent data-testid="member-team-leave-dialog">
+					<AlertDialogHeader>
+						<AlertDialogTitle>{t("users.memberPortal.leaveTeam.title", { name: leaveTarget?.teamName ?? "" })}</AlertDialogTitle>
+						<AlertDialogDescription>{t("users.memberPortal.leaveTeam.confirmDescription")}</AlertDialogDescription>
+					</AlertDialogHeader>
+					<AlertDialogFooter>
+						<AlertDialogCancel data-testid="member-team-leave-cancel">{t("users.memberPortal.leaveTeam.cancel")}</AlertDialogCancel>
+						<AlertDialogAction
+							className="bg-destructive hover:bg-destructive/90"
+							onClick={(e) => {
+								e.preventDefault();
+								void onConfirmLeave();
+							}}
+							disabled={isLeaving}
+							data-testid="member-team-leave-confirm"
+						>
+							{isLeaving ? t("users.memberPortal.leaveTeam.confirming") : t("users.memberPortal.leaveTeam.confirm")}
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
 		</div>
 	);
 }

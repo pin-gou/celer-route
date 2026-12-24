@@ -35,6 +35,7 @@ vi.mock("@/lib/store", () => ({
 		isFetching: false,
 	}),
 	useMemberLogoutMutation: () => [vi.fn().mockResolvedValue({}), { isLoading: false }],
+	useLeaveMemberTeamMutation: () => [vi.fn().mockResolvedValue({}), { isLoading: false }],
 	useSubmitKeyRequestMutation: () => [vi.fn().mockResolvedValue({}), { isLoading: false }],
 	getErrorMessage: () => "x",
 }));
@@ -61,6 +62,7 @@ vi.mock("react-i18next", () => ({
 				"users.memberPortal.never": "Never",
 				"users.memberPortal.quickActions": "Quick actions",
 				"users.memberPortal.quickActionsHint": "…",
+				"users.memberPortal.leaveTeam.action": "Leave team",
 				"users.memberPortal.status_active": "Active",
 				"users.memberPortal.status_pending": "Pending",
 				"users.memberPortal.status_disabled": "Disabled",

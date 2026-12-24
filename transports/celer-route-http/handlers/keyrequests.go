@@ -21,11 +21,18 @@ import (
 // KeyRequestHandler exposes member-side "submit request" + admin-side
 // "approve / reject" endpoints. Approval is NOT side-effect free: for a
 // join_team request, approving it creates an active team_members row when the
-// user has no existing membership (see approve, ~L277-299), so the applicant
-// gains team access immediately — the request row is not just a status flip.
-// VK creation is still left to the existing /api/governance/virtual-keys POST
-// handler so admin remains the sole owner of VK lifecycle — see
+// user has no existing membership, or restores a removed row back to active
+// member in place (see approve), so the applicant gains team access
+// immediately — the request row is not just a status flip. VK creation is
+// still left to the existing /api/governance/virtual-keys POST handler so
+// admin remains the sole owner of VK lifecycle — see
 // temp/team/01-identity/flows.md flow 1.5 + flow 2.
+
+// errJoinTeamInvited marks a join_team approval blocked because the user has
+// a pending invitation row: activating an invited membership through approval
+// would bypass the accept-invitation flow, and marking the request approved
+// while leaving the row invited is a silent no-op. The handler maps it to 409.
+var errJoinTeamInvited = errors.New("user has a pending invitation to this team; accept the invitation instead")
 type KeyRequestHandler struct {
 	store configstore.ConfigStore
 	// governanceManager is optional. When present, an approved extend_quota
@@ -255,7 +262,10 @@ func (h *KeyRequestHandler) listAll(ctx *fasthttp.RequestCtx) {
 
 // approve handles POST /api/governance/key-requests/:req_id/approve.
 // Side effects by kind:
-//   - join_team: create the team_members row (status=active).
+//   - join_team: create the team_members row (status=active) when absent, or
+//     restore a removed row back to active/member (refreshing joined_at); an
+//     invited row is a 409 rather than a silent status-only approval. The
+//     membership change and key_request update share one transaction.
 //   - extend_quota: when the body carries a complete grant
 //     (budget_limit + reset_duration), create/update the member's
 //     user-scoped wildcard model config so the approval actually takes
@@ -348,6 +358,67 @@ func (h *KeyRequestHandler) approve(ctx *fasthttp.RequestCtx) {
 		req.VirtualKeyID = &payload.VirtualKeyID
 	}
 
+	// join_team side effect: resolve/create/restore the membership row and
+	// mark the request approved in ONE transaction, so an error can never
+	// leave "approved but membership unchanged" (or the reverse). VK creation
+	// and re-enabling old team-scoped keys remain separate admin actions — a
+	// removed member rejoining gets a fresh active membership but their old
+	// deactivated VKs stay off until an admin (or the member) creates/enables
+	// one.
+	if req.Kind == tables.KeyRequestKindJoinTeam {
+		err := h.store.ExecuteTransaction(ctx, func(tx *gorm.DB) error {
+			existing, err := h.store.GetTeamMembership(ctx, req.TeamID, req.UserID)
+			if err != nil {
+				return err
+			}
+			switch {
+			case existing == nil:
+				member := &tables.TableTeamMember{
+					ID:         uuid.New().String(),
+					TeamID:     req.TeamID,
+					UserID:     req.UserID,
+					RoleInTeam: tables.TeamMemberRoleMember,
+					Status:     tables.TeamMemberStatusActive,
+					JoinedAt:   now,
+					CreatedAt:  now,
+					UpdatedAt:  now,
+				}
+				if err := h.store.CreateTeamMember(ctx, member, tx); err != nil {
+					return err
+				}
+			case existing.Status == tables.TeamMemberStatusInvited:
+				return errJoinTeamInvited
+			case existing.Status == tables.TeamMemberStatusRemoved:
+				if err := h.store.RestoreTeamMemberForJoin(ctx, req.TeamID, req.UserID, now, tx); err != nil {
+					return err
+				}
+			case existing.Status == tables.TeamMemberStatusActive:
+				// Already active: approval is idempotent with respect to the
+				// membership row. Do not create a duplicate or rewrite role.
+			default:
+				return fmt.Errorf("unsupported team membership status %q", existing.Status)
+			}
+			return h.store.UpdateKeyRequest(ctx, req, tx)
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, errJoinTeamInvited):
+				SendError(ctx, fasthttp.StatusConflict, err.Error())
+			case errors.Is(err, configstore.ErrNotFound):
+				SendError(ctx, fasthttp.StatusConflict, "Team membership changed while approving; retry")
+			default:
+				SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to approve join_team request: %v", err))
+			}
+			return
+		}
+		SendJSON(ctx, map[string]any{
+			"key_request":          keyRequestView(req, h.resolveTeamName(ctx, req.TeamID)),
+			"message":              "Key request approved",
+			"member_quota_applied": false,
+		})
+		return
+	}
+
 	if applyQuota {
 		mcID, err := h.applyMemberQuota(ctx, req.UserID, *payload.BudgetLimit, resetDuration)
 		if err != nil {
@@ -359,36 +430,6 @@ func (h *KeyRequestHandler) approve(ctx *fasthttp.RequestCtx) {
 		if h.governanceManager != nil {
 			if _, err := h.governanceManager.ReloadModelConfig(ctx, mcID); err != nil {
 				logger.Error("failed to reload member quota model config %s in memory: %v", mcID, err)
-			}
-		}
-	}
-
-	// join_team side effect: create the membership row if it doesn't
-	// already exist. This is the only "automatic" side-effect of
-	// approval — VK creation remains a separate, deliberate admin
-	// action. We deliberately do not flip existing removed memberships
-	// back to active here; if the user was removed, a fresh
-	// invitation is the right path.
-	if req.Kind == tables.KeyRequestKindJoinTeam {
-		existing, err := h.store.GetTeamMembership(ctx, req.TeamID, req.UserID)
-		if err != nil {
-			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team membership: %v", err))
-			return
-		}
-		if existing == nil {
-			member := &tables.TableTeamMember{
-				ID:         uuid.New().String(),
-				TeamID:     req.TeamID,
-				UserID:     req.UserID,
-				RoleInTeam: tables.TeamMemberRoleMember,
-				Status:     tables.TeamMemberStatusActive,
-				JoinedAt:   now,
-				CreatedAt:  now,
-				UpdatedAt:  now,
-			}
-			if err := h.store.CreateTeamMember(ctx, member); err != nil {
-				SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to create team member: %v", err))
-				return
 			}
 		}
 	}

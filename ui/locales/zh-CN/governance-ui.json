@@ -453,6 +453,15 @@
 			"billing": "账单",
 			"setupGuide": "接入指引",
 			"adminNote": "您同时也是管理员，可访问 /workspace/config/security 进入管理界面。",
+			"leaveTeam": {
+				"action": "退出团队",
+				"title": "退出 {{name}}？",
+				"confirmDescription": "退出该团队后，您将失去团队访问权限，且您在该团队作用域下的 API 密钥会被停用。这些密钥无法在成员门户中恢复，如需继续使用请重新创建密钥或联系管理员。",
+				"confirm": "退出团队",
+				"confirming": "正在退出…",
+				"cancel": "取消",
+				"success": "您已退出 {{name}}。"
+			},
 			"requests": "我的申请"
 		},
 		"keyRequests": {

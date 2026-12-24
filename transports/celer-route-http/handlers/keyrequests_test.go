@@ -30,6 +30,7 @@ type fakeKeyRequestStore struct {
 	modelConfigs map[string]*tables.TableModelConfig
 	budgets      map[string]*tables.TableBudget
 	teams        map[string]*tables.TableTeam
+	virtualKeys  map[string]*tables.TableVirtualKey
 }
 
 func newFakeKeyRequestStore() *fakeKeyRequestStore {
@@ -41,7 +42,26 @@ func newFakeKeyRequestStore() *fakeKeyRequestStore {
 		modelConfigs: map[string]*tables.TableModelConfig{},
 		budgets:      map[string]*tables.TableBudget{},
 		teams:        map[string]*tables.TableTeam{},
+		virtualKeys:  map[string]*tables.TableVirtualKey{},
 	}
+}
+
+func (f *fakeKeyRequestStore) seedVirtualKey(vk *tables.TableVirtualKey) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cp := *vk
+	f.virtualKeys[vk.ID] = &cp
+}
+
+func (f *fakeKeyRequestStore) virtualKey(id string) *tables.TableVirtualKey {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	vk, ok := f.virtualKeys[id]
+	if !ok {
+		return nil
+	}
+	cp := *vk
+	return &cp
 }
 
 func (f *fakeKeyRequestStore) seedTeam(t *tables.TableTeam) {
@@ -93,7 +113,7 @@ func (f *fakeKeyRequestStore) GetTeamMembership(_ context.Context, teamID, userI
 	return f.memberships[teamID+"|"+userID], nil
 }
 
-func (f *fakeKeyRequestStore) CreateTeamMember(_ context.Context, m *tables.TableTeamMember) error {
+func (f *fakeKeyRequestStore) CreateTeamMember(_ context.Context, m *tables.TableTeamMember, _ ...*gorm.DB) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	key := m.TeamID + "|" + m.UserID
@@ -101,6 +121,20 @@ func (f *fakeKeyRequestStore) CreateTeamMember(_ context.Context, m *tables.Tabl
 		return errors.New("duplicate membership")
 	}
 	f.memberships[key] = m
+	return nil
+}
+
+func (f *fakeKeyRequestStore) RestoreTeamMemberForJoin(_ context.Context, teamID, userID string, joinedAt time.Time, _ ...*gorm.DB) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m, ok := f.memberships[teamID+"|"+userID]
+	if !ok {
+		return configstore.ErrNotFound
+	}
+	m.Status = tables.TeamMemberStatusActive
+	m.RoleInTeam = tables.TeamMemberRoleMember
+	m.JoinedAt = joinedAt
+	m.UpdatedAt = time.Now().UTC()
 	return nil
 }
 
@@ -118,10 +152,15 @@ func (f *fakeKeyRequestStore) CreateKeyRequest(_ context.Context, r *tables.Tabl
 func (f *fakeKeyRequestStore) GetKeyRequestByID(_ context.Context, id string) (*tables.TableKeyRequest, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.keyReqs[id], nil
+	r, ok := f.keyReqs[id]
+	if !ok {
+		return nil, nil
+	}
+	cp := *r
+	return &cp, nil
 }
 
-func (f *fakeKeyRequestStore) UpdateKeyRequest(_ context.Context, r *tables.TableKeyRequest) error {
+func (f *fakeKeyRequestStore) UpdateKeyRequest(_ context.Context, r *tables.TableKeyRequest, _ ...*gorm.DB) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cp := *r
@@ -620,6 +659,174 @@ func TestApproveJoinTeamCreatesMemberWithMemberRole(t *testing.T) {
 	}
 	if member.Status != tables.TeamMemberStatusActive {
 		t.Fatalf("join_team membership status got %q, want active", member.Status)
+	}
+}
+
+// TestApproveJoinTeamRestoresRemovedMember pins R2: approving a join_team
+// request filed after a member was removed must reactivate the surviving
+// membership row (fixed member role, refreshed joined_at) instead of only
+// flipping the request to approved. It also pins the conservative rule that
+// previously deactivated team-scoped VKs are NOT silently re-enabled.
+func TestApproveJoinTeamRestoresRemovedMember(t *testing.T) {
+	store := newFakeKeyRequestStore()
+	store.seedTeam(&tables.TableTeam{ID: "team-7", Name: "Acme Team"})
+	old := time.Now().UTC().Add(-48 * time.Hour)
+	store.seedMembership(&tables.TableTeamMember{
+		ID:         "m-removed-row",
+		TeamID:     "team-7",
+		UserID:     "u-9",
+		RoleInTeam: tables.TeamMemberRoleAdmin,
+		Status:     tables.TeamMemberStatusRemoved,
+		JoinedAt:   old,
+		CreatedAt:  old,
+		UpdatedAt:  old,
+	})
+	inactive := false
+	store.seedVirtualKey(&tables.TableVirtualKey{
+		ID:          "vk-old-team",
+		UserID:      schemas.Ptr("u-9"),
+		ScopeTeamID: schemas.Ptr("team-7"),
+		IsActive:    &inactive,
+	})
+	now := time.Now().UTC()
+	seedKeyRequest(store, &tables.TableKeyRequest{
+		ID:        "kr-join-removed",
+		UserID:    "u-9",
+		TeamID:    "team-7",
+		Kind:      tables.KeyRequestKindJoinTeam,
+		Purpose:   "rejoin after removal",
+		Status:    tables.KeyRequestStatusPending,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	before := time.Now().UTC()
+	h := &KeyRequestHandler{store: store}
+
+	ctx := approveCtx("kr-join-removed", nil)
+	h.approve(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	store.mu.Lock()
+	member := *store.memberships["team-7|u-9"]
+	req := *store.keyReqs["kr-join-removed"]
+	store.mu.Unlock()
+	if member.ID != "m-removed-row" {
+		t.Fatalf("restore must update the historical row, got id=%q", member.ID)
+	}
+	if member.Status != tables.TeamMemberStatusActive {
+		t.Fatalf("restored status got %q, want active", member.Status)
+	}
+	if member.RoleInTeam != tables.TeamMemberRoleMember {
+		t.Fatalf("restored role got %q, want member", member.RoleInTeam)
+	}
+	if !member.JoinedAt.After(before) {
+		t.Fatalf("restored joined_at %v must be refreshed past %v", member.JoinedAt, before)
+	}
+	if !member.UpdatedAt.After(old) {
+		t.Fatalf("restored updated_at %v must be refreshed past %v", member.UpdatedAt, old)
+	}
+	if req.Status != tables.KeyRequestStatusApproved {
+		t.Fatalf("key request status got %q, want approved", req.Status)
+	}
+	if vk := store.virtualKey("vk-old-team"); vk == nil || vk.IsActiveValue() {
+		t.Fatalf("old team-scoped VK must stay deactivated after rejoin, got %+v", vk)
+	}
+}
+
+// TestApproveJoinTeamRefusesInvitedMembership pins that an invited row is
+// never silently marked approved while leaving the membership invited: the
+// invite acceptance flow is the only path to activate it, so approval returns
+// a readable 409 and mutates nothing.
+func TestApproveJoinTeamRefusesInvitedMembership(t *testing.T) {
+	store := newFakeKeyRequestStore()
+	store.seedTeam(&tables.TableTeam{ID: "team-7", Name: "Acme Team"})
+	now := time.Now().UTC()
+	store.seedMembership(&tables.TableTeamMember{
+		ID:         "m-invited",
+		TeamID:     "team-7",
+		UserID:     "u-9",
+		RoleInTeam: tables.TeamMemberRoleMember,
+		Status:     tables.TeamMemberStatusInvited,
+		JoinedAt:   now,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	})
+	seedKeyRequest(store, &tables.TableKeyRequest{
+		ID:        "kr-join-invited",
+		UserID:    "u-9",
+		TeamID:    "team-7",
+		Kind:      tables.KeyRequestKindJoinTeam,
+		Purpose:   "want to join",
+		Status:    tables.KeyRequestStatusPending,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	h := &KeyRequestHandler{store: store}
+
+	ctx := approveCtx("kr-join-invited", nil)
+	h.approve(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusConflict {
+		t.Fatalf("want 409, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if len(ctx.Response.Body()) == 0 {
+		t.Fatal("409 must carry a readable message")
+	}
+	store.mu.Lock()
+	member := *store.memberships["team-7|u-9"]
+	req := *store.keyReqs["kr-join-invited"]
+	store.mu.Unlock()
+	if member.Status != tables.TeamMemberStatusInvited {
+		t.Fatalf("invited membership must stay invited, got %q", member.Status)
+	}
+	if req.Status != tables.KeyRequestStatusPending {
+		t.Fatalf("key request must stay pending on refused approval, got %q", req.Status)
+	}
+}
+
+// TestApproveJoinTeamActiveMembershipIsNoOp pins that approving a stale
+// join_team request for someone who is already active flips the request
+// without creating a duplicate row or rewriting their existing role.
+func TestApproveJoinTeamActiveMembershipIsNoOp(t *testing.T) {
+	store := newFakeKeyRequestStore()
+	store.seedTeam(&tables.TableTeam{ID: "team-7", Name: "Acme Team"})
+	now := time.Now().UTC()
+	store.seedMembership(&tables.TableTeamMember{
+		ID:         "m-active-owner",
+		TeamID:     "team-7",
+		UserID:     "u-9",
+		RoleInTeam: tables.TeamMemberRoleOwner,
+		Status:     tables.TeamMemberStatusActive,
+		JoinedAt:   now,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	})
+	seedKeyRequest(store, &tables.TableKeyRequest{
+		ID:        "kr-join-active",
+		UserID:    "u-9",
+		TeamID:    "team-7",
+		Kind:      tables.KeyRequestKindJoinTeam,
+		Purpose:   "want to join",
+		Status:    tables.KeyRequestStatusPending,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	h := &KeyRequestHandler{store: store}
+
+	ctx := approveCtx("kr-join-active", nil)
+	h.approve(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	store.mu.Lock()
+	member := *store.memberships["team-7|u-9"]
+	req := *store.keyReqs["kr-join-active"]
+	store.mu.Unlock()
+	if member.ID != "m-active-owner" || member.RoleInTeam != tables.TeamMemberRoleOwner {
+		t.Fatalf("active membership must be left untouched, got %+v", member)
+	}
+	if req.Status != tables.KeyRequestStatusApproved {
+		t.Fatalf("key request status got %q, want approved", req.Status)
 	}
 }
 
