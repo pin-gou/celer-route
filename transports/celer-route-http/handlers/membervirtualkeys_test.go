@@ -3,7 +3,9 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -310,6 +312,252 @@ func TestMemberCreateVirtualKeyRejectsDuplicateExplicitName(t *testing.T) {
 	h := NewMemberVirtualKeyHandler(store, nil)
 	ctx := callMemberCreateVirtualKey(t, h, "user-1", `{"name":"my-laptop-key"}`)
 	assert.Equal(t, fasthttp.StatusConflict, ctx.Response.StatusCode())
+}
+
+// memberVKReloadRecorder captures ReloadVirtualKey calls so tests can prove
+// rotate/disable push the change into the in-memory governance snapshot.
+type memberVKReloadRecorder struct {
+	GovernanceManager
+	reloaded  []string
+	reloadErr error
+}
+
+func (m *memberVKReloadRecorder) ReloadVirtualKey(_ context.Context, id string) (*tables.TableVirtualKey, error) {
+	m.reloaded = append(m.reloaded, id)
+	if m.reloadErr != nil {
+		return nil, m.reloadErr
+	}
+	return nil, nil
+}
+
+func seedOwnedMemberVK(t *testing.T, store configstore.ConfigStore, id, userID string, active bool) {
+	t.Helper()
+	teamID := "team-1"
+	require.NoError(t, store.CreateVirtualKey(context.Background(), &tables.TableVirtualKey{
+		ID:          id,
+		Name:        "member-key-" + id,
+		Value:       *schemas.NewSecretVar("sk-bf-old-" + id),
+		UserID:      schemas.Ptr(userID),
+		ScopeTeamID: &teamID,
+		IsActive:    schemas.Ptr(active),
+	}))
+}
+
+func callMemberVKAction(h *MemberVirtualKeyHandler, action func(*fasthttp.RequestCtx), userID, vkID string) *fasthttp.RequestCtx {
+	ctx := newTestRequestCtx("")
+	if userID != "" {
+		ctx.SetUserValue(schemas.BifrostContextKeyMemberUserID, userID)
+	}
+	if vkID != "" {
+		ctx.SetUserValue("vk_id", vkID)
+	}
+	action(ctx)
+	return ctx
+}
+
+func TestMemberRotateVirtualKeySuccess(t *testing.T) {
+	SetLogger(&mockLogger{})
+	store := newMemberVirtualKeyTestStore(t)
+	seedMemberVKUser(t, store, "user-1", "user1@example.com")
+	seedMemberVKTeam(t, store, "team-1", "Team One")
+	seedOwnedMemberVK(t, store, "vk-1", "user-1", true)
+
+	manager := &memberVKReloadRecorder{}
+	h := NewMemberVirtualKeyHandler(store, manager)
+	ctx := callMemberVKAction(h, h.rotateVirtualKey, "user-1", "vk-1")
+
+	require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode(), "body: %s", string(ctx.Response.Body()))
+	assert.Equal(t, []string{"vk-1"}, manager.reloaded)
+
+	stored, err := store.GetVirtualKey(context.Background(), "vk-1")
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	newValue := stored.Value.GetValue()
+	assert.NotEqual(t, "sk-bf-old-vk-1", newValue)
+	assert.True(t, strings.HasPrefix(newValue, "sk-bf-"), "rotated value must use generated prefix: %q", newValue)
+
+	var resp struct {
+		Message    string `json:"message"`
+		VirtualKey struct {
+			ID       string `json:"id"`
+			Name     string `json:"name"`
+			Value    string `json:"value"`
+			TeamName string `json:"team_name"`
+		} `json:"virtual_key"`
+	}
+	require.NoError(t, json.Unmarshal(ctx.Response.Body(), &resp), "body: %s", string(ctx.Response.Body()))
+	assert.Equal(t, "vk-1", resp.VirtualKey.ID)
+	assert.Equal(t, "member-key-vk-1", resp.VirtualKey.Name)
+	assert.Equal(t, newValue, resp.VirtualKey.Value, "response must return the new plaintext value once")
+	assert.Equal(t, "Team One", resp.VirtualKey.TeamName)
+}
+
+func TestMemberRotateVirtualKeyFoldsMissingAndForeignTo404(t *testing.T) {
+	SetLogger(&mockLogger{})
+	store := newMemberVirtualKeyTestStore(t)
+	seedMemberVKUser(t, store, "user-1", "user1@example.com")
+	seedMemberVKUser(t, store, "user-2", "user2@example.com")
+	seedMemberVKTeam(t, store, "team-1", "Team One")
+	seedOwnedMemberVK(t, store, "vk-1", "user-1", true)
+
+	manager := &memberVKReloadRecorder{}
+	h := NewMemberVirtualKeyHandler(store, manager)
+
+	foreign := callMemberVKAction(h, h.rotateVirtualKey, "user-2", "vk-1")
+	assert.Equal(t, fasthttp.StatusNotFound, foreign.Response.StatusCode())
+
+	missing := callMemberVKAction(h, h.rotateVirtualKey, "user-1", "vk-missing")
+	assert.Equal(t, fasthttp.StatusNotFound, missing.Response.StatusCode())
+
+	stored, err := store.GetVirtualKey(context.Background(), "vk-1")
+	require.NoError(t, err)
+	assert.Equal(t, "sk-bf-old-vk-1", stored.Value.GetValue(), "foreign attempt must not rotate the value")
+	assert.Empty(t, manager.reloaded)
+}
+
+func TestMemberRotateVirtualKeyRejectsAdminOrAnonymousSession(t *testing.T) {
+	SetLogger(&mockLogger{})
+	store := newMemberVirtualKeyTestStore(t)
+	seedMemberVKUser(t, store, "user-1", "user1@example.com")
+	seedMemberVKTeam(t, store, "team-1", "Team One")
+	seedOwnedMemberVK(t, store, "vk-1", "user-1", true)
+
+	manager := &memberVKReloadRecorder{}
+	h := NewMemberVirtualKeyHandler(store, manager)
+
+	// Routes sit behind MemberAuthMiddleware. An admin session carries
+	// IsLocalAdminContextKey but never BifrostContextKeyMemberUserID, so the
+	// handler rejects it exactly like an anonymous caller.
+	ctx := newTestRequestCtx("")
+	ctx.SetUserValue("vk_id", "vk-1")
+	ctx.SetUserValue(schemas.IsLocalAdminContextKey, true)
+	h.rotateVirtualKey(ctx)
+	assert.Equal(t, fasthttp.StatusUnauthorized, ctx.Response.StatusCode())
+	assert.Empty(t, manager.reloaded)
+}
+
+func TestMemberRotateVirtualKeyRejectsInactiveOrExpired(t *testing.T) {
+	SetLogger(&mockLogger{})
+	store := newMemberVirtualKeyTestStore(t)
+	seedMemberVKUser(t, store, "user-1", "user1@example.com")
+	seedMemberVKTeam(t, store, "team-1", "Team One")
+	seedOwnedMemberVK(t, store, "vk-inactive", "user-1", false)
+	seedOwnedMemberVK(t, store, "vk-expired", "user-1", true)
+	expired, err := store.GetVirtualKey(context.Background(), "vk-expired")
+	require.NoError(t, err)
+	past := time.Now().UTC().Add(-time.Hour)
+	expired.ExpiresAt = &past
+	require.NoError(t, store.UpdateVirtualKey(context.Background(), expired))
+
+	manager := &memberVKReloadRecorder{}
+	h := NewMemberVirtualKeyHandler(store, manager)
+
+	inactive := callMemberVKAction(h, h.rotateVirtualKey, "user-1", "vk-inactive")
+	assert.Equal(t, fasthttp.StatusConflict, inactive.Response.StatusCode())
+
+	expiredCtx := callMemberVKAction(h, h.rotateVirtualKey, "user-1", "vk-expired")
+	assert.Equal(t, fasthttp.StatusConflict, expiredCtx.Response.StatusCode())
+	assert.Empty(t, manager.reloaded)
+}
+
+func TestMemberRotateVirtualKeyReloadFailureIsNonFatalAndStillReturnsValue(t *testing.T) {
+	SetLogger(&mockLogger{})
+	store := newMemberVirtualKeyTestStore(t)
+	seedMemberVKUser(t, store, "user-1", "user1@example.com")
+	seedMemberVKTeam(t, store, "team-1", "Team One")
+	seedOwnedMemberVK(t, store, "vk-1", "user-1", true)
+
+	manager := &memberVKReloadRecorder{reloadErr: errors.New("reload failed")}
+	h := NewMemberVirtualKeyHandler(store, manager)
+	ctx := callMemberVKAction(h, h.rotateVirtualKey, "user-1", "vk-1")
+
+	// The secret is returned once; failing after the DB commit would strand it.
+	require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode(), "body: %s", string(ctx.Response.Body()))
+	assert.Equal(t, []string{"vk-1"}, manager.reloaded)
+
+	stored, err := store.GetVirtualKey(context.Background(), "vk-1")
+	require.NoError(t, err)
+	var resp memberVKResponse
+	require.NoError(t, json.Unmarshal(ctx.Response.Body(), &resp))
+	assert.Equal(t, stored.Value.GetValue(), resp.VirtualKey.Value)
+}
+
+func TestMemberDisableVirtualKeySuccessAndIdempotent(t *testing.T) {
+	SetLogger(&mockLogger{})
+	store := newMemberVirtualKeyTestStore(t)
+	seedMemberVKUser(t, store, "user-1", "user1@example.com")
+	seedMemberVKTeam(t, store, "team-1", "Team One")
+	seedOwnedMemberVK(t, store, "vk-1", "user-1", true)
+
+	manager := &memberVKReloadRecorder{}
+	h := NewMemberVirtualKeyHandler(store, manager)
+	ctx := callMemberVKAction(h, h.disableVirtualKey, "user-1", "vk-1")
+	require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode(), "body: %s", string(ctx.Response.Body()))
+	assert.Equal(t, []string{"vk-1"}, manager.reloaded)
+
+	stored, err := store.GetVirtualKey(context.Background(), "vk-1")
+	require.NoError(t, err)
+	assert.False(t, stored.IsActiveValue())
+
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(ctx.Response.Body(), &raw))
+	vkView, ok := raw["virtual_key"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, false, vkView["is_active"])
+	_, hasValue := vkView["value"]
+	assert.False(t, hasValue, "disable response must not expose the secret value")
+
+	// Second call is idempotent: still 200 with current state, no extra reload.
+	again := callMemberVKAction(h, h.disableVirtualKey, "user-1", "vk-1")
+	assert.Equal(t, fasthttp.StatusOK, again.Response.StatusCode())
+	assert.Equal(t, []string{"vk-1"}, manager.reloaded)
+	assert.Contains(t, string(again.Response.Body()), "already disabled")
+}
+
+func TestMemberDisableVirtualKeyFoldsMissingAndForeignTo404(t *testing.T) {
+	SetLogger(&mockLogger{})
+	store := newMemberVirtualKeyTestStore(t)
+	seedMemberVKUser(t, store, "user-1", "user1@example.com")
+	seedMemberVKUser(t, store, "user-2", "user2@example.com")
+	seedMemberVKTeam(t, store, "team-1", "Team One")
+	seedOwnedMemberVK(t, store, "vk-1", "user-1", true)
+
+	manager := &memberVKReloadRecorder{}
+	h := NewMemberVirtualKeyHandler(store, manager)
+
+	foreign := callMemberVKAction(h, h.disableVirtualKey, "user-2", "vk-1")
+	assert.Equal(t, fasthttp.StatusNotFound, foreign.Response.StatusCode())
+	missing := callMemberVKAction(h, h.disableVirtualKey, "user-1", "vk-missing")
+	assert.Equal(t, fasthttp.StatusNotFound, missing.Response.StatusCode())
+
+	// Admin/anonymous session: no member user id.
+	admin := newTestRequestCtx("")
+	admin.SetUserValue("vk_id", "vk-1")
+	admin.SetUserValue(schemas.IsLocalAdminContextKey, true)
+	h.disableVirtualKey(admin)
+	assert.Equal(t, fasthttp.StatusUnauthorized, admin.Response.StatusCode())
+
+	stored, err := store.GetVirtualKey(context.Background(), "vk-1")
+	require.NoError(t, err)
+	assert.True(t, stored.IsActiveValue(), "foreign/unauthorized attempts must not disable the key")
+	assert.Empty(t, manager.reloaded)
+}
+
+func TestMemberDisableVirtualKeyReloadFailureIsNonFatal(t *testing.T) {
+	SetLogger(&mockLogger{})
+	store := newMemberVirtualKeyTestStore(t)
+	seedMemberVKUser(t, store, "user-1", "user1@example.com")
+	seedMemberVKTeam(t, store, "team-1", "Team One")
+	seedOwnedMemberVK(t, store, "vk-1", "user-1", true)
+
+	manager := &memberVKReloadRecorder{reloadErr: errors.New("reload failed")}
+	h := NewMemberVirtualKeyHandler(store, manager)
+	ctx := callMemberVKAction(h, h.disableVirtualKey, "user-1", "vk-1")
+	require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode(), "body: %s", string(ctx.Response.Body()))
+	assert.Equal(t, []string{"vk-1"}, manager.reloaded)
+	stored, err := store.GetVirtualKey(context.Background(), "vk-1")
+	require.NoError(t, err)
+	assert.False(t, stored.IsActiveValue())
 }
 
 // TestDeriveMemberProviderConfigsMergesTeamTemplates locks the merge rule for

@@ -210,6 +210,7 @@ export const baseApi = createApi({
 		"AuthType",
 		"MCPSessions",
 		"MemberSession",
+		"MemberVirtualKeys",
 		"AlertRules",
 		"AlertEvents",
 		"StandardPrices",

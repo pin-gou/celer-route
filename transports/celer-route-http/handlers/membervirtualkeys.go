@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -51,10 +52,12 @@ func NewMemberVirtualKeyHandler(store configstore.ConfigStore, governanceManager
 	return &MemberVirtualKeyHandler{store: store, governanceManager: governanceManager}
 }
 
-// RegisterRoutes wires POST /api/member/virtual-keys behind the member
-// middleware. GET on the same path is owned by MemberPortalHandler.
+// RegisterRoutes wires the member virtual-key endpoints behind the member
+// middleware. GET on /api/member/virtual-keys is owned by MemberPortalHandler.
 func (h *MemberVirtualKeyHandler) RegisterRoutes(r *router.Router, memberMW ...schemas.BifrostHTTPMiddleware) {
 	r.POST("/api/member/virtual-keys", lib.ChainMiddlewares(h.createVirtualKey, memberMW...))
+	r.POST("/api/member/virtual-keys/{vk_id}/rotate", lib.ChainMiddlewares(h.rotateVirtualKey, memberMW...))
+	r.POST("/api/member/virtual-keys/{vk_id}/disable", lib.ChainMiddlewares(h.disableVirtualKey, memberMW...))
 }
 
 // memberCreateVirtualKeyRequest is the body for the member endpoint. Only
@@ -214,6 +217,151 @@ func (h *MemberVirtualKeyHandler) createVirtualKey(ctx *fasthttp.RequestCtx) {
 		"virtual_key": loaded,
 		"message":     "Virtual key created successfully",
 	}, fasthttp.StatusCreated)
+}
+
+// memberVirtualKeyPublicView renders the basic member-facing fields of a VK
+// without its secret value. Disable responses use this shape so the plaintext
+// never leaks through TableVirtualKey.MarshalJSON (which serializes Value).
+func memberVirtualKeyPublicView(vk *tables.TableVirtualKey, teamName string) map[string]any {
+	return map[string]any{
+		"id":            vk.ID,
+		"name":          vk.Name,
+		"team_id":       vk.TeamID,
+		"scope_team_id": vk.ScopeTeamID,
+		"team_name":     teamName,
+		"is_active":     vk.IsActiveValue(),
+		"expires_at":    vk.ExpiresAt,
+		"updated_at":    vk.UpdatedAt.UTC().Format(time.RFC3339),
+	}
+}
+
+// memberVirtualKeySecretView is the one-time reveal shape returned only by
+// rotation: newly generated plaintext value plus basic identifying fields.
+func memberVirtualKeySecretView(vk *tables.TableVirtualKey, teamName string) map[string]any {
+	view := memberVirtualKeyPublicView(vk, teamName)
+	view["value"] = vk.Value.GetValue()
+	return view
+}
+
+// loadOwnedMemberVirtualKey returns the VK when it exists and is owned by the
+// caller. Missing and foreign keys collapse to the same 404 so the endpoint
+// never reveals whether another member's VK id exists.
+func (h *MemberVirtualKeyHandler) loadOwnedMemberVirtualKey(ctx *fasthttp.RequestCtx, userID, vkID string) (*tables.TableVirtualKey, int, string) {
+	vk, err := h.store.GetVirtualKey(ctx, vkID)
+	if err != nil {
+		if errors.Is(err, configstore.ErrNotFound) {
+			return nil, fasthttp.StatusNotFound, "Virtual key not found"
+		}
+		return nil, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load virtual key: %v", err)
+	}
+	if vk == nil || vk.UserID == nil || *vk.UserID != userID {
+		return nil, fasthttp.StatusNotFound, "Virtual key not found"
+	}
+	return vk, 0, ""
+}
+
+// rotateVirtualKey handles POST /api/member/virtual-keys/{vk_id}/rotate.
+// Only the member who owns the key may rotate it; the new plaintext value is
+// returned exactly once in this response. An inactive or expired key cannot be
+// rotated because the member has no way to re-enable or extend it here — they
+// should create a fresh key instead.
+func (h *MemberVirtualKeyHandler) rotateVirtualKey(ctx *fasthttp.RequestCtx) {
+	userID, ok := ctx.UserValue(schemas.BifrostContextKeyMemberUserID).(string)
+	if !ok || userID == "" {
+		SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")
+		return
+	}
+	vkID, _ := ctx.UserValue("vk_id").(string)
+	if strings.TrimSpace(vkID) == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "vk_id is required")
+		return
+	}
+
+	vk, status, msg := h.loadOwnedMemberVirtualKey(ctx, userID, vkID)
+	if status != 0 {
+		SendError(ctx, status, msg)
+		return
+	}
+	if !vk.IsActiveValue() || vk.IsExpiredAt(time.Now().UTC()) {
+		SendError(ctx, fasthttp.StatusConflict, "virtual key is inactive or expired; create a new key instead")
+		return
+	}
+
+	oldValue := vk.Value.GetValue()
+	newValue := governance.GenerateVirtualKey()
+	for newValue == oldValue {
+		newValue = governance.GenerateVirtualKey()
+	}
+	vk.Value = *schemas.NewSecretVar(newValue)
+	if err := h.store.UpdateVirtualKey(ctx, vk); err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to rotate virtual key: %v", err))
+		return
+	}
+
+	// The DB write already committed the new secret. A reload failure must be
+	// non-fatal here: returning an error would drop the only chance to hand the
+	// plaintext value back to the member. Log it; the next config load picks up
+	// the persisted value.
+	if h.governanceManager != nil {
+		if _, err := h.governanceManager.ReloadVirtualKey(ctx, vk.ID); err != nil {
+			logger.Warn("Failed to reload rotated virtual key %s into governance snapshot: %v", vk.ID, err)
+		}
+	}
+
+	SendJSON(ctx, map[string]any{
+		"message":     "Virtual key rotated successfully",
+		"virtual_key": memberVirtualKeySecretView(vk, memberVKTeamName(vk, nil)),
+	})
+}
+
+// disableVirtualKey handles POST /api/member/virtual-keys/{vk_id}/disable.
+// Only the owner may disable it; already-disabled keys return success
+// idempotently with the current state (never the secret value).
+func (h *MemberVirtualKeyHandler) disableVirtualKey(ctx *fasthttp.RequestCtx) {
+	userID, ok := ctx.UserValue(schemas.BifrostContextKeyMemberUserID).(string)
+	if !ok || userID == "" {
+		SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")
+		return
+	}
+	vkID, _ := ctx.UserValue("vk_id").(string)
+	if strings.TrimSpace(vkID) == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "vk_id is required")
+		return
+	}
+
+	vk, status, msg := h.loadOwnedMemberVirtualKey(ctx, userID, vkID)
+	if status != 0 {
+		SendError(ctx, status, msg)
+		return
+	}
+
+	teamName := memberVKTeamName(vk, nil)
+	if !vk.IsActiveValue() {
+		SendJSON(ctx, map[string]any{
+			"message":     "Virtual key is already disabled",
+			"virtual_key": memberVirtualKeyPublicView(vk, teamName),
+		})
+		return
+	}
+
+	vk.IsActive = schemas.Ptr(false)
+	if err := h.store.UpdateVirtualKey(ctx, vk); err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to disable virtual key: %v", err))
+		return
+	}
+
+	// Non-fatal reload mirrors the rotation and leave-team paths: the DB flag
+	// is authoritative and the next config load will enforce it.
+	if h.governanceManager != nil {
+		if _, err := h.governanceManager.ReloadVirtualKey(ctx, vk.ID); err != nil {
+			logger.Warn("Failed to reload disabled virtual key %s into governance snapshot: %v", vk.ID, err)
+		}
+	}
+
+	SendJSON(ctx, map[string]any{
+		"message":     "Virtual key disabled successfully",
+		"virtual_key": memberVirtualKeyPublicView(vk, teamName),
+	})
 }
 
 type memberAPIError struct {

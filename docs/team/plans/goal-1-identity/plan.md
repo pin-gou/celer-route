@@ -338,12 +338,12 @@
 
 ### Phase 7：成员虚拟密钥自助管理——轮换 / 停用 / 一次性展示与文案修正（P1 / P2）
 
-- [ ] 7.1 后端：`membervirtualkeys.go` 新增 `POST /api/member/virtual-keys/{vk_id}/rotate`：仅 owner（`vk.UserID == me`）可调用，生成新 secret（沿用 `governance.GenerateVirtualKey`），更新数据库后通过 `governanceManager.ReloadVirtualKey` 刷新内存态，**响应只返回一次新 `value`**；不存在/非本人折叠 404
-- [ ] 7.2 后端：新增 `POST /api/member/virtual-keys/{vk_id}/disable`：仅 owner，置 `is_active=false` 并 reload；已停用幂等；补 handler 测试（含越权、reload 失败非致命语义参考现有管理端）
-- [ ] 7.3 前端：`myKeysView` / `createMemberKeySheet` 完善「仅创建/轮换时显示一次密钥值」流程（可抽共享一次性展示组件），列表行增加「轮换密钥值」与「停用」动作（停用需确认弹窗）；移除把“复制 ID”当密钥使用的误导（保留「复制 ID」但明确标为 ID，主操作改为轮换/查看引导）；保留既有 `member-keys-*` testid，新增轮换/停用 testid
-- [ ] 7.4 前端：修正 `memberKeys` 文案矛盾（副标题/空态不再说“管理员分配”，改为涵盖管理员下发与自助创建两种来源）；管理端停用/轮换后的成员列表刷新（细粒度 invalidate）
-- [ ] 7.5 i18n：`en/`、`zh-CN/` 文案补齐；`npm run i18n:check`
-- [ ] 7.6 单测：一次性展示确认流程与停用确认弹窗补 vitest 用例
+- [x] 7.1 后端：`membervirtualkeys.go` 新增 `POST /api/member/virtual-keys/{vk_id}/rotate`：仅 owner（`vk.UserID == me`）可调用，生成新 secret（沿用 `governance.GenerateVirtualKey`），更新数据库后通过 `governanceManager.ReloadVirtualKey` 刷新内存态，**响应只返回一次新 `value`**；不存在/非本人折叠 404
+- [x] 7.2 后端：新增 `POST /api/member/virtual-keys/{vk_id}/disable`：仅 owner，置 `is_active=false` 并 reload；已停用幂等；补 handler 测试（含越权、reload 失败非致命语义参考现有管理端）
+- [x] 7.3 前端：`myKeysView` / `createMemberKeySheet` 完善「仅创建/轮换时显示一次密钥值」流程（可抽共享一次性展示组件），列表行增加「轮换密钥值」与「停用」动作（停用需确认弹窗）；移除把“复制 ID”当密钥使用的误导（保留「复制 ID」但明确标为 ID，主操作改为轮换/查看引导）；保留既有 `member-keys-*` testid，新增轮换/停用 testid
+- [x] 7.4 前端：修正 `memberKeys` 文案矛盾（副标题/空态不再说“管理员分配”，改为涵盖管理员下发与自助创建两种来源）；管理端停用/轮换后的成员列表刷新（细粒度 invalidate）
+- [x] 7.5 i18n：`en/`、`zh-CN/` 文案补齐；`npm run i18n:check`
+- [x] 7.6 单测：一次性展示确认流程与停用确认弹窗补 vitest 用例
 
 **涉及文件**：
 - `transports/celer-route-http/handlers/membervirtualkeys.go`、`membervirtualkeys_test.go`

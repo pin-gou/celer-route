@@ -4,12 +4,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import { getErrorMessage, useCreateMemberVirtualKeyMutation, useMemberMeQuery } from "@/lib/store";
 import type { MemberVirtualKeyCreated } from "@/lib/store/apis/sessionApi";
-import { AlertTriangle, Check, Copy, KeyRound, Loader2 } from "lucide-react";
+import { AlertTriangle, KeyRound, Loader2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { OneTimeSecretReveal } from "./oneTimeSecretReveal";
 
 interface CreateMemberKeySheetProps {
 	open: boolean;
@@ -64,7 +64,6 @@ export function describeCreateMemberKeyError(error: unknown, t: Translate): stri
  */
 export function CreateMemberKeySheet({ open, onOpenChange, onCreated }: CreateMemberKeySheetProps) {
 	const { t } = useTranslation("governance-ui");
-	const { copy, copied } = useCopyToClipboard({ toastOnSuccess: true });
 	const me = useMemberMeQuery();
 	const [createKey, { isLoading }] = useCreateMemberVirtualKeyMutation();
 
@@ -135,35 +134,15 @@ export function CreateMemberKeySheet({ open, onOpenChange, onCreated }: CreateMe
 				</SheetHeader>
 
 				{created ? (
-					<div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4">
-						<Alert variant="destructive" data-testid="member-key-created-warning">
-							<AlertTriangle className="h-4 w-4" />
-							<AlertDescription>{t("users.memberKeys.create.shownOnce")}</AlertDescription>
-						</Alert>
-
-						<div className="space-y-2">
-							<Label>{t("users.memberKeys.create.valueLabel")}</Label>
-							<div className="bg-muted flex items-start gap-2 rounded-sm p-3">
-								<code
-									className="min-w-0 flex-1 font-mono text-base leading-relaxed break-all select-all"
-									data-testid="member-key-created-value"
-								>
-									{created.value}
-								</code>
-								<Button type="button" variant="outline" size="sm" onClick={() => copy(created.value)} data-testid="member-key-created-copy">
-									{copied ? <Check className="mr-1 h-4 w-4" /> : <Copy className="mr-1 h-4 w-4" />}
-									{t("users.memberKeys.create.copy")}
-								</Button>
-							</div>
-							<p className="text-muted-foreground text-xs">{t("users.memberKeys.create.nameHint", { name: created.name })}</p>
-						</div>
-
-						<div className="mt-auto flex justify-end">
-							<Button type="button" onClick={() => onOpenChange(false)} data-testid="member-key-create-done">
-								{t("users.memberKeys.create.done")}
-							</Button>
-						</div>
-					</div>
+					<OneTimeSecretReveal
+						value={created.value}
+						name={created.name}
+						onDone={() => onOpenChange(false)}
+						warningTestId="member-key-created-warning"
+						valueTestId="member-key-created-value"
+						copyTestId="member-key-created-copy"
+						doneTestId="member-key-create-done"
+					/>
 				) : (
 					<form className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4" onSubmit={handleSubmit}>
 						{noTeam && (

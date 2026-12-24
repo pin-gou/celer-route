@@ -145,6 +145,21 @@ export interface CreateMemberVirtualKeyResponse {
 	virtual_key: MemberVirtualKeyCreated;
 }
 
+// POST /api/member/virtual-keys/{vk_id}/rotate — returns the newly generated
+// plaintext value exactly once. Ownership is enforced server-side; missing and
+// foreign keys both collapse to 404.
+export interface RotateMemberVirtualKeyResponse {
+	message: string;
+	virtual_key: MemberVirtualKeyCreated;
+}
+
+// POST /api/member/virtual-keys/{vk_id}/disable — idempotent; the response
+// carries only basic fields (never the secret value).
+export interface DisableMemberVirtualKeyResponse {
+	message: string;
+	virtual_key: MemberVirtualKey;
+}
+
 export interface MemberVirtualKeyQuotaResponse {
 	virtual_key_id: string;
 	name: string;
@@ -348,7 +363,7 @@ export const sessionApi = baseApi.injectEndpoints({
 		// stripped server-side; the response never carries a value.
 		memberVirtualKeys: builder.query<MemberVirtualKeysResponse, void>({
 			query: () => ({ url: "/member/virtual-keys", method: "GET" }),
-			providesTags: ["MemberSession"],
+			providesTags: ["MemberSession", "MemberVirtualKeys"],
 		}),
 		// POST /api/member/virtual-keys — create a VK that inherits the
 		// chosen team's shared provider configuration. The member tag is
@@ -356,7 +371,19 @@ export const sessionApi = baseApi.injectEndpoints({
 		// together (the list query is tagged with MemberSession).
 		createMemberVirtualKey: builder.mutation<CreateMemberVirtualKeyResponse, CreateMemberVirtualKeyRequest>({
 			query: (body) => ({ url: "/member/virtual-keys", method: "POST", body }),
-			invalidatesTags: ["MemberSession"],
+			invalidatesTags: ["MemberSession", "MemberVirtualKeys"],
+		}),
+		// POST /api/member/virtual-keys/{vk_id}/rotate — only the owning
+		// member may rotate; the new value is returned once in the response.
+		rotateMemberVirtualKey: builder.mutation<RotateMemberVirtualKeyResponse, { vkID: string }>({
+			query: ({ vkID }) => ({ url: `/member/virtual-keys/${encodeURIComponent(vkID)}/rotate`, method: "POST" }),
+			invalidatesTags: ["MemberVirtualKeys"],
+		}),
+		// POST /api/member/virtual-keys/{vk_id}/disable — idempotent; refresh
+		// the key list plus broader member views (usage/quota/setup guide).
+		disableMemberVirtualKey: builder.mutation<DisableMemberVirtualKeyResponse, { vkID: string }>({
+			query: ({ vkID }) => ({ url: `/member/virtual-keys/${encodeURIComponent(vkID)}/disable`, method: "POST" }),
+			invalidatesTags: ["MemberVirtualKeys", "MemberSession"],
 		}),
 		// GET /api/member/virtual-keys/{vk_id}/quota — single-VK
 		// ownership + lifetime. The handler collapses 404 for both
@@ -404,6 +431,8 @@ export const {
 	useMemberJoinableTeamsQuery,
 	useMemberVirtualKeysQuery,
 	useCreateMemberVirtualKeyMutation,
+	useRotateMemberVirtualKeyMutation,
+	useDisableMemberVirtualKeyMutation,
 	useMemberVirtualKeyQuotaQuery,
 	useMemberUsageQuery,
 	useMemberQuotaQuery,

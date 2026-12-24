@@ -1,13 +1,25 @@
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "@/components/ui/alertDialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
-import { getErrorMessage, useMemberMeQuery, useMemberVirtualKeysQuery } from "@/lib/store";
+import { getErrorMessage, useDisableMemberVirtualKeyMutation, useMemberMeQuery, useMemberVirtualKeysQuery } from "@/lib/store";
 import type { MemberVirtualKey } from "@/lib/store/apis/sessionApi";
 import { Link } from "@tanstack/react-router";
-import { Calendar, ExternalLink, KeyRound, Plus, RefreshCw, Settings2, Users } from "lucide-react";
+import { Calendar, ExternalLink, KeyRound, Plus, RefreshCw, RefreshCcw, Settings2, Trash2, Users } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { CreateMemberKeySheet } from "./createMemberKeySheet";
+import { RotateMemberKeySheet } from "./rotateMemberKeySheet";
 
 const dateFormatter = new Intl.DateTimeFormat(undefined, {
 	year: "numeric",
@@ -26,20 +38,34 @@ function formatExpiry(value: string | null): string {
 
 // Member-self view — list the VKs that the current member owns. No
 // provider-key metadata is rendered here; the backend strips it
-// (handlers/memberportal.go §listVirtualKeys comment). When the list
-// is empty we surface a hand-off to /member/setup-guide so
-// the member does not get stuck without a key.
+// (handlers/memberportal.go §listVirtualKeys comment). Keys may come from an
+// administrator assignment or be created by the member; the list merges both.
+// When empty we surface a hand-off to create a key or /member/setup-guide.
 export default function MyKeysView() {
 	const { t } = useTranslation("governance-ui");
 	const { copy } = useCopyToClipboard({ toastOnSuccess: false });
 	const { data, isLoading, isError, error, refetch, isFetching } = useMemberVirtualKeysQuery();
 	const me = useMemberMeQuery();
+	const [disableKey, { isLoading: isDisabling }] = useDisableMemberVirtualKeyMutation();
 	const [createOpen, setCreateOpen] = useState(false);
+	const [rotateTarget, setRotateTarget] = useState<MemberVirtualKey | null>(null);
+	const [disableTarget, setDisableTarget] = useState<MemberVirtualKey | null>(null);
 
 	const vks = data?.virtual_keys ?? [];
 
 	const onCopyID = (vk: MemberVirtualKey) => {
 		copy(vk.id);
+	};
+
+	const onConfirmDisable = async () => {
+		if (!disableTarget || isDisabling) return;
+		try {
+			await disableKey({ vkID: disableTarget.id }).unwrap();
+			toast.success(t("users.memberKeys.disable.success"));
+			setDisableTarget(null);
+		} catch (e) {
+			toast.error(getErrorMessage(e));
+		}
 	};
 
 	return (
@@ -113,7 +139,9 @@ export default function MyKeysView() {
 											)}
 										</div>
 										<div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs">
-											<span data-testid={`member-keys-id-${vk.id}`}>{vk.id}</span>
+											<span data-testid={`member-keys-id-${vk.id}`}>
+												{t("users.memberKeys.idLabel")}: {vk.id}
+											</span>
 											{/* team_name comes from the endpoint (governance team, ScopeTeam → Team).
 											    When empty, say so explicitly instead of guessing from the
 											    member's memberships. table.ownerNone is reused as the
@@ -127,8 +155,28 @@ export default function MyKeysView() {
 											</span>
 										</div>
 									</div>
-									<div className="flex items-center gap-2">
-										<Button variant="outline" size="sm" onClick={() => onCopyID(vk)} data-testid={`member-keys-copy-${vk.id}`}>
+									<div className="flex flex-wrap items-center gap-2">
+										<Button
+											size="sm"
+											onClick={() => setRotateTarget(vk)}
+											disabled={!vk.is_active}
+											data-testid={`member-keys-rotate-${vk.id}`}
+										>
+											<RefreshCcw className="mr-1 h-4 w-4" />
+											{t("users.memberKeys.rotate.action")}
+										</Button>
+										<Button
+											variant="outline"
+											size="sm"
+											className="text-destructive hover:text-destructive"
+											onClick={() => setDisableTarget(vk)}
+											disabled={!vk.is_active}
+											data-testid={`member-keys-disable-${vk.id}`}
+										>
+											<Trash2 className="mr-1 h-4 w-4" />
+											{t("users.memberKeys.disable.action")}
+										</Button>
+										<Button variant="ghost" size="sm" onClick={() => onCopyID(vk)} data-testid={`member-keys-copy-${vk.id}`}>
 											{t("users.memberKeys.copyId")}
 										</Button>
 									</div>
@@ -164,6 +212,39 @@ export default function MyKeysView() {
 			) : null}
 
 			<CreateMemberKeySheet open={createOpen} onOpenChange={setCreateOpen} onCreated={() => refetch()} />
+			<RotateMemberKeySheet
+				open={!!rotateTarget}
+				onOpenChange={(open) => {
+					if (!open) setRotateTarget(null);
+				}}
+				vk={rotateTarget}
+				onRotated={() => refetch()}
+			/>
+
+			<AlertDialog open={!!disableTarget} onOpenChange={(open) => !open && setDisableTarget(null)}>
+				<AlertDialogContent data-testid="member-key-disable-dialog">
+					<AlertDialogHeader>
+						<AlertDialogTitle>{t("users.memberKeys.disable.title")}</AlertDialogTitle>
+						<AlertDialogDescription>
+							{t("users.memberKeys.disable.confirmDescription", { name: disableTarget?.name ?? "" })}
+						</AlertDialogDescription>
+					</AlertDialogHeader>
+					<AlertDialogFooter>
+						<AlertDialogCancel data-testid="member-key-disable-cancel">{t("users.memberKeys.create.cancel")}</AlertDialogCancel>
+						<AlertDialogAction
+							className="bg-destructive hover:bg-destructive/90"
+							onClick={(e) => {
+								e.preventDefault();
+								void onConfirmDisable();
+							}}
+							disabled={isDisabling}
+							data-testid="member-key-disable-confirm"
+						>
+							{isDisabling ? t("users.memberKeys.disable.disabling") : t("users.memberKeys.disable.confirm")}
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
 		</div>
 	);
 }
