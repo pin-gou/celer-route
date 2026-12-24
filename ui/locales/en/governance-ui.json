@@ -390,6 +390,12 @@
 		"vkInactive": "Inactive",
 		"memberPortal": {
 			"title": "Member Portal",
+			"nav": {
+				"home": "Home",
+				"keys": "My keys",
+				"usage": "Usage",
+				"setupGuide": "Setup guide"
+			},
 			"welcome": "Welcome, {{name}}",
 			"signOut": "Sign out",
 			"signedOut": "You have been signed out.",

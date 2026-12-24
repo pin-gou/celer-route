@@ -5,7 +5,7 @@ import GovernanceUsersPage from "./page";
 // users table. When a child route (such as /workspace/governance/users/$userId)
 // is matched, render the Outlet so the child detail page can paint
 // itself. Same pattern as /workspace/governance/teams/$teamId and
-// /workspace/member layouts (child-detection via useChildMatches).
+// member portal layouts (child-detection via useChildMatches).
 function RouteComponent() {
 	const childMatches = useChildMatches();
 	if (childMatches.length === 0) return <GovernanceUsersPage />;

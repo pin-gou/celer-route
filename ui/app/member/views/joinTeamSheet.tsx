@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
-// Join-team sheet — opened from /workspace/member when a member wants
+// Join-team sheet — opened from /member/home when a member wants
 // to request access to a team they don't belong to. The backend handler
 // at /api/member/key-requests enforces the membership state and rejects
 // the request if the caller is already an active member (US3.2: avoid

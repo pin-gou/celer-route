@@ -78,6 +78,34 @@ const baseQueryWithErrorHandling: typeof baseQueryWithRefresh = async (args: any
 			if (getSuppressGlobal401()) {
 				return result;
 			}
+
+			// A failed member sign-in must keep the user on /member so
+			// MemberLoginView can render its inline error instead of being
+			// bounced to the admin login page.
+			const requestURL = typeof args === "string" ? args : typeof args?.url === "string" ? args.url : "";
+			if (requestURL.includes("/member/login")) {
+				return result;
+			}
+
+			if (typeof window !== "undefined") {
+				const pathname = window.location.pathname;
+
+				// The invitation acceptance page owns its own 401/410 states, and
+				// /member/login (if ever mounted) is also inline-error only.
+				if (pathname.startsWith("/invite/") || pathname.startsWith("/member/login")) {
+					return result;
+				}
+
+				// Member-domain routes recover to the member login surface, not
+				// the admin /login. Already sitting on /member needs no reload.
+				if (pathname === "/member" || pathname.startsWith("/member/")) {
+					if (pathname !== "/member") {
+						window.location.href = "/member";
+					}
+					return result;
+				}
+			}
+
 			clearAuthStorage();
 			if (typeof window !== "undefined" && !window.location.pathname.includes("/login")) {
 				const goto = window.location.pathname + window.location.search;

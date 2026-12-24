@@ -5,7 +5,7 @@ import TeamDetailPage from "./page";
 // the team summary + model-policies editor (US21). When a child route
 // (such as /members) is matched, render the Outlet so the child can
 // paint itself. The pattern mirrors the existing /workspace/governance
-// and /workspace/member layouts: child-detection via useChildMatches.
+// and member portal layouts: child-detection via useChildMatches.
 function RouteComponent() {
 	const childMatches = useChildMatches();
 	if (childMatches.length === 0) return <TeamDetailPage />;

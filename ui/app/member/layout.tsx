@@ -2,24 +2,46 @@ import { ThemeProvider } from "@/components/themeProvider";
 import { I18nProvider } from "@/lib/i18n/I18nProvider";
 import { useBranding } from "@/lib/hooks/useBranding";
 import { ReduxProvider } from "@/lib/store/provider";
-import { useMemberAuthStatusQuery } from "@/lib/store";
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { createFileRoute, redirect, useChildMatches } from "@tanstack/react-router";
 import { useTheme } from "next-themes";
 import { NuqsAdapter } from "nuqs/adapters/tanstack-router";
 import { useTranslation } from "react-i18next";
+import { Toaster } from "sonner";
 import MemberLoginPage from "./page";
+import { MemberShell } from "./views/memberShell";
 
-const MEMBER_PORTAL_PATH = "/workspace/member";
+const MEMBER_LOGIN_PATH = "/member";
+const MEMBER_HOME_PATH = "/member/home";
+
+async function isMemberAuthenticated(): Promise<boolean> {
+	try {
+		const res = await fetch("/api/member/auth-status", { credentials: "include" });
+		if (!res.ok) return false;
+		const data = (await res.json()) as { authenticated?: boolean };
+		return Boolean(data.authenticated);
+	} catch {
+		// Network/gateway failure: treat as unauthenticated. The login surface
+		// still renders its form; child routes redirect to the login surface.
+		return false;
+	}
+}
 
 function RouteComponent() {
+	const childMatches = useChildMatches();
+	const isLoginSurface = childMatches.length === 0;
 	return (
 		<I18nProvider>
 			<ThemeProvider attribute="class" defaultTheme="system" enableSystem>
 				<ReduxProvider>
 					<NuqsAdapter>
-						<div className="bg-background min-h-screen">
-							<MemberLoginPage />
-						</div>
+						<Toaster closeButton />
+						{isLoginSurface ? (
+							<div className="bg-background min-h-screen overflow-hidden">
+								<MemberLoginPage />
+							</div>
+						) : (
+							<MemberShell />
+						)}
 					</NuqsAdapter>
 				</ReduxProvider>
 			</ThemeProvider>
@@ -57,32 +79,29 @@ function PendingComponent() {
 	);
 }
 
-// `memberAuthStatus` returns 200 with `authenticated:false` on a
-// missing cookie so the SPA can call it without surfacing a 401 in
-// the network panel. We probe before painting the form so an already
-// signed-in member lands directly on /workspace/member.
+// /member is the member login gate and the parent layout for the member
+// portal (/member/home, /member/keys, /member/usage, /member/setup-guide).
+//
+// The loader branches on the requested path:
+//   - Login surface (/member or /member/): an already signed-in member is
+//     redirected to /member/home; otherwise the login form renders.
+//   - Child routes: unauthenticated visitors are redirected to /member; the
+//     route component then renders MemberShell around the child Outlet.
 export const Route = createFileRoute("/member")({
-	loader: async () => {
-		try {
-			const res = await fetch("/api/member/auth-status", { credentials: "include" });
-			if (res.ok) {
-				const data = (await res.json()) as { authenticated?: boolean };
-				if (data.authenticated) {
-					throw redirect({ href: MEMBER_PORTAL_PATH });
-				}
+	loader: async ({ location }) => {
+		const isLoginSurface = location.pathname === MEMBER_LOGIN_PATH || location.pathname === `${MEMBER_LOGIN_PATH}/`;
+		const authenticated = await isMemberAuthenticated();
+		if (isLoginSurface) {
+			if (authenticated) {
+				throw redirect({ href: MEMBER_HOME_PATH });
 			}
-		} catch (e) {
-			// Re-throw redirects; swallow any other fetch failure so the
-			// login form still renders when the gateway is briefly unreachable.
-			if (e instanceof Response) throw e;
+			return;
+		}
+		if (!authenticated) {
+			throw redirect({ href: MEMBER_LOGIN_PATH });
 		}
 	},
 	pendingComponent: PendingComponent,
 	pendingMs: 0,
 	component: RouteComponent,
 });
-
-// Silence the "unused import" lint if the auth-status hook ends up
-// not directly referenced from JSX (we use fetch() in the loader to
-// keep this route decoupled from the RTK Query cache).
-void useMemberAuthStatusQuery;

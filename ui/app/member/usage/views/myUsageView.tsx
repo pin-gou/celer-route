@@ -23,7 +23,7 @@ function formatCost(n: number | undefined): string {
 	return `$${n.toFixed(4)}`;
 }
 
-// /workspace/member/usage — shows the current month's usage for the
+// /member/usage — shows the current month's usage for the
 // logged-in member. Cost + token + request histograms are queried
 // server-side filtered by the member's own VK IDs; when no VKs are
 // assigned or the log store isn't configured, the cards render an

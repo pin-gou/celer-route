@@ -194,21 +194,21 @@
 
 ### Phase 3：成员门户独立路由 `/member/*` 与 401 分流（P0）
 
-- [ ] 3.1 路由迁移：将 `ui/app/workspace/member/**` 迁出，删除旧目录（不做重定向），落到：
+- [x] 3.1 路由迁移：将 `ui/app/workspace/member/**` 迁出，删除旧目录（不做重定向），落到：
   - `ui/app/member/home/{layout,page,views}`（原 `memberPortalView`）
   - `ui/app/member/keys/{layout,page,views}`（原 `member/keys + myKeysView + createMemberKeySheet`）
   - `ui/app/member/usage/{layout,page,views}`（原 `myUsageView`）
   - `ui/app/member/setup-guide/{layout,page,views}`（原 `setupGuideView`）
   - 路由 id 改为 `/member/home`、`/member/keys`、`/member/usage`、`/member/setup-guide`
-- [ ] 3.2 登录入口：`ui/app/member/layout.tsx` 按是否有子路由分流——无子路由（`/member`）渲染登录页（已登录由 loader 重定向 `/member/home`）；有子路由渲染成员壳并做 auth gate（未登录 → `/member`）；删除旧 `MEMBER_PORTAL_PATH = "/workspace/member"` 常量并更新引用
-- [ ] 3.3 成员专属壳 `MemberShell`（`ui/app/member/views/memberShell.tsx`）：品牌头部 + 导航（首页 / 我的密钥 / 用量 / 接入指引，后续阶段再加申请与设置）+ 当前成员邮箱/角色 + 退出登录 + 语言/主题切换；**不渲染**管理 Sidebar / CommandPalette / OnboardingWidget / WebSocketProvider，也**不调用** `/api/config` 等管理端接口
-- [ ] 3.4 `ui/lib/store/apis/baseApi.ts` 401 处理分流：
+- [x] 3.2 登录入口：`ui/app/member/layout.tsx` 按是否有子路由分流——无子路由（`/member`）渲染登录页（已登录由 loader 重定向 `/member/home`）；有子路由渲染成员壳并做 auth gate（未登录 → `/member`）；删除旧 `MEMBER_PORTAL_PATH = "/workspace/member"` 常量并更新引用
+- [x] 3.3 成员专属壳 `MemberShell`（`ui/app/member/views/memberShell.tsx`）：品牌头部 + 导航（首页 / 我的密钥 / 用量 / 接入指引，后续阶段再加申请与设置）+ 当前成员邮箱/角色 + 退出登录 + 语言/主题切换；**不渲染**管理 Sidebar / CommandPalette / OnboardingWidget / WebSocketProvider，也**不调用** `/api/config` 等管理端接口
+- [x] 3.4 `ui/lib/store/apis/baseApi.ts` 401 处理分流：
   - 请求 URL 命中 `/member/login` 时不触发全局跳转（让 `MemberLoginView` 的行内错误真正可见）
   - 当前路径在成员域（`/member` 前缀，且不是 `/member/login`）时跳转 `/member`；邀请页路径（`/invite/`）不跳转
   - 其它路径保持现有 `/login?goto=...` 行为
-- [ ] 3.5 更新 `ui/app/member/views/memberLoginView.tsx` 内跳转目标为 `/member/home`；`ui/lib/store/apis/sessionApi.ts` 中相关注释/路径常量同步
-- [ ] 3.6 更新 `tests/e2e/features/member-portal/member-portal.spec.ts` 的路由断言（`/workspace/member/keys` 等 → `/member/keys` 等）；保留所有既有 `data-testid`
-- [ ] 3.7 清理：删除 `ui/app/workspace/member/` 全部文件与不再被引用的 helper/import；全仓 grep 确认无 `/workspace/member` 残留引用（文档在 Phase 10 更新）
+- [x] 3.5 更新 `ui/app/member/views/memberLoginView.tsx` 内跳转目标为 `/member/home`；`ui/lib/store/apis/sessionApi.ts` 中相关注释/路径常量同步
+- [x] 3.6 更新 `tests/e2e/features/member-portal/member-portal.spec.ts` 的路由断言（`/workspace/member/keys` 等 → `/member/keys` 等）；保留所有既有 `data-testid`
+- [x] 3.7 清理：删除 `ui/app/workspace/member/` 全部文件与不再被引用的 helper/import；全仓 grep 确认无 `/workspace/member` 残留引用（文档在 Phase 10 更新）
 
 **涉及文件**：
 - `ui/app/workspace/member/**`（删除并迁至 `ui/app/member/**`）

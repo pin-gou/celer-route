@@ -27,7 +27,7 @@ function formatExpiry(value: string | null): string {
 // Member-self view — list the VKs that the current member owns. No
 // provider-key metadata is rendered here; the backend strips it
 // (handlers/memberportal.go §listVirtualKeys comment). When the list
-// is empty we surface a hand-off to /workspace/member/setup-guide so
+// is empty we surface a hand-off to /member/setup-guide so
 // the member does not get stuck without a key.
 export default function MyKeysView() {
 	const { t } = useTranslation("governance-ui");
@@ -58,7 +58,7 @@ export default function MyKeysView() {
 						{t("users.memberKeys.create.open")}
 					</Button>
 					<Button asChild variant="outline" data-testid="member-keys-setup-link">
-						<Link to="/workspace/member/setup-guide">
+						<Link to="/member/setup-guide">
 							<Settings2 className="mr-2 h-4 w-4" />
 							{t("users.memberKeys.openSetupGuide")}
 						</Link>
@@ -95,7 +95,7 @@ export default function MyKeysView() {
 									{t("users.memberKeys.create.open")}
 								</Button>
 								<Button asChild variant="outline">
-									<Link to="/workspace/member/setup-guide" data-testid="member-keys-empty-setup">
+									<Link to="/member/setup-guide" data-testid="member-keys-empty-setup">
 										{t("users.memberKeys.openSetupGuide")}
 									</Link>
 								</Button>
@@ -146,7 +146,7 @@ export default function MyKeysView() {
 				</CardHeader>
 				<CardContent>
 					<Button asChild variant="outline" data-testid="member-keys-usage-link">
-						<Link to="/workspace/member/usage">
+						<Link to="/member/usage">
 							<ExternalLink className="mr-2 h-4 w-4" />
 							{t("users.memberKeys.openUsage")}
 						</Link>
@@ -155,7 +155,7 @@ export default function MyKeysView() {
 			</Card>
 
 			{/* Non-blocking hint when the member has no active VK — a soft
-			    pointer to /workspace/member to confirm they are still on
+			    pointer to /member/home to confirm they are still on
 			    a team. We render this below the main card rather than
 			    gate the page, since some members legitimately have
 			    multiple VKs but no team rows. */}

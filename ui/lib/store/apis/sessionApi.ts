@@ -25,7 +25,8 @@ export interface LogoutResponse {
 // can therefore coexist on the same browser without colliding. The
 // `/api/member/auth-status` endpoint intentionally returns 200 (not
 // 401) on a missing cookie so the SPA can call it unconditionally
-// without surfacing an error in the network panel.
+// without surfacing an error in the network panel. The member portal
+// lives under /member/* (login is /member, signed-in landing /member/home).
 export interface MemberLoginRequest {
 	email: string;
 	password: string;

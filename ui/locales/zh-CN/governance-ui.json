@@ -390,6 +390,12 @@
 		"vkInactive": "停用",
 		"memberPortal": {
 			"title": "成员控制台",
+			"nav": {
+				"home": "首页",
+				"keys": "我的密钥",
+				"usage": "用量",
+				"setupGuide": "接入指引"
+			},
 			"welcome": "欢迎，{{name}}",
 			"signOut": "退出登录",
 			"signedOut": "您已退出登录。",

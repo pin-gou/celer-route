@@ -6,7 +6,7 @@ import { LogOut, RefreshCw, ShieldCheck, UserPlus, Users } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { JoinTeamSheet } from "./joinTeamSheet";
+import { JoinTeamSheet } from "../../views/joinTeamSheet";
 
 // Member portal landing page — what members see after signing in.
 // This is intentionally minimal in Batch C-A (sub-batch A: identity
@@ -147,17 +147,17 @@ export default function MemberPortalView() {
 				</CardHeader>
 				<CardContent className="grid grid-cols-1 gap-3 md:grid-cols-2">
 					<Button asChild variant="outline">
-						<Link to="/workspace/member/usage" data-testid="member-portal-usage">
+						<Link to="/member/usage" data-testid="member-portal-usage">
 							{t("users.memberPortal.usage")}
 						</Link>
 					</Button>
 					<Button asChild variant="outline">
-						<Link to="/workspace/member/setup-guide" data-testid="member-portal-setup-guide">
+						<Link to="/member/setup-guide" data-testid="member-portal-setup-guide">
 							{t("users.memberPortal.setupGuide")}
 						</Link>
 					</Button>
 					<Button asChild variant="outline">
-						<Link to="/workspace/member/keys" data-testid="member-portal-keys">
+						<Link to="/member/keys" data-testid="member-portal-keys">
 							{t("users.memberPortal.keyRequests")}
 						</Link>
 					</Button>

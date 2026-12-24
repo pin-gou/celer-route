@@ -12,9 +12,10 @@ import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-const MEMBER_PORTAL_PATH = "/workspace/member";
+const MEMBER_PORTAL_PATH = "/member/home";
 
-// Member login view — the /member/login route handler renders this.
+// Member login view — the /member route renders this when no child portal
+// route is matched.
 // Mirrors the admin loginView pattern (logo + email + password +
 // footer) so members see a familiar, branded entry point. Differences:
 //

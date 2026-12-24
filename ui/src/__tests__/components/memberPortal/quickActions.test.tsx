@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 //
-// Phase-2 P0 unlock — the /workspace/member landing page's Quick
+// Phase-2 P0 unlock — the /member landing page's Quick
 // Actions card used to render three disabled, self-pointing links
 // (Batch C-A placeholder). This test pins the new contract: every
 // Quick Action is an enabled Link whose href points at the matching
-// Phase-2 sub-route — /workspace/member/keys, /workspace/member/usage,
-// /workspace/member/setup-guide. The redirect-to-/member/login
+// Phase-2 sub-route — /member/keys, /member/usage,
+// /member/setup-guide. The redirect-to-/member/login
 // load-time auth gate is exercised separately by the Playwright
 // route-mount smoke at tests/e2e/features/member-portal/.
 import { describe, it, expect, vi } from "vitest";
@@ -37,6 +37,7 @@ vi.mock("@/lib/store", () => ({
 		isFetching: false,
 	}),
 	useMemberLogoutMutation: () => [vi.fn().mockResolvedValue({}), { isLoading: false }],
+	useSubmitKeyRequestMutation: () => [vi.fn().mockResolvedValue({}), { isLoading: false }],
 	getErrorMessage: () => "x",
 }));
 
@@ -87,24 +88,24 @@ vi.mock("@tanstack/react-router", async () => {
 	};
 });
 
-import MemberPortalView from "@/app/workspace/member/views/memberPortalView";
+import MemberPortalView from "@/app/member/home/views/memberPortalView";
 
 const renderPortal = () => render(<MemberPortalView />);
 
 describe("MemberPortalView — Quick Actions", () => {
 	it("renders three Quick Action links pointing at the new sub-routes", () => {
 		renderPortal();
-		const keys = screen.getByTestId("member-portal-key-requests");
+		const keys = screen.getByTestId("member-portal-keys");
 		const usage = screen.getByTestId("member-portal-usage");
-		const billing = screen.getByTestId("member-portal-billing");
+		const billing = screen.getByTestId("member-portal-setup-guide");
 		expect(keys).toBeTruthy();
 		expect(usage).toBeTruthy();
 		expect(billing).toBeTruthy();
 		// Anchors (the shimmed <Link>) — their href must point at
-		// the Phase-2 sub-routes, not at /workspace/member itself.
-		expect(keys.getAttribute("href")).toBe("/workspace/member/keys");
-		expect(usage.getAttribute("href")).toBe("/workspace/member/usage");
-		expect(billing.getAttribute("href")).toBe("/workspace/member/setup-guide");
+		// the Phase-2 sub-routes, not at /member itself.
+		expect(keys.getAttribute("href")).toBe("/member/keys");
+		expect(usage.getAttribute("href")).toBe("/member/usage");
+		expect(billing.getAttribute("href")).toBe("/member/setup-guide");
 	});
 
 	it("does not render Quick Action buttons in a disabled state", () => {
@@ -115,9 +116,9 @@ describe("MemberPortalView — Quick Actions", () => {
 		// no wrapping <button>. We assert the absence of the
 		// `disabled` attribute on the rendered child.
 		renderPortal();
-		const keys = screen.getByTestId("member-portal-key-requests");
+		const keys = screen.getByTestId("member-portal-keys");
 		const usage = screen.getByTestId("member-portal-usage");
-		const billing = screen.getByTestId("member-portal-billing");
+		const billing = screen.getByTestId("member-portal-setup-guide");
 		expect(keys.hasAttribute("disabled")).toBe(false);
 		expect(usage.hasAttribute("disabled")).toBe(false);
 		expect(billing.hasAttribute("disabled")).toBe(false);
