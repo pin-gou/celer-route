@@ -519,12 +519,12 @@
 
 ### Phase 10：E2E 扩展、local 运行时验证与文档同步
 
-- [ ] 10.1 **E2E 扩展**：更新 `tests/e2e/features/member-portal/member-requests.spec.ts`（及必要的 `member-portal.spec.ts`、governance flow 用例）：
+- [x] 10.1 **E2E 扩展**：更新 `tests/e2e/features/member-portal/member-requests.spec.ts`（及必要的 `member-portal.spec.ts`、governance flow 用例）：
   - `extend_quota` 完整往返：成员查看当前额度/新总额并提交 `reset_duration` → 管理员审批弹窗预填预算与窗口 → 批准 → 成员 `/member/usage` 看到额度更新；覆盖「请求带预算但管理员 no-grant」的弹窗警告/`member_quota_applied:false` 感知（可 API/UI 组合断言）
   - `add_vk` 引导：成员提交 → 管理员弹窗展示 `VirtualKeySelector` 与预填建 VK 深链 query → 审批回填 → 成员申请记录展示关联 VK id/name
   - `removed` 重新加入：成员退出/被移除后提交 `join_team` → 管理员批准 → 成员团队恢复 active；成员门户退出团队按钮 + 确认流程（团队作用域 key 停用）
   - 成员可见性：`/member/usage` 团队预算卡片、`/member/setup-guide` 可用模型/跳转密钥/文档链接；必要时在 `tests/e2e/core/fixtures/member.fixture.ts` 补充团队预算/共享配置 helper 与清理（payload 用对象字面量，禁止 marshal map 重排字段）
-- [ ] 10.2 **local 运行时验证（hooks 唯一入口）**：
+- [x] 10.2 **local 运行时验证（hooks 唯一入口）**：
   - `export PG_AGENT_SESSION="$(date -u +%Y-%m-%d)-team-quota"`
   - 执行 prepare_env（若 `describe_env` 确认已就绪可跳过重复 prepare）：
     `python3 .pg/skills/src/runtime/bin/pg-invoke-hook.py --caller pg-agent --session "$PG_AGENT_SESSION" --env local --action prepare_env --wait-for-completion`
@@ -532,9 +532,9 @@
     - `celer-route-api` / `celer-route-api-1`：`stop` → `start` → `health_check`（必要时 `PATH=/usr/local/go/bin:$PATH`）
     - `ui-dev` / `ui-dev-1`：`stop` → `start` → `health_check`
   - 运行时冒烟：admin 建团队 + 共享 VK + 邀请接受成员 → 成员提交 `extend_quota`（带 `reset_duration`）→ 管理员审批预填并批准 → 成员 `/member/quota`、`/member/usage`、`/member/setup-guide` 验证新字段；成员退出团队/removed rejoin；owner 最后守卫 409；add_vk 深链预填与回填展示；确认无 404/401 误跳转与异常 console 错误；结果写入阶段完成说明（不提交临时日志）
-- [ ] 10.3 **跑 E2E**：在 local 环境运行 `BASE_URL=http://localhost:3008 SKIP_WEB_SERVER=1 make run-e2e FLOW=member-portal`；必要时补跑受影响 governance flow；确认新/旧用例全绿
-- [ ] 10.4 **文档同步**：更新 `docs/team/status.md`（`key_requests.reset_duration` 列/迁移、`join_team` 恢复 removed、`leaveTeam` 最后 owner 409、`GET /api/governance/key-requests` 的 `kind` 过滤、成员端点新增 `team_scopes`/`team_access`/`inactive_virtual_keys`/`virtual_key_name`、模板预算语义、`invited` 排除、R9 仍留目标 5）；同步 `docs/team/README.md` 中目标 2 业务流程/取舍说明（`extend_quota` 新总额语义、add_vk 引导仍不自动建 VK、成员退出团队与最后 owner 约束），保持与代码一致
-- [ ] 10.5 收尾验证：`cd ui && npm run format && npm run i18n:check`；确认工作区无未提交临时日志/无关文件，按阶段规范提交最后 1 个 commit
+- [x] 10.3 **跑 E2E**：在 local 环境运行 `BASE_URL=http://localhost:3008 SKIP_WEB_SERVER=1 make run-e2e FLOW=member-portal`；必要时补跑受影响 governance flow；确认新/旧用例全绿
+- [x] 10.4 **文档同步**：更新 `docs/team/status.md`（`key_requests.reset_duration` 列/迁移、`join_team` 恢复 removed、`leaveTeam` 最后 owner 409、`GET /api/governance/key-requests` 的 `kind` 过滤、成员端点新增 `team_scopes`/`team_access`/`inactive_virtual_keys`/`virtual_key_name`、模板预算语义、`invited` 排除、R9 仍留目标 5）；同步 `docs/team/README.md` 中目标 2 业务流程/取舍说明（`extend_quota` 新总额语义、add_vk 引导仍不自动建 VK、成员退出团队与最后 owner 约束），保持与代码一致
+- [x] 10.5 收尾验证：`cd ui && npm run format && npm run i18n:check`；确认工作区无未提交临时日志/无关文件，按阶段规范提交最后 1 个 commit
 
 **涉及文件**：
 - `tests/e2e/features/member-portal/member-requests.spec.ts`、`member-portal.spec.ts`（及如需要的 `tests/e2e/features/governance/*`）
@@ -570,3 +570,9 @@
 - E2E 以真实成员/管理员身份覆盖 `extend_quota` 完整往返、`add_vk` 引导、removed 重新加入/退出团队、成员可见性等新流程；旧未登录重定向与既有用例保持通过。
 - `local` 环境按 hooks 协议完成 `prepare_env`（或确认就绪）→ `stop` + `start` → `health_check`（9080/3008 返回 200）→ 冒烟验证通过，结果记录在阶段完成说明中。
 - `docs/team/status.md` 与 `docs/team/README.md` 与当前实现一致（含新字段/约束/仍未实现边界）；`cd ui && npm run format && npm run i18n:check` 通过；工作区无未提交临时日志，最后 1 个 commit 仅含本阶段测试/文档改动。
+
+**Phase 10 完成说明**：
+- **10.1 / 10.3**：扩展 `tests/e2e/core/fixtures/member.fixture.ts`（`createTeam` 支持团队 `budgets`、`provisionMember.teamBudgets`、`createMemberKeyViaApi`、`snoozeOnboardingWidget`）与 `tests/e2e/features/member-portal/member-requests.spec.ts`，覆盖：`extend_quota` 表单当前额度/新总额与 `reset_duration` 提交 → 管理端弹窗预填并直接批准生效 → 成员 `/member/usage` 与 `/api/member/quota` 看到新额度/`team_scopes`；带预算但 no-grant 的弹窗警告、`member_quota_applied:false` 与额度未变；`add_vk` 弹窗 `VirtualKeySelector` + `create=1&owner=user&user_id&team_id&scope_team_id` 深链 + 审批回填 VK id/name（管理端与成员申请记录均展示）；成员门户退出团队确认、团队作用域 key 停用（含 `inactive_virtual_keys`）、removed 重新 `join_team` 申请批准恢复 active member 且旧 key 保持停用；最后一名 active owner 退出返回 409；成员可见性（`/member/usage` 团队预算 `$500` + 402/403 提示、`/member/setup-guide` `team_access` 模型约束/密钥跳转/公开文档链接）。`BASE_URL=http://localhost:3008 SKIP_WEB_SERVER=1 make run-e2e FLOW=member-portal` → **16 passed**（含旧未登录重定向、邀请接受、成员 journey、原 join_team 用例）。
+- **10.2**：session `2026-12-24-team-ux`；`pg-invoke-hook.py --env local --action prepare_env --wait-for-completion` 通过（provider/key/routing-rule/model-config 种子校验通过）；按 hooks 协议对 `celer-route-api`/`celer-route-api-1` 与 `ui-dev`/`ui-dev-1` 依次 `stop` → `start` → `health_check` 均通过（9080 `/health` 与 3008 `/` 均 HTTP 200）。运行临时 Playwright 冒烟脚本（`/tmp/opencode/smoke-team-quota.cjs`，未提交、未落库）：admin 登录建团队（预算 `500/1M`）+ 团队共享模板 VK + 生成/接受邀请 → 成员 UI 登录并创建 key → 成员 UI 提交 `extend_quota`（`budget_limit=120`、`reset_duration=1M`）→ 管理员 UI 弹窗确认预填 `120` 后批准（`member_quota_applied=true`）→ 成员 `/api/member/quota`（scopes + team_scopes）、`/member/usage`（个人 `$120.0000` + 团队 `$500.0000` + 402/403 提示）、`/member/setup-guide`（`team_access`、`shared_config_ready=true`、模型约束、密钥跳转、docs=`https://pin-gou.github.io/celer-route/`）全部通过 → 成员提交 `add_vk`，管理员弹窗深链 query 匹配、VK 选择器选中并回填、成员申请行显示 key 名称/ID → 成员门户退出团队（返回 `disabled_virtual_keys` 含该 key，旧 key 进入 `inactive_virtual_keys/disabled`）→ 成员选择器重新选择 removed 团队提交 `join_team`，管理员批准后恢复 active member 且旧 key 未自动恢复 → 另一团队唯一 owner 调用 `DELETE /api/member/teams/{id}` 返回 409 且消息含 `last active team owner`。冒烟结果 `SMOKE_OK`，`unexpected HTTP`、`pageerror`、console error 均为空；所有临时资源已清理，脚本与日志未提交。
+- **10.4**：同步 `docs/team/status.md`（`key_requests.reset_duration` 列/迁移 `add_key_request_reset_duration_column`、`join_team` 恢复 removed/`invited` 409、`leaveTeam` 最后 owner 409、`GET /api/governance/key-requests` 的 `kind` 服务端过滤、成员端点 `team_scopes`/`team_access`/`inactive_virtual_keys`/`virtual_key_name`、模板预算/限流不继承、`invited` 排除、R9 仍留目标 5、地雷更新）与 `docs/team/README.md`（目标 2 流程：`extend_quota` 覆盖为新总额且跨团队、`add_vk` 引导仍不自动建 VK、成员退出团队/最后 owner 约束、成员门户可见性与预检路径、刻意取舍）。
+- **10.5**：`cd ui && npm run format && npm run i18n:check` 通过；`npm run lint` 0 errors（既有 warnings）；`npm run build`（含 typecheck）通过。`npx vitest run`：1139 passed，2 failed 均为本阶段未改文件的既有环境/仓库问题（`ui/lib/enterprise-stripping.test.ts` 期望 `ui/app/workspace/alerting` 不存在但仓库存在该目录；`ui/app/workspace/logs/views/logsVolumeChart.test.tsx` 时区相关期望 `21:13` 实得 `05:13`）。工作区仅本阶段 4 个测试/文档文件改动，未提交临时日志，提交为 1 个中文 commit。

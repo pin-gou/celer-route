@@ -70,7 +70,8 @@ LLM 预算通常按团队采购（一份套餐 / 一个团队 provider key 池�
 - **成员密钥** = 成员自助创建的 VK：`user_id` = 本人、`scope_team_id` = 团队、`team_id` = nil，
   provider 配置从团队模板复制后按**团队模型策略**（`team_model_policies` 白名单/黑名单，黑名单优先，
   空白名单 = 全禁）收窄。
-- **成员额度** = 挂在 `user` 作用域模型配置上的预算（`governance_model_configs` scope=user + wildcard model）。
+- **成员额度** = 挂在 `user` 作用域模型配置上的预算（`governance_model_configs` scope=user + wildcard model）；它是**跨所有团队生效的个人总额**，`extend_quota` 批准语义是**覆盖为新总额**（非累加）。
+- **团队预算/限流**只在 team 级生效，成员派生 VK **不继承**模板 VK / ProviderConfig 的 `budgets` / `rate_limit`（模板只负责团队购买的 provider keys 与模型约束）。
 - **身份可信来源**：一律取自 member session（`BifrostContextKeyMemberUserID`），**不信任请求体里的 user_id**。
 
 ### 业务流程
@@ -79,26 +80,44 @@ LLM 预算通常按团队采购（一份套餐 / 一个团队 provider key 池�
 
 ```
 成员 POST /api/member/virtual-keys
+   → 前置预检：GET /api/member/setup-guide team_access[].shared_config_ready
+     （团队模板必须派生显式 provider keys；legacy allow_all_keys 模板无可用 keys 时 409 拒绝）
    → 继承团队模板的 provider/模型/keys
-   → 按团队模型策略收窄
-   → 生成归属本人 + scope_team_id 的 VK
+   → 按团队模型策略收窄（交集；黑名单优先；空白名单=全禁）
+   → 生成归属本人 + scope_team_id 的 VK（明文 value 仅创建/轮换响应返回一次）
+成员退出团队（/member/home「退出团队」按钮 + 确认）→ 软删 membership 并停用其该团队作用域 VK（不可在成员端恢复）
 ```
 
 ② 申请—审批闭环（`key_requests`）：
 
 ```
 成员在 /member/requests（或首页快捷入口）提交 join_team / extend_quota / add_vk
-  ├─ join_team 用团队选择器（GET /api/member/teams，不再手填团队 ID）
+  ├─ join_team 用团队选择器（GET /api/member/teams 只列未加入/removed 团队，invited 已排除）
+  ├─ extend_quota：展示当前额度与「申请后的新总额」（覆盖为新总额、非累加、跨所有团队生效），必带 reset_duration
   └─ pending 申请可自助撤回（POST /api/member/key-requests/{id}/cancel）
         ↓
-管理员在 治理 → 成员申请 (/workspace/governance/key-requests) 审批
-  ├─ join_team    → 自动创建 active 的 team_members 行（申请者立即获得团队访问权）
-  ├─ extend_quota → 带 budget_limit + reset_duration 时，自动写入/更新 user 作用域预算并热加载
-  └─ add_vk       → 仍由管理员在管理面单独建 VK（保持“管理员是 VK 生命周期唯一负责人”）
-     审批记录回填 virtual_key_id，形成可追溯审计
+管理员在 治理 → 成员申请 (/workspace/governance/key-requests，支持 status/kind/team_id 服务端筛选) 审批
+  ├─ join_team    → 自动创建 active member；若是 removed 成员则在同一事务恢复为 active member（角色 member、
+  │                  刷新 joined_at；不自动重新启用旧团队作用域 VK）；invited 返回 409 走邀请接受
+  ├─ extend_quota → 弹窗按申请预填 budget_limit + reset_duration；直接批准即写入/覆盖 user 作用域预算并热加载。
+  │                  若请求带预算但管理员选择「不发放额度」，仅翻转状态并显式警告（响应 member_quota_applied:false）
+  └─ add_vk       → 仍由管理员在管理面单独建 VK（保持“管理员是 VK 生命周期唯一负责人”）：
+                     弹窗提供 VK 选择器与预填建 VK 深链（create=1&owner=user&user_id&team_id&scope_team_id），
+                     审批后回填 virtual_key_id，审批队列与成员「我的申请」展示关联 VK 名称/ID 形成可追溯审计
 ```
 
-③ 请求时的治理链（每个 LLM 请求）：
+③ 成员门户可见性与团队生命周期（只读，不触碰请求热路径）：
+
+```
+/member/usage        → 个人额度水位 + 各 active 团队共享预算水位（GET /api/member/quota team_scopes）
+                        + 402/403 可能来自团队预算或团队模型策略的提示
+/member/setup-guide  → 按团队的可用模型约束（GET /api/member/setup-guide team_access；策略交集/黑名单优先，
+                        不返回任何 provider key 元数据）、跳转 /member/keys、公开文档站点链接
+/member/keys         → active 密钥列表 + 只读「已停用 / 已过期」分区（inactive_virtual_keys；不可在成员端重启用）
+/member/home         → 团队与角色列表 + 退出团队按钮（确认弹窗）；最后一名 active owner 退出返回 409
+```
+
+④ 请求时的治理链（每个 LLM 请求）：
 
 ```
 VK 身份校验
@@ -246,9 +265,16 @@ Step4 User 预算 / 限流 / user 作用域模型配置
 | 阶段 7 | 每部署可配 Argon2id salt |
 | 阶段 8 | 身份与成员体系体验闭环：`/invite/$token` 落地页、`/member/*` 独立门户、审批队列、成员自助账户与密钥、管理端用户编辑/重新启用、owner 分配与最后 owner 约束 |
 
-## 两个刻意取舍
+## 刻意取舍
 
 1. **审批不自动建 VK**——`add_vk` 通过后仍需管理员手动建 key，理由是“管理员是 VK 生命周期
-   唯一负责人”，避免成员通过审批链间接造出未受控密钥。
+   唯一负责人”，避免成员通过审批链间接造出未受控密钥；审批弹窗只提供选择器与预填建 VK 深链，并回填展示结果。
 2. **`margin_multiplier` 不允许 < 1**——防团队拿网关的真实成本自我补贴，破坏团队之间的
    隔离记账契约。
+3. **成员额度保持单预算且覆盖为新总额**——沿用 `scope=user` + wildcard model 的个人额度表达，
+   `extend_quota` 批准会把额度覆盖为新总额而非累加，并跨成员所在所有团队生效；不新增按团队额度表。
+4. **团队预算/限流只在 team 级生效**——成员派生 VK 不继承模板 VK / ProviderConfig 的预算与限流，
+   避免复制预算造成重复或意外扣减；团队共享模板只承载 provider keys 与模型约束。
+
+仍未纳入本目标的边界：成员创建 VK 的 201 响应暂不裁剪 provider key 元数据（R9 留作目标 5 安全项）；
+存量 `allow_all_keys=true` 团队 VK 仍只提供只读排查端点，需逐 key 显式迁移。

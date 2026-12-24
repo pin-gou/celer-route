@@ -62,11 +62,29 @@ export interface TeamFixture {
 	name: string;
 }
 
-export async function createTeam(request: APIRequestContext, name?: string): Promise<TeamFixture> {
+export interface TeamBudgetFixture {
+	maxLimit: number;
+	resetDuration?: string;
+}
+
+export interface CreateTeamOptions {
+	budgets?: TeamBudgetFixture[];
+}
+
+export async function createTeam(request: APIRequestContext, name?: string, options: CreateTeamOptions = {}): Promise<TeamFixture> {
 	await ensureAdminSession(request);
-	const res = await request.post("/api/governance/teams", {
-		data: { name: name ?? uniqueTeamName() },
-	});
+	const teamName = name ?? uniqueTeamName();
+	const data =
+		options.budgets && options.budgets.length > 0
+			? {
+					name: teamName,
+					budgets: options.budgets.map((budget) => ({
+						max_limit: budget.maxLimit,
+						reset_duration: budget.resetDuration ?? "1M",
+					})),
+				}
+			: { name: teamName };
+	const res = await request.post("/api/governance/teams", { data });
 	const body = await readJson<{ team: { id: string; name: string } }>(res, "Create team");
 	return body.team;
 }
@@ -256,6 +274,7 @@ export interface ProvisionMemberOptions {
 	teamName?: string;
 	role?: "member" | "admin" | "owner";
 	withSharedConfig?: boolean;
+	teamBudgets?: TeamBudgetFixture[];
 }
 
 export interface ProvisionedMember {
@@ -278,7 +297,7 @@ export async function provisionMember(options: ProvisionMemberOptions): Promise<
 	const { request } = options;
 	await ensureAdminSession(request);
 
-	const team = await createTeam(request, options.teamName);
+	const team = await createTeam(request, options.teamName, { budgets: options.teamBudgets });
 	const email = options.email ?? uniqueEmail();
 	const password = options.password ?? MEMBER_PASSWORD;
 	const displayName = options.displayName ?? "E2E Member";
@@ -321,6 +340,39 @@ export async function provisionMember(options: ProvisionMemberOptions): Promise<
 		await cleanup();
 		throw error;
 	}
+}
+
+/**
+ * Snoozes the workspace onboarding widget for this browser context so its
+ * fixed bottom-right card cannot intercept admin clicks in E2E runs. The
+ * widget hides itself when the remind-at cookie is set to a future date.
+ */
+export async function snoozeOnboardingWidget(page: Page, baseURL?: string): Promise<void> {
+	const url = new URL(baseURL ?? process.env.BASE_URL ?? "http://localhost:3008");
+	await page.context().addCookies([
+		{
+			name: "bifrost_onboarding_remind_at",
+			value: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
+			domain: url.hostname,
+			path: "/",
+		},
+	]);
+}
+
+/**
+ * Creates a member-scoped virtual key through the member session API. The
+ * supplied APIRequestContext must already carry the member session cookie
+ * (for example the browser context's request client after UI login).
+ */
+export async function createMemberKeyViaApi(
+	request: APIRequestContext,
+	options: { name: string; teamId: string },
+): Promise<{ id: string; name: string; value: string }> {
+	const res = await request.post("/api/member/virtual-keys", {
+		data: { name: options.name, team_id: options.teamId },
+	});
+	const body = await readJson<{ virtual_key: { id: string; name: string; value: string } }>(res, "Create member virtual key");
+	return body.virtual_key;
 }
 
 export async function openMemberBrowser(browser: Browser, baseURL: string | undefined): Promise<{ context: BrowserContext; page: Page }> {
