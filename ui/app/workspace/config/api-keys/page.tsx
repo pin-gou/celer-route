@@ -1,12 +1,13 @@
 import VirtualKeysTable from "@/app/workspace/virtual-keys/views/virtualKeysTable";
 import UnsafeTeamKeysBanner from "@/app/workspace/virtual-keys/views/unsafeTeamKeysBanner";
+import type { VirtualKeyCreatePrefill } from "@/app/workspace/virtual-keys/views/virtualKeySheet";
 import FullPageLoader from "@/components/fullPageLoader";
 import { useDebouncedValue } from "@/hooks/useDebounce";
 import { parseAsSafeString } from "@/lib/queryParamsParser";
 import { getErrorMessage, useGetVirtualKeysQuery } from "@/lib/store";
 import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -25,9 +26,41 @@ export default function SecurityVirtualKeysPage() {
 			sort_by: parseAsString.withDefault(""),
 			order: parseAsString.withDefault(""),
 			selected_vk: parseAsString.withDefault(""),
+			// Deep-link create prefill (team detail / add_vk guidance). Kept in the
+			// URL so the sheet opens with the right owner/scope and the params are
+			// cleared once the sheet closes.
+			create: parseAsString.withDefault(""),
+			owner: parseAsString.withDefault(""),
+			user_id: parseAsSafeString.withDefault(""),
+			team_id: parseAsSafeString.withDefault(""),
+			scope_team_id: parseAsSafeString.withDefault(""),
 		},
 		{ history: "push" },
 	);
+
+	const createPrefill = useMemo<VirtualKeyCreatePrefill | null>(() => {
+		if (urlState.create !== "1" && urlState.create !== "true") return null;
+		const ownerType =
+			urlState.owner === "none" || urlState.owner === "user" || urlState.owner === "team" || urlState.owner === "customer"
+				? urlState.owner
+				: undefined;
+		return {
+			ownerType,
+			userId: urlState.user_id || undefined,
+			teamId: urlState.team_id || undefined,
+			scopeTeamId: urlState.scope_team_id || undefined,
+		};
+	}, [urlState.create, urlState.owner, urlState.user_id, urlState.team_id, urlState.scope_team_id]);
+
+	const clearCreatePrefill = useCallback(() => {
+		setUrlState({
+			create: null,
+			owner: null,
+			user_id: null,
+			team_id: null,
+			scope_team_id: null,
+		});
+	}, [setUrlState]);
 
 	const debouncedSearch = useDebouncedValue(urlState.search, 300);
 
@@ -119,6 +152,8 @@ export default function SecurityVirtualKeysPage() {
 				onSortChange={handleSortChange}
 				selectedVkId={urlState.selected_vk}
 				onSelectedVkChange={handleSelectedVkChange}
+				createPrefill={createPrefill}
+				onCreatePrefillConsumed={clearCreatePrefill}
 			/>
 		</div>
 	);

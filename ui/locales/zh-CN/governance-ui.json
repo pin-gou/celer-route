@@ -259,7 +259,9 @@
 		"ownerRequired": "请选择该密钥应归属的用户、团队或客户。",
 		"scopeTeamTitle": "所属团队（治理范围）",
 		"scopeTeamPlaceholder": "选择治理团队",
-		"scopeTeamHint": "所属团队的预算、限流与模型策略会应用于此密钥。与上面的所有权无关。"
+		"scopeTeamHint": "所属团队的预算、限流与模型策略会应用于此密钥。与上面的所有权无关。",
+		"teamKeysHint": "归属团队或团队作用域的密钥不能允许使用全部提供商密钥。请为每个提供商配置选择该团队的显式提供商密钥。",
+		"teamKeysRequired": "归属团队或团队作用域的密钥至少需要选择一个显式提供商密钥（不允许「全部密钥」）。"
 	},
 	"budgetOverride": {
 		"editOverride": "编辑覆盖",
@@ -770,6 +772,8 @@
 		"manageMembers": "管理成员",
 		"memberQuota": {
 			"configure": "配置额度",
+			"configureAria": "为 {{name}} 配置额度（适用于其所有团队）",
+			"scopeHintShort": "额度适用于该成员所在的所有团队",
 			"title": "配置成员额度",
 			"limitLabel": "预算上限（美元）",
 			"durationLabel": "重置周期",
@@ -779,7 +783,10 @@
 			"cancel": "取消",
 			"saveSuccess": "成员额度已保存。",
 			"deleteSuccess": "成员额度已删除。",
-			"inferenceOnly": "成员额度仅约束 LLM 推理请求，MCP 工具调用不计入此额度"
+			"inferenceOnly": "成员额度仅约束 LLM 推理请求，MCP 工具调用不计入此额度",
+			"crossTeamScope": "该额度适用于此成员在所有已加入团队中的 LLM 推理，不仅限于当前团队。",
+			"joinedTeamsLabel": "已加入的团队",
+			"noActiveTeams": "当前不是任何团队的活跃成员。"
 		},
 		"budget": {
 			"title": "团队预算与限流",

@@ -70,8 +70,16 @@ import { z } from "zod";
 
 import { getDateLocale } from "@/lib/utils/date";
 
+export interface VirtualKeyCreatePrefill {
+	ownerType?: "none" | "user" | "team" | "customer";
+	userId?: string;
+	teamId?: string;
+	scopeTeamId?: string;
+}
+
 interface VirtualKeySheetProps {
 	virtualKey?: VirtualKey | null;
+	prefill?: VirtualKeyCreatePrefill | null;
 	onSave: () => void;
 	onCancel: () => void;
 }
@@ -170,6 +178,18 @@ const formSchema = (t: (key: string) => string) =>
 			if (!requiredId) {
 				ctx.addIssue({ code: "custom", path: ["ownerType"], message: t("virtualKeySheet.ownerRequired") });
 			}
+			// Team-owned / team-scoped keys must not allow the global wildcard key
+			// pool. Mirror the backend guard here so the form reports an inline error
+			// instead of waiting for a 400 on save.
+			if (data.ownerType === "team" || !!data.scopeTeamId) {
+				const invalidConfig = (data.providerConfigs || []).find((config) => {
+					const keyIds = config.key_ids || [];
+					return keyIds.length === 0 || keyIds.includes("*");
+				});
+				if (invalidConfig) {
+					ctx.addIssue({ code: "custom", path: ["providerConfigs"], message: t("virtualKeySheet.teamKeysRequired") });
+				}
+			}
 		});
 
 type FormData = z.infer<ReturnType<typeof formSchema>>;
@@ -265,7 +285,7 @@ function ExpiryPickerField({ value, onChange }: ExpiryFieldProps) {
 	);
 }
 
-export default function VirtualKeySheet({ virtualKey, onSave, onCancel }: VirtualKeySheetProps) {
+export default function VirtualKeySheet({ virtualKey, prefill, onSave, onCancel }: VirtualKeySheetProps) {
 	const [isOpen, setIsOpen] = useState(true);
 	const navigate = useNavigate();
 	const isEditing = !!virtualKey;
@@ -323,13 +343,21 @@ export default function VirtualKeySheet({ virtualKey, onSave, onCancel }: Virtua
 	const availableKeys = keysData || [];
 	const availableProviders = providersData || [];
 
+	const prefillOwnerType: "none" | "user" | "team" | "customer" | undefined = virtualKey
+		? undefined
+		: (prefill?.ownerType ?? (prefill?.teamId ? "team" : prefill?.userId ? "user" : "none"));
 	const initialOwnerType: "none" | "user" | "team" | "customer" = virtualKey?.user_id
 		? "user"
 		: virtualKey?.team_id
 			? "team"
 			: virtualKey?.customer_id
 				? "customer"
-				: "none";
+				: (prefillOwnerType ?? "none");
+	const initialOwnerUserId = virtualKey?.user_id || (!virtualKey && prefillOwnerType === "user" ? prefill?.userId || "" : "");
+	const initialOwnerTeamId = virtualKey?.team_id || (!virtualKey && prefillOwnerType === "team" ? prefill?.teamId || "" : "");
+	const initialOwnerCustomerId = virtualKey?.customer_id || "";
+	const prefillScopeTeamId = prefill?.scopeTeamId || (prefillOwnerType !== "team" ? prefill?.teamId || "" : "");
+	const initialScopeTeamId = virtualKey?.scope_team_id || (!virtualKey ? prefillScopeTeamId : "");
 
 	// Form setup
 	const form = useForm<z.input<ReturnType<typeof formSchema>>, unknown, FormData>({
@@ -338,10 +366,10 @@ export default function VirtualKeySheet({ virtualKey, onSave, onCancel }: Virtua
 			name: virtualKey?.name || "",
 			description: virtualKey?.description || "",
 			ownerType: initialOwnerType,
-			ownerUserId: virtualKey?.user_id || "",
-			ownerTeamId: virtualKey?.team_id || "",
-			ownerCustomerId: virtualKey?.customer_id || "",
-			scopeTeamId: virtualKey?.scope_team_id || "",
+			ownerUserId: initialOwnerUserId,
+			ownerTeamId: initialOwnerTeamId,
+			ownerCustomerId: initialOwnerCustomerId,
+			scopeTeamId: initialScopeTeamId,
 			providerConfigs:
 				virtualKey?.provider_configs?.map((config) => ({
 					id: config.id,
@@ -467,18 +495,27 @@ export default function VirtualKeySheet({ virtualKey, onSave, onCancel }: Virtua
 
 	// Pre-selected ids render as UUIDs unless a label is handed in; the
 	// selectors' own resolvers then fetch anything still missing.
+	const ownerTeamFallbackId = virtualKey?.team_id || (!virtualKey ? initialOwnerTeamId : "");
 	const ownerTeamFallback = virtualKey?.team
 		? { value: virtualKey.team.id, label: virtualKey.team.name }
-		: virtualKey?.team_id
-			? { value: virtualKey.team_id, label: virtualKey.team_id }
+		: ownerTeamFallbackId
+			? { value: ownerTeamFallbackId, label: ownerTeamFallbackId }
 			: null;
+	const ownerUserFallbackId = virtualKey?.user_id || (!virtualKey ? initialOwnerUserId : "");
+	const ownerUserFallback = ownerUserFallbackId ? { value: ownerUserFallbackId, label: ownerUserFallbackId } : null;
+	const scopeTeamFallbackId = virtualKey?.scope_team_id || (!virtualKey ? initialScopeTeamId : "");
 	const scopeTeamFallback = virtualKey?.scope_team
 		? { value: virtualKey.scope_team.id, label: virtualKey.scope_team.name }
-		: virtualKey?.scope_team_id && virtualKey.scope_team_id === virtualKey.team_id && virtualKey.team
+		: scopeTeamFallbackId && scopeTeamFallbackId === ownerTeamFallbackId && virtualKey?.team
 			? { value: virtualKey.team.id, label: virtualKey.team.name }
-			: virtualKey?.scope_team_id
-				? { value: virtualKey.scope_team_id, label: virtualKey.scope_team_id }
+			: scopeTeamFallbackId
+				? { value: scopeTeamFallbackId, label: scopeTeamFallbackId }
 				: null;
+
+	// Team-owned or team-scoped keys must list explicit provider keys; the
+	// backend rejects allow_all_keys for them. Drive the default and hint from
+	// the same condition.
+	const teamContext = watchedOwnerType === "team" || !!watchedScopeTeamId;
 
 	// Calendar alignment is VK-wide and applies to both budgets and rate limits: show the
 	// toggle when any configured budget or rate-limit uses a calendar-alignable duration.
@@ -506,7 +543,8 @@ export default function VirtualKeySheet({ virtualKey, onSave, onCancel }: Virtua
 			weight: undefined as number | undefined, // undefined = excluded from weighted routing until user sets a weight
 			allowed_models: ["*"],
 			blacklisted_models: [],
-			key_ids: ["*"],
+			// Team-owned/team-scoped keys cannot allow the global wildcard pool.
+			key_ids: teamContext ? [] : ["*"],
 		};
 
 		form.setValue("providerConfigs", [...providerConfigs, newConfig], {
@@ -1087,7 +1125,7 @@ export default function VirtualKeySheet({ virtualKey, onSave, onCancel }: Virtua
 														form.clearErrors("ownerType");
 													}}
 													placeholder={t("virtualKeySheet.ownerUserPlaceholder")}
-													fallbackOption={virtualKey?.user_id ? { value: virtualKey.user_id, label: virtualKey.user_id } : null}
+													fallbackOption={ownerUserFallback}
 												/>
 											</div>
 										)}
@@ -1186,6 +1224,13 @@ export default function VirtualKeySheet({ virtualKey, onSave, onCancel }: Virtua
 											</Tooltip>
 										</TooltipProvider>
 									</div>
+
+									{teamContext && (
+										<Alert variant="info" data-testid="vk-team-keys-hint">
+											<Info className="h-4 w-4" />
+											<AlertDescription>{t("virtualKeySheet.teamKeysHint")}</AlertDescription>
+										</Alert>
+									)}
 
 									{/* Add Provider Dropdown */}
 									<div className="flex gap-2">
@@ -1318,7 +1363,9 @@ export default function VirtualKeySheet({ virtualKey, onSave, onCancel }: Virtua
 									)}
 									{/* Display validation errors for provider configurations */}
 									{form.formState.errors.providerConfigs && (
-										<div className="text-destructive text-sm">{form.formState.errors.providerConfigs.message}</div>
+										<div className="text-destructive text-sm" data-testid="vk-provider-configs-error">
+											{form.formState.errors.providerConfigs.message}
+										</div>
 									)}
 								</div>
 								{/* MCP Client Configurations */}

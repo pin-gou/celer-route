@@ -473,7 +473,14 @@ function MemberRow({ teamID, member, onConfigureQuota }: { teamID: string; membe
 			<TableCell className="text-muted-foreground text-xs">{new Date(member.joined_at).toLocaleDateString()}</TableCell>
 			<TableCell className="text-right">
 				<div className="flex items-center justify-end gap-1">
-					<Button variant="ghost" size="sm" onClick={onConfigureQuota} data-testid={`team-member-quota-${member.user_id}`}>
+					<Button
+						variant="ghost"
+						size="sm"
+						onClick={onConfigureQuota}
+						title={t("teams.memberQuota.scopeHintShort")}
+						aria-label={t("teams.memberQuota.configureAria", { name: memberLabel })}
+						data-testid={`team-member-quota-${member.user_id}`}
+					>
 						<Gauge className="mr-1 h-4 w-4" />
 						{t("teams.memberQuota.configure")}
 					</Button>

@@ -59,12 +59,12 @@ import {
 	X,
 } from "lucide-react";
 import { useQueryState } from "nuqs";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useVirtualKeyUsage } from "../hooks/useVirtualKeyUsage";
 import VirtualKeyDetailSheet from "./virtualKeyDetailsSheet";
 import { VirtualKeysEmptyState } from "./virtualKeysEmptyState";
-import VirtualKeySheet from "./virtualKeySheet";
+import VirtualKeySheet, { type VirtualKeyCreatePrefill } from "./virtualKeySheet";
 
 const formatResetDuration = (duration: string) => resetDurationLabels[duration] || duration;
 
@@ -292,6 +292,10 @@ interface VirtualKeysTableProps {
 	onSortChange: (sortBy: string, order: string) => void;
 	selectedVkId: string;
 	onSelectedVkChange: (id: string, options?: { offset?: number }) => void;
+	/** Deep-link create prefill parsed from URL query params (e.g. from team detail). */
+	createPrefill?: VirtualKeyCreatePrefill | null;
+	/** Invoked when the create sheet closes so the prefill query params can be cleared. */
+	onCreatePrefillConsumed?: () => void;
 }
 
 export default function VirtualKeysTable({
@@ -308,10 +312,14 @@ export default function VirtualKeysTable({
 	onSortChange,
 	selectedVkId,
 	onSelectedVkChange,
+	createPrefill,
+	onCreatePrefillConsumed,
 }: VirtualKeysTableProps) {
 	const { t } = useTranslation("governance-ui");
 	const [showVirtualKeySheet, setShowVirtualKeySheet] = useState(false);
 	const [editingVirtualKeyId, setEditingVirtualKeyId] = useState<string | null>(null);
+	const [sheetPrefill, setSheetPrefill] = useState<VirtualKeyCreatePrefill | null>(null);
+	const handledPrefillRef = useRef<string | null>(null);
 	const [revealedKeys, setRevealedKeys] = useState<Set<string>>(new Set());
 	const [showExportDialog, setShowExportDialog] = useState(false);
 	const [exportScope, setExportScope] = useState<ExportScope>("current_page");
@@ -343,6 +351,21 @@ export default function VirtualKeysTable({
 		onSelectedVkChange(vkParam);
 		setVkParam(null); // consume the param; selection is held in parent state from here
 	}, [vkParam, setVkParam, onSelectedVkChange]);
+
+	// Open the create sheet once per distinct deep-link prefill. The params are
+	// cleared on cancel/save, which resets the guard for a later navigation.
+	useEffect(() => {
+		if (!createPrefill) {
+			handledPrefillRef.current = null;
+			return;
+		}
+		const signature = JSON.stringify(createPrefill);
+		if (handledPrefillRef.current === signature) return;
+		handledPrefillRef.current = signature;
+		setEditingVirtualKeyId(null);
+		setSheetPrefill(createPrefill);
+		setShowVirtualKeySheet(true);
+	}, [createPrefill]);
 
 	const hasCreateAccess = useRbac(RbacResource.VirtualKeys, RbacOperation.Create);
 	const hasUpdateAccess = useRbac(RbacResource.VirtualKeys, RbacOperation.Update);
@@ -442,17 +465,28 @@ export default function VirtualKeysTable({
 
 	const handleAddVirtualKey = () => {
 		setEditingVirtualKeyId(null);
+		setSheetPrefill(null);
 		setShowVirtualKeySheet(true);
 	};
 
 	const handleEditVirtualKey = (vk: VirtualKey) => {
 		setEditingVirtualKeyId(vk.id);
+		setSheetPrefill(null);
 		setShowVirtualKeySheet(true);
 	};
 
 	const handleVirtualKeySaved = () => {
 		setShowVirtualKeySheet(false);
 		setEditingVirtualKeyId(null);
+		setSheetPrefill(null);
+		onCreatePrefillConsumed?.();
+	};
+
+	const handleVirtualKeySheetCancel = () => {
+		setShowVirtualKeySheet(false);
+		setEditingVirtualKeyId(null);
+		setSheetPrefill(null);
+		onCreatePrefillConsumed?.();
 	};
 
 	const handleRowClick = (vk: VirtualKey) => {
@@ -599,7 +633,12 @@ export default function VirtualKeysTable({
 		return (
 			<>
 				{showVirtualKeySheet && (
-					<VirtualKeySheet virtualKey={editingVirtualKey} onSave={handleVirtualKeySaved} onCancel={() => setShowVirtualKeySheet(false)} />
+					<VirtualKeySheet
+						virtualKey={editingVirtualKey}
+						prefill={editingVirtualKey ? null : sheetPrefill}
+						onSave={handleVirtualKeySaved}
+						onCancel={handleVirtualKeySheetCancel}
+					/>
 				)}
 				<VirtualKeysEmptyState onAddClick={handleAddVirtualKey} canCreate={hasCreateAccess} />
 			</>
@@ -609,7 +648,12 @@ export default function VirtualKeysTable({
 	return (
 		<>
 			{showVirtualKeySheet && (
-				<VirtualKeySheet virtualKey={editingVirtualKey} onSave={handleVirtualKeySaved} onCancel={() => setShowVirtualKeySheet(false)} />
+				<VirtualKeySheet
+					virtualKey={editingVirtualKey}
+					prefill={editingVirtualKey ? null : sheetPrefill}
+					onSave={handleVirtualKeySaved}
+					onCancel={handleVirtualKeySheetCancel}
+				/>
 			)}
 
 			{!!selectedVkId && selectedVirtualKey && (

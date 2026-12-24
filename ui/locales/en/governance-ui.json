@@ -259,7 +259,9 @@
 		"ownerRequired": "Select the user, team, or customer that should own this key.",
 		"scopeTeamTitle": "Governance team (scope)",
 		"scopeTeamPlaceholder": "Select the governing team",
-		"scopeTeamHint": "This team's budgets, rate limits and model policies apply to this key. It is independent of ownership above."
+		"scopeTeamHint": "This team's budgets, rate limits and model policies apply to this key. It is independent of ownership above.",
+		"teamKeysHint": "Team-owned or team-scoped keys cannot allow all provider keys. Select the team's explicit provider keys for each provider configuration.",
+		"teamKeysRequired": "Team-owned or team-scoped keys must select at least one explicit provider key (\"All keys\" is not allowed)."
 	},
 	"budgetOverride": {
 		"editOverride": "Edit override",
@@ -770,6 +772,8 @@
 		"manageMembers": "Manage members",
 		"memberQuota": {
 			"configure": "Configure quota",
+			"configureAria": "Configure quota for {{name}} (applies across all teams)",
+			"scopeHintShort": "Quota applies across all teams",
 			"title": "Configure member quota",
 			"limitLabel": "Budget limit (USD)",
 			"durationLabel": "Reset period",
@@ -779,7 +783,10 @@
 			"cancel": "Cancel",
 			"saveSuccess": "Member quota saved.",
 			"deleteSuccess": "Member quota removed.",
-			"inferenceOnly": "Member quotas apply to LLM inference requests only; MCP tool calls are not metered by this quota."
+			"inferenceOnly": "Member quotas apply to LLM inference requests only; MCP tool calls are not metered by this quota.",
+			"crossTeamScope": "This quota applies to this member's LLM inference across all teams they belong to, not just the current team.",
+			"joinedTeamsLabel": "Active teams",
+			"noActiveTeams": "Not an active member of any team."
 		},
 		"budget": {
 			"title": "Team budget & rate limit",

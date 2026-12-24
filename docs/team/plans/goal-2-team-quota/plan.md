@@ -251,11 +251,11 @@
 
 ### Phase 4：团队套餐配置动线与成员额度作用域表达（P1 · S1 + S2）
 
-- [ ] 4.1 `teamDetailView.tsx`：「Create shared key」深链改为带团队上下文到 `/workspace/config/api-keys`（query 参数如 `create=1&owner=team&team_id=<teamId>&scope_team_id=<teamId>` 或与现有预填约定一致），保留既有 `team-shared-keys-create` / `team-shared-key-{id}` testid
-- [ ] 4.2 `api-keys/page.tsx` + `virtualKeysTable.tsx` + `virtualKeySheet.tsx`：用 nuqs 增加建键预填 query 参数（`create` / `owner` / `user_id` / `team_id` / `scope_team_id`），满足时自动打开创建表单并预填 owner 类型/团队/作用域（为后续 R3 深链复用）；取消/保存后清理预填参数；保留 `create-vk-btn` 等既有 testid
-- [ ] 4.3 `virtualKeySheet.tsx`：当 owner=team 或 `scope_team_id` 生效时，`handleAddProvider` 不再默认 `key_ids: ["*"]`（默认空/待显式选择，或仅沿用用户显式输入），并在表单内联提示团队归属/团队作用域 VK 禁止 `allow_all_keys`、必须选择显式 provider keys；提交前校验（react-hook-form/zod 或提交前检查）对空的团队 VK key 列表给出行内错误并阻止提交，避免依赖后端 400；非团队场景保持原行为
-- [ ] 4.4 `memberQuotaSheet.tsx` + `teamMembersView.tsx`：保留 user 作用域单预算模型；在弹窗内展示跨团队说明「适用于该成员在所有团队的 LLM 推理」，并通过 `useGetUserQuery(member.user_id)` 的 `memberships` 展示该成员已加入的 active 团队（团队名/角色）；成员行 quota 按钮补充可读提示/aria 说明；不新增按团队额度表/配置
-- [ ] 4.5 i18n en/zh-CN 补齐/修正相关文案；vitest 新增/更新：VK 表单团队上下文默认值与校验（含深链预填）、memberQuotaSheet 跨团队说明与已加入团队展示；更新受影响既有用例
+- [x] 4.1 `teamDetailView.tsx`：「Create shared key」深链改为带团队上下文到 `/workspace/config/api-keys`（query 参数如 `create=1&owner=team&team_id=<teamId>&scope_team_id=<teamId>` 或与现有预填约定一致），保留既有 `team-shared-keys-create` / `team-shared-key-{id}` testid
+- [x] 4.2 `api-keys/page.tsx` + `virtualKeysTable.tsx` + `virtualKeySheet.tsx`：用 nuqs 增加建键预填 query 参数（`create` / `owner` / `user_id` / `team_id` / `scope_team_id`），满足时自动打开创建表单并预填 owner 类型/团队/作用域（为后续 R3 深链复用）；取消/保存后清理预填参数；保留 `create-vk-btn` 等既有 testid
+- [x] 4.3 `virtualKeySheet.tsx`：当 owner=team 或 `scope_team_id` 生效时，`handleAddProvider` 不再默认 `key_ids: ["*"]`（默认空/待显式选择，或仅沿用用户显式输入），并在表单内联提示团队归属/团队作用域 VK 禁止 `allow_all_keys`、必须选择显式 provider keys；提交前校验（react-hook-form/zod 或提交前检查）对空的团队 VK key 列表给出行内错误并阻止提交，避免依赖后端 400；非团队场景保持原行为
+- [x] 4.4 `memberQuotaSheet.tsx` + `teamMembersView.tsx`：保留 user 作用域单预算模型；在弹窗内展示跨团队说明「适用于该成员在所有团队的 LLM 推理」，并通过 `useGetUserQuery(member.user_id)` 的 `memberships` 展示该成员已加入的 active 团队（团队名/角色）；成员行 quota 按钮补充可读提示/aria 说明；不新增按团队额度表/配置
+- [x] 4.5 i18n en/zh-CN 补齐/修正相关文案；vitest 新增/更新：VK 表单团队上下文默认值与校验（含深链预填）、memberQuotaSheet 跨团队说明与已加入团队展示；更新受影响既有用例
 
 **涉及文件**：
 - `ui/app/workspace/governance/teams/$teamId/views/teamDetailView.tsx`

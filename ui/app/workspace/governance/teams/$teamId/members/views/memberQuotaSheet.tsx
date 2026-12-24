@@ -9,6 +9,7 @@ import {
 	useCreateModelConfigMutation,
 	useDeleteModelConfigMutation,
 	useGetModelConfigsQuery,
+	useGetUserQuery,
 	useUpdateModelConfigMutation,
 } from "@/lib/store";
 import type { TeamMember } from "@/lib/store/apis/teamsApi";
@@ -37,6 +38,8 @@ export default function MemberQuotaSheet({
 	// Fetch lazily: nothing is requested until the sheet opens, and the
 	// scope/scope_id filters keep the response to this member's configs.
 	const { data, isLoading } = useGetModelConfigsQuery({ scope: "user", scope_id: member.user_id }, { skip: !open });
+	const { data: userData, isLoading: isUserLoading } = useGetUserQuery(member.user_id, { skip: !open });
+	const activeMemberships = useMemo(() => (userData?.memberships ?? []).filter((membership) => membership.status === "active"), [userData]);
 	const config = useMemo(() => {
 		const configs = data?.model_configs ?? [];
 		return configs.find((mc) => mc.model_name === "*" && !mc.provider) ?? configs[0];
@@ -110,6 +113,41 @@ export default function MemberQuotaSheet({
 						</div>
 					) : (
 						<>
+							<p
+								className="border-border bg-muted/40 flex items-start gap-2 rounded-sm border border-dashed p-3 text-xs"
+								data-testid="member-quota-scope-note"
+							>
+								<Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+								<span>{t("teams.memberQuota.crossTeamScope")}</span>
+							</p>
+							<div className="space-y-2" data-testid="member-quota-teams">
+								<Label>{t("teams.memberQuota.joinedTeamsLabel")}</Label>
+								{isUserLoading ? (
+									<div className="text-muted-foreground flex items-center gap-2 text-xs">
+										<Loader2 className="h-3.5 w-3.5 animate-spin" />
+										{t("teams.loading")}
+									</div>
+								) : activeMemberships.length === 0 ? (
+									<p className="text-muted-foreground text-xs" data-testid="member-quota-teams-empty">
+										{t("teams.memberQuota.noActiveTeams")}
+									</p>
+								) : (
+									<ul className="divide-border divide-y rounded-sm border">
+										{activeMemberships.map((membership) => (
+											<li
+												key={membership.team_id}
+												className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs"
+												data-testid={`member-quota-team-${membership.team_id}`}
+											>
+												<span className="truncate font-medium">{membership.team_name || membership.team_id}</span>
+												<span className="text-muted-foreground shrink-0">
+													{t(`teams.role_${membership.role_in_team}`, { defaultValue: membership.role_in_team })}
+												</span>
+											</li>
+										))}
+									</ul>
+								)}
+							</div>
 							<div className="space-y-2">
 								<Label htmlFor="member-quota-limit">{t("teams.memberQuota.limitLabel")}</Label>
 								<Input

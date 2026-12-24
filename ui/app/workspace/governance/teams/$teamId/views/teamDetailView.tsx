@@ -41,7 +41,7 @@ function TeamSharedKeysSection({ teamId }: { teamId: string }) {
 						<p className="text-sm">{t("teams.sharedKeys.empty")}</p>
 						<p className="text-muted-foreground text-xs">{t("teams.sharedKeys.emptyHint")}</p>
 						<Button asChild size="sm" data-testid="team-shared-keys-create">
-							<Link to="/workspace/config/api-keys">
+							<Link to="/workspace/config/api-keys" search={{ create: "1", owner: "team", team_id: teamId, scope_team_id: teamId }}>
 								{t("teams.sharedKeys.create")}
 								<ArrowRight className="ml-1 h-3 w-3" />
 							</Link>

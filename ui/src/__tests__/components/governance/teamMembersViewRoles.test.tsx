@@ -49,6 +49,14 @@ vi.mock("@/lib/store", () => ({
 	useRemoveTeamMemberMutation: () => [mocks.removeMember, { isLoading: false }],
 	// Consumed by the lazily-rendered MemberQuotaSheet module.
 	useGetModelConfigsQuery: () => ({ data: { model_configs: [] }, isLoading: false }),
+	useGetUserQuery: () => ({
+		data: {
+			user: { id: "u-1", email: "member@example.com", display_name: "Member One", status: "active", role: "member" },
+			memberships: [],
+			virtual_keys: [],
+		},
+		isLoading: false,
+	}),
 	useCreateModelConfigMutation: () => [vi.fn(), { isLoading: false }],
 	useUpdateModelConfigMutation: () => [vi.fn(), { isLoading: false }],
 	useDeleteModelConfigMutation: () => [vi.fn(), { isLoading: false }],
@@ -133,6 +141,13 @@ describe("TeamMembersView — role assignment", () => {
 		await waitFor(() => {
 			expect(mocks.toastSuccess).toHaveBeenCalledWith("teams.memberAction.roleUpdated");
 		});
+	});
+
+	it("labels the row quota action as applying across all teams", () => {
+		render(<TeamMembersView />);
+		const quota = screen.getByTestId("team-member-quota-u-1");
+		expect(quota.getAttribute("title")).toBe("teams.memberQuota.scopeHintShort");
+		expect(quota.getAttribute("aria-label")).toContain("teams.memberQuota.configureAria");
 	});
 
 	it("offers owner in the invite sheet role selector", async () => {
