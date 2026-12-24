@@ -48,6 +48,17 @@ const mocks = vi.hoisted(() => ({
 					updated_at: "",
 				},
 			],
+			inactive_virtual_keys: [] as Array<{
+				id: string;
+				name: string;
+				team_id: string | null;
+				scope_team_id: string | null;
+				team_name: string;
+				is_active: boolean;
+				expires_at: string | null;
+				updated_at: string;
+				status: "disabled" | "expired";
+			}>,
 			count: 1,
 		},
 		isLoading: false,
@@ -64,6 +75,20 @@ vi.mock("@/lib/store", () => ({
 	useCreateMemberVirtualKeyMutation: () => [mocks.createKey, { isLoading: false }],
 	useRotateMemberVirtualKeyMutation: () => [mocks.rotateKey, { isLoading: false }],
 	useDisableMemberVirtualKeyMutation: () => [mocks.disableKey, { isLoading: false }],
+	useMemberSetupGuideQuery: () => ({
+		data: {
+			base_url: "http://gateway.local/v1",
+			compatible_with: "openai",
+			available_keys: [],
+			example_request: "",
+			docs: "https://pin-gou.github.io/celer-route/",
+			team_access: [{ team_id: "team-1", team_name: "Team One", shared_config_ready: true, providers: [] }],
+		},
+		isLoading: false,
+		isError: false,
+		error: undefined,
+		refetch: vi.fn(),
+	}),
 	getErrorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 
@@ -103,6 +128,7 @@ describe("MyKeysView", () => {
 		mocks.refetch.mockReset();
 		mocks.toastSuccess.mockReset();
 		mocks.toastError.mockReset();
+		mocks.keys.data.inactive_virtual_keys = [];
 		mocks.rotateKey.mockReturnValue({
 			unwrap: () =>
 				Promise.resolve({
@@ -158,6 +184,46 @@ describe("MyKeysView", () => {
 		await waitFor(() => {
 			expect(screen.queryByTestId("member-key-rotate-created-value")).toBeNull();
 		});
+	});
+
+	it("renders disabled and expired keys in a read-only inactive section", () => {
+		mocks.keys.data.inactive_virtual_keys = [
+			{
+				id: "vk-disabled",
+				name: "Old Laptop",
+				team_id: null,
+				scope_team_id: "team-1",
+				team_name: "Team One",
+				is_active: false,
+				expires_at: null,
+				updated_at: "",
+				status: "disabled",
+			},
+			{
+				id: "vk-expired",
+				name: "Expired CI",
+				team_id: null,
+				scope_team_id: "team-1",
+				team_name: "Team One",
+				is_active: true,
+				expires_at: "2026-01-01T00:00:00Z",
+				updated_at: "",
+				status: "expired",
+			},
+		];
+		render(<MyKeysView />);
+
+		expect(screen.getByTestId("member-keys-inactive-section")).toBeTruthy();
+		expect(screen.getByTestId("member-keys-inactive-row-vk-disabled")).toBeTruthy();
+		expect(screen.getByTestId("member-keys-inactive-row-vk-expired")).toBeTruthy();
+		expect(screen.getByTestId("member-keys-inactive-status-vk-disabled").textContent).toBe("users.memberKeys.inactive.statusDisabled");
+		expect(screen.getByTestId("member-keys-inactive-status-vk-expired").textContent).toBe("users.memberKeys.inactive.statusExpired");
+		// Read-only: no rotate/disable/copy actions on inactive rows and the
+		// active list still only renders active keys.
+		expect(screen.queryByTestId("member-keys-rotate-vk-disabled")).toBeNull();
+		expect(screen.queryByTestId("member-keys-disable-vk-disabled")).toBeNull();
+		expect(screen.queryByTestId("member-keys-row-vk-disabled")).toBeNull();
+		expect(screen.getByTestId("member-keys-inactive-hint")).toBeTruthy();
 	});
 
 	it("asks for confirmation before disabling a key", async () => {

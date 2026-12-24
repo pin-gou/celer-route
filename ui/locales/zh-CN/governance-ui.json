@@ -559,6 +559,14 @@
 				"disabling": "停用中...",
 				"success": "虚拟密钥已停用"
 			},
+			"inactive": {
+				"title": "已停用 / 已过期密钥",
+				"description": "这里只读展示不再生效的密钥。成员端无法重新启用或轮换这些密钥，请创建新密钥。",
+				"statusDisabled": "已停用",
+				"statusExpired": "已过期",
+				"cannotReenable": "已失效——无法在成员门户重新启用。",
+				"createNewHint": "如仍需访问，请在上方创建新密钥。"
+			},
 			"create": {
 				"open": "创建密钥",
 				"title": "创建虚拟密钥",
@@ -582,7 +590,8 @@
 				"errorNoTeam": "您当前不是任何团队的有效成员，暂时无法创建密钥。请联系管理员将您加入团队。",
 				"errorMultipleTeams": "您属于多个团队，请选择该密钥应继承的团队。",
 				"errorNotMember": "您不是该团队的有效成员。",
-				"errorNoTeamConfig": "该团队尚未配置共享密钥。请联系团队管理员先为该团队挂载提供商密钥。"
+				"errorNoTeamConfig": "该团队尚未配置共享密钥。请联系团队管理员先为该团队挂载提供商密钥。",
+				"errorTeamNotReady": "该团队的共享密钥配置尚未就绪。请先联系团队管理员为团队共享密钥补充显式 Provider 密钥，再创建成员密钥。"
 			}
 		},
 		"memberUsage": {

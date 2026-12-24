@@ -84,9 +84,10 @@ func memberTeamsCtx(userID, teamID string) *fasthttp.RequestCtx {
 }
 
 // TestMemberTeamsListFiltersOutActiveMemberships pins the joinable-team
-// filter: active memberships are excluded; invited and removed memberships
-// stay eligible to apply again, as do teams with no membership row at all.
-// Only {id, name} is exposed for each team.
+// filter: active and invited memberships are excluded (an invited member must
+// accept the invitation instead of filing a join_team request that 409s);
+// removed memberships stay eligible to apply again, as do teams with no
+// membership row at all. Only {id, name} is exposed for each team.
 func TestMemberTeamsListFiltersOutActiveMemberships(t *testing.T) {
 	store := newFakeMemberTeamsStore()
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -139,7 +140,6 @@ func TestMemberTeamsListFiltersOutActiveMemberships(t *testing.T) {
 		got[id] = name
 	}
 	want := map[string]string{
-		"team-invited": "Invited Team",
 		"team-removed": "Removed Team",
 		"team-none":    "Open Team",
 	}
@@ -151,8 +151,41 @@ func TestMemberTeamsListFiltersOutActiveMemberships(t *testing.T) {
 			t.Fatalf("team %s name = %q, want %q", id, got[id], name)
 		}
 	}
-	if _, exists := got["team-active"]; exists {
-		t.Fatalf("active membership team must be excluded, got %v", got)
+	for _, excluded := range []string{"team-active", "team-invited"} {
+		if _, exists := got[excluded]; exists {
+			t.Fatalf("%s must be excluded from joinable teams, got %v", excluded, got)
+		}
+	}
+}
+
+// TestMemberTeamsListExcludesInvitedMembership pins the T2 fix directly: a
+// pending invitation is not selectable in the join-team picker.
+func TestMemberTeamsListExcludesInvitedMembership(t *testing.T) {
+	store := newFakeMemberTeamsStore()
+	store.seedTeam(&tables.TableTeam{ID: "team-invited", Name: "Invited Team", CreatedAt: time.Now().UTC()})
+	store.seedTeam(&tables.TableTeam{ID: "team-open", Name: "Open Team", CreatedAt: time.Now().UTC().Add(time.Minute)})
+	store.seedMembership(&tables.TableTeamMember{
+		ID: "m-invited", TeamID: "team-invited", UserID: "u-1",
+		RoleInTeam: tables.TeamMemberRoleMember, Status: tables.TeamMemberStatusInvited,
+	})
+
+	h := NewMemberTeamsHandler(store, nil)
+	ctx := memberTeamsCtx("u-1", "")
+	h.listJoinableTeams(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	var resp struct {
+		Teams []map[string]any `json:"teams"`
+	}
+	if err := json.Unmarshal(ctx.Response.Body(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.Teams) != 1 {
+		t.Fatalf("teams = %v, want only the open team", resp.Teams)
+	}
+	if resp.Teams[0]["id"] != "team-open" || resp.Teams[0]["name"] != "Open Team" {
+		t.Fatalf("unexpected joinable team: %v", resp.Teams[0])
 	}
 }
 

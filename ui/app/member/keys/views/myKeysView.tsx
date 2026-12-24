@@ -52,6 +52,7 @@ export default function MyKeysView() {
 	const [disableTarget, setDisableTarget] = useState<MemberVirtualKey | null>(null);
 
 	const vks = data?.virtual_keys ?? [];
+	const inactiveVks = data?.inactive_virtual_keys ?? [];
 
 	const onCopyID = (vk: MemberVirtualKey) => {
 		copy(vk.id);
@@ -186,6 +187,55 @@ export default function MyKeysView() {
 					)}
 				</CardContent>
 			</Card>
+
+			{inactiveVks.length > 0 && (
+				<Card data-testid="member-keys-inactive-section">
+					<CardHeader>
+						<CardTitle className="text-base">{t("users.memberKeys.inactive.title")}</CardTitle>
+						<CardDescription>{t("users.memberKeys.inactive.description")}</CardDescription>
+					</CardHeader>
+					<CardContent>
+						<ul className="divide-border divide-y" data-testid="member-keys-inactive-list">
+							{inactiveVks.map((vk) => (
+								<li
+									key={vk.id}
+									className="flex flex-wrap items-start justify-between gap-3 py-3"
+									data-testid={`member-keys-inactive-row-${vk.id}`}
+								>
+									<div className="min-w-0 flex-1">
+										<div className="flex items-center gap-2">
+											<span className="text-muted-foreground font-medium">{vk.name}</span>
+											<span className="text-muted-foreground text-xs uppercase" data-testid={`member-keys-inactive-status-${vk.id}`}>
+												{vk.status === "expired"
+													? t("users.memberKeys.inactive.statusExpired")
+													: t("users.memberKeys.inactive.statusDisabled")}
+											</span>
+										</div>
+										<div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs">
+											<span data-testid={`member-keys-inactive-id-${vk.id}`}>
+												{t("users.memberKeys.idLabel")}: {vk.id}
+											</span>
+											<span data-testid={`member-keys-inactive-team-${vk.id}`}>
+												· {vk.team_name ? t("users.memberKeys.teamLabel", { team: vk.team_name }) : t("table.ownerNone")}
+											</span>
+											<span className="flex items-center gap-1">
+												<Calendar className="h-3 w-3" />
+												{t("users.memberKeys.expiresLabel", { when: formatExpiry(vk.expires_at) })}
+											</span>
+										</div>
+										<p className="text-muted-foreground mt-1 text-xs" data-testid={`member-keys-inactive-reason-${vk.id}`}>
+											{t("users.memberKeys.inactive.cannotReenable")}
+										</p>
+									</div>
+								</li>
+							))}
+						</ul>
+						<p className="text-muted-foreground mt-2 text-xs" data-testid="member-keys-inactive-hint">
+							{t("users.memberKeys.inactive.createNewHint")}
+						</p>
+					</CardContent>
+				</Card>
+			)}
 
 			<Card>
 				<CardHeader>

@@ -423,12 +423,12 @@
 
 ### Phase 8：成员密钥生命周期、加入选择器与模板预检打磨（P2 · R6 / T2 / K3）
 
-- [ ] 8.1 **R6 后端**：`GET /api/member/virtual-keys` 保持 `virtual_keys` 仅 active 且未过期（兼容现有 E2E/行为）；增加 additive `inactive_virtual_keys`（本人已停用/已过期 VK，字段 `id/name/team_id/scope_team_id/team_name/is_active/expires_at/updated_at/status`，`status` 为 `disabled`/`expired`；仍不返回密钥值与 provider key 元数据）；补 handler 测试（active 列表不变、inactive 分区正确、不越权返回他人 VK）
-- [ ] 8.2 **R6 前端**：`sessionApi.ts` 类型增加 `inactive_virtual_keys`；`myKeysView.tsx` 增加只读「已停用 / 已过期」分区或折叠说明（本地化状态、原因说明不可在成员端重新启用，可创建新 key），保留既有 `member-keys-*` active 行 testid 与行为（停用后仍从 active 列表消失）；补 vitest
-- [ ] 8.3 **T2 后端**：`GET /api/member/teams` 过滤掉 `invited` 状态的 membership（仅返回无 membership 或 `removed` 的团队，避免选择后 409）；更新注释与 `memberteams_test.go`（新增 invited 被排除用例；保留 active 被排除/removed 可申请/空数组契约）；`join_team` submit/approve 既有语义不变
-- [ ] 8.4 **K3 后端**：`membervirtualkeys.go` 在派生 provider configs 后过滤掉无显式 keys 的配置（例如 legacy `allow_all_keys=true` 模板派生出 `AllowAllKeys=false` 且 `Keys=[]` 的 deny-all 配置）；若过滤后为空或不含可用 keys，在创建前返回 409 和可读消息（提示管理员为团队共享密钥补显式 provider keys），不创建 VK；补 handler 测试（legacy 模板 409、无 VK 落库、正常显式 keys 仍 201、混合配置只保留可用 provider 或按定义处理）
-- [ ] 8.5 **K3 前端预检**：`createMemberKeySheet.tsx` 接入 `useMemberSetupGuideQuery()` 的 `team_access`（Phase 5 的 `shared_config_ready`），对所选/唯一团队为 false 时禁用提交并展示行内说明（管理员需先修复团队共享配置）；保留 409 映射兜底与既有 testid；补 vitest
-- [ ] 8.6 i18n en/zh-CN；更新/新增 vitest（myKeysView inactive 分区、createMemberKeySheet 预检/409 文案）
+- [x] 8.1 **R6 后端**：`GET /api/member/virtual-keys` 保持 `virtual_keys` 仅 active 且未过期（兼容现有 E2E/行为）；增加 additive `inactive_virtual_keys`（本人已停用/已过期 VK，字段 `id/name/team_id/scope_team_id/team_name/is_active/expires_at/updated_at/status`，`status` 为 `disabled`/`expired`；仍不返回密钥值与 provider key 元数据）；补 handler 测试（active 列表不变、inactive 分区正确、不越权返回他人 VK）
+- [x] 8.2 **R6 前端**：`sessionApi.ts` 类型增加 `inactive_virtual_keys`；`myKeysView.tsx` 增加只读「已停用 / 已过期」分区或折叠说明（本地化状态、原因说明不可在成员端重新启用，可创建新 key），保留既有 `member-keys-*` active 行 testid 与行为（停用后仍从 active 列表消失）；补 vitest
+- [x] 8.3 **T2 后端**：`GET /api/member/teams` 过滤掉 `invited` 状态的 membership（仅返回无 membership 或 `removed` 的团队，避免选择后 409）；更新注释与 `memberteams_test.go`（新增 invited 被排除用例；保留 active 被排除/removed 可申请/空数组契约）；`join_team` submit/approve 既有语义不变
+- [x] 8.4 **K3 后端**：`membervirtualkeys.go` 在派生 provider configs 后过滤掉无显式 keys 的配置（例如 legacy `allow_all_keys=true` 模板派生出 `AllowAllKeys=false` 且 `Keys=[]` 的 deny-all 配置）；若过滤后为空或不含可用 keys，在创建前返回 409 和可读消息（提示管理员为团队共享密钥补显式 provider keys），不创建 VK；补 handler 测试（legacy 模板 409、无 VK 落库、正常显式 keys 仍 201、混合配置只保留可用 provider 或按定义处理）
+- [x] 8.5 **K3 前端预检**：`createMemberKeySheet.tsx` 接入 `useMemberSetupGuideQuery()` 的 `team_access`（Phase 5 的 `shared_config_ready`），对所选/唯一团队为 false 时禁用提交并展示行内说明（管理员需先修复团队共享配置）；保留 409 映射兜底与既有 testid；补 vitest
+- [x] 8.6 i18n en/zh-CN；更新/新增 vitest（myKeysView inactive 分区、createMemberKeySheet 预检/409 文案）
 
 **涉及文件**：
 - `transports/celer-route-http/handlers/memberportal.go`、`memberportal_test.go`

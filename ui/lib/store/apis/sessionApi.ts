@@ -123,9 +123,16 @@ export interface MemberVirtualKey {
 	updated_at: string;
 }
 
+export interface MemberInactiveVirtualKey extends MemberVirtualKey {
+	/** Why the key is no longer active; disabled takes precedence over expired. */
+	status: "disabled" | "expired";
+}
+
 export interface MemberVirtualKeysResponse {
 	virtual_keys: MemberVirtualKey[];
 	count: number;
+	/** Additive read-only partition of disabled/expired keys owned by the member. */
+	inactive_virtual_keys?: MemberInactiveVirtualKey[];
 }
 
 // POST /api/member/virtual-keys — self-service creation from the team's
@@ -418,8 +425,10 @@ export const sessionApi = baseApi.injectEndpoints({
 		}),
 		// ── Member portal surfaces (Phase-2 P0 unlock) ───────────────
 		// GET /api/member/virtual-keys — list the active, non-expired
-		// VKs owned by the current member. Provider-key metadata is
-		// stripped server-side; the response never carries a value.
+		// VKs owned by the current member plus the additive
+		// inactive_virtual_keys partition (disabled/expired, read-only).
+		// Provider-key metadata is stripped server-side; the response
+		// never carries a value.
 		memberVirtualKeys: builder.query<MemberVirtualKeysResponse, void>({
 			query: () => ({ url: "/member/virtual-keys", method: "GET" }),
 			providesTags: ["MemberSession", "MemberVirtualKeys"],

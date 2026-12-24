@@ -115,12 +115,27 @@ func (h *MemberPortalHandler) resolveTeamNames(ctx context.Context, vks []tables
 	return names
 }
 
+// memberVirtualKeyListView renders the shared public field set for one of the
+// caller's VKs (never the secret value or provider-key metadata).
+func memberVirtualKeyListView(vk *tables.TableVirtualKey, teamNames map[string]string) map[string]any {
+	return map[string]any{
+		"id":            vk.ID,
+		"name":          vk.Name,
+		"team_id":       vk.TeamID,
+		"scope_team_id": vk.ScopeTeamID,
+		"team_name":     memberVKTeamName(vk, teamNames),
+		"is_active":     vk.IsActiveValue(),
+		"expires_at":    timeOrNil(vk.ExpiresAt),
+		"updated_at":    vk.UpdatedAt.UTC().Format(time.RFC3339),
+	}
+}
+
 // listVirtualKeys handles GET /api/member/virtual-keys. Returns the
 // VKs owned by the current member, desensitized (no value / no
-// provider key refs). The store's ListVirtualKeysByUserID already
-// strips out anything sensitive; we filter to only "active, not
-// expired" here so the member portal doesn't show VKs that are
-// scheduled to be turned off.
+// provider key refs). virtual_keys keeps the existing "active, not
+// expired" contract; disabled/expired keys are surfaced separately in
+// the additive inactive_virtual_keys partition with a readable status so
+// members can understand why a key disappeared without re-enabling it here.
 func (h *MemberPortalHandler) listVirtualKeys(ctx *fasthttp.RequestCtx) {
 	userID, ok := ctx.UserValue(schemas.BifrostContextKeyMemberUserID).(string)
 	if !ok || userID == "" {
@@ -138,26 +153,28 @@ func (h *MemberPortalHandler) listVirtualKeys(ctx *fasthttp.RequestCtx) {
 	teamNames := h.resolveTeamNames(ctx, vks)
 	now := time.Now().UTC()
 	out := make([]map[string]any, 0, len(vks))
+	inactive := make([]map[string]any, 0)
 	for i := range vks {
 		vk := &vks[i]
-		if !vk.IsActiveValue() {
+		active := vk.IsActiveValue()
+		expired := vk.IsExpiredAt(now)
+		if !active || expired {
+			view := memberVirtualKeyListView(vk, teamNames)
+			status := "disabled"
+			if active {
+				status = "expired"
+			}
+			view["status"] = status
+			inactive = append(inactive, view)
 			continue
 		}
-		if vk.IsExpiredAt(now) {
-			continue
-		}
-		out = append(out, map[string]any{
-			"id":            vk.ID,
-			"name":          vk.Name,
-			"team_id":       vk.TeamID,
-			"scope_team_id": vk.ScopeTeamID,
-			"team_name":     memberVKTeamName(vk, teamNames),
-			"is_active":     vk.IsActiveValue(),
-			"expires_at":    timeOrNil(vk.ExpiresAt),
-			"updated_at":    vk.UpdatedAt.UTC().Format(time.RFC3339),
-		})
+		out = append(out, memberVirtualKeyListView(vk, teamNames))
 	}
-	SendJSON(ctx, map[string]any{"virtual_keys": out, "count": len(out)})
+	SendJSON(ctx, map[string]any{
+		"virtual_keys":          out,
+		"count":                 len(out),
+		"inactive_virtual_keys": inactive,
+	})
 }
 
 // virtualKeyQuota handles GET /api/member/virtual-keys/:vk_id/quota.
@@ -550,7 +567,7 @@ func (h *MemberPortalHandler) buildTeamAccess(ctx context.Context, memberships [
 		if err != nil {
 			return nil, err
 		}
-		derived := deriveMemberProviderConfigs(active, policies)
+		derived := usableMemberProviderConfigs(deriveMemberProviderConfigs(active, policies))
 		policyByProvider := make(map[string]tables.TableTeamModelPolicy, len(policies))
 		for i := range policies {
 			policyByProvider[strings.ToLower(strings.TrimSpace(policies[i].Provider))] = policies[i]
@@ -558,9 +575,6 @@ func (h *MemberPortalHandler) buildTeamAccess(ctx context.Context, memberships [
 		providers := make([]memberTeamProviderAccess, 0, len(derived))
 		for i := range derived {
 			pc := &derived[i]
-			if !providerConfigHasExplicitKeys(pc) {
-				continue
-			}
 			policy, hasPolicy := policyByProvider[strings.ToLower(strings.TrimSpace(pc.Provider))]
 			var policyPtr *tables.TableTeamModelPolicy
 			if hasPolicy {

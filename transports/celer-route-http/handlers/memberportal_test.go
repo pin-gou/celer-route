@@ -518,7 +518,8 @@ type memberListVKResponse struct {
 		ScopeTeamID *string `json:"scope_team_id"`
 		TeamName    string  `json:"team_name"`
 	} `json:"virtual_keys"`
-	Count int `json:"count"`
+	InactiveVirtualKeys []map[string]any `json:"inactive_virtual_keys"`
+	Count               int              `json:"count"`
 }
 
 // TestMemberListVirtualKeysReturnsScopeTeamForSelfServiceKey pins the shape
@@ -555,6 +556,12 @@ func TestMemberListVirtualKeysReturnsScopeTeamForSelfServiceKey(t *testing.T) {
 	}
 	if resp.Count != 1 || len(resp.VirtualKeys) != 1 {
 		t.Fatalf("want exactly one key, got count=%d len=%d", resp.Count, len(resp.VirtualKeys))
+	}
+	if resp.InactiveVirtualKeys == nil {
+		t.Fatal("inactive_virtual_keys must be an empty array, not null")
+	}
+	if len(resp.InactiveVirtualKeys) != 0 {
+		t.Fatalf("want no inactive keys, got %v", resp.InactiveVirtualKeys)
 	}
 	got := resp.VirtualKeys[0]
 	if got.TeamID != nil {
@@ -656,6 +663,111 @@ func TestMemberListVirtualKeysOmitsSecrets(t *testing.T) {
 		if _, ok := raw.VirtualKeys[0][forbidden]; ok {
 			t.Fatalf("response must not expose %q (body=%s)", forbidden, body)
 		}
+	}
+}
+
+// TestMemberListVirtualKeysSplitsInactiveKeys pins the additive inactive
+// partition: virtual_keys stays active-only (unchanged contract), inactive
+// disabled/expired keys of the caller surface separately with a readable status,
+// other members' keys never appear, and no secret/provider metadata leaks.
+func TestMemberListVirtualKeysSplitsInactiveKeys(t *testing.T) {
+	const disabledSecret = "bfvk-disabled-must-not-leak"
+	const expiredSecret = "bfvk-expired-must-not-leak"
+	const foreignSecret = "bfvk-foreign-must-not-leak"
+	past := time.Now().UTC().Add(-time.Hour)
+	store := &fakeMemberPortalStore{
+		virtualKeys: []tables.TableVirtualKey{
+			{
+				ID:     "vk-active",
+				Name:   "active-key",
+				UserID: schemas.Ptr("u-1"),
+				Value:  *schemas.NewSecretVar("bfvk-active"),
+			},
+			{
+				ID:          "vk-disabled",
+				Name:        "disabled-key",
+				UserID:      schemas.Ptr("u-1"),
+				ScopeTeamID: schemas.Ptr("team-a"),
+				IsActive:    schemas.Ptr(false),
+				Value:       *schemas.NewSecretVar(disabledSecret),
+				ProviderConfigs: []tables.TableVirtualKeyProviderConfig{{
+					Provider: "openai",
+					Keys:     []tables.TableKey{{KeyID: "key-1", Name: "team-prod-key"}},
+				}},
+			},
+			{
+				ID:          "vk-expired",
+				Name:        "expired-key",
+				UserID:      schemas.Ptr("u-1"),
+				ScopeTeamID: schemas.Ptr("team-a"),
+				IsActive:    schemas.Ptr(true),
+				ExpiresAt:   &past,
+				Value:       *schemas.NewSecretVar(expiredSecret),
+			},
+			{
+				ID:       "vk-foreign",
+				Name:     "foreign-key",
+				UserID:   schemas.Ptr("u-2"),
+				IsActive: schemas.Ptr(false),
+				Value:    *schemas.NewSecretVar(foreignSecret),
+			},
+		},
+		teams: map[string]tables.TableTeam{
+			"team-a": {ID: "team-a", Name: "Alpha Team"},
+		},
+	}
+	h := &MemberPortalHandler{store: store}
+	ctx := newMemberQuotaCtx("u-1")
+	h.listVirtualKeys(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	body := ctx.Response.Body()
+	for _, forbidden := range []string{disabledSecret, expiredSecret, foreignSecret, "team-prod-key", "vk-foreign"} {
+		if strings.Contains(string(body), forbidden) {
+			t.Fatalf("response must not leak %q: %s", forbidden, body)
+		}
+	}
+	var resp struct {
+		VirtualKeys []struct {
+			ID string `json:"id"`
+		} `json:"virtual_keys"`
+		Count               int              `json:"count"`
+		InactiveVirtualKeys []map[string]any `json:"inactive_virtual_keys"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.Count != 1 || len(resp.VirtualKeys) != 1 || resp.VirtualKeys[0].ID != "vk-active" {
+		t.Fatalf("active list must stay active-only, got count=%d keys=%v", resp.Count, resp.VirtualKeys)
+	}
+	if len(resp.InactiveVirtualKeys) != 2 {
+		t.Fatalf("want two inactive keys, got %v", resp.InactiveVirtualKeys)
+	}
+	byID := map[string]map[string]any{}
+	for _, raw := range resp.InactiveVirtualKeys {
+		id, _ := raw["id"].(string)
+		byID[id] = raw
+		for _, forbidden := range []string{"value", "value_hash", "provider_configs", "mcp_configs", "keys", "rate_limit", "budgets"} {
+			if _, ok := raw[forbidden]; ok {
+				t.Fatalf("inactive key must not expose %q: %v", forbidden, raw)
+			}
+		}
+	}
+	disabled := byID["vk-disabled"]
+	if disabled == nil || disabled["status"] != "disabled" || disabled["is_active"] != false {
+		t.Fatalf("want disabled status for vk-disabled, got %v", disabled)
+	}
+	if disabled["team_name"] != "Alpha Team" {
+		t.Fatalf("want team_name Alpha Team, got %v", disabled["team_name"])
+	}
+	expired := byID["vk-expired"]
+	if expired == nil || expired["status"] != "expired" || expired["is_active"] != true {
+		t.Fatalf("want expired status for vk-expired, got %v", expired)
+	}
+	if expired["expires_at"] == nil {
+		t.Fatalf("expired key must carry expires_at, got %v", expired)
 	}
 }
 

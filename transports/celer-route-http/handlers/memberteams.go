@@ -68,11 +68,12 @@ func resolveTeamNamesByIDs(ctx context.Context, store configstore.ConfigStore, t
 	return names
 }
 
-// listJoinableTeams handles GET /api/member/teams. A team is joinable when
-// the caller is not currently an active member: no membership row, an
-// "invited" row (not yet accepted) and a "removed" row (previously left or
-// removed, eligible to apply again) are all returned. Only id and name are
-// exposed.
+// listJoinableTeams handles GET /api/member/teams. A team is joinable only
+// when the caller has no membership row or has a "removed" row (previously
+// left or removed, eligible to apply again). Active members are already in the
+// team, and "invited" rows are excluded because a join_team request against a
+// pending invitation 409s — the member should accept the invitation instead.
+// Only id and name are exposed.
 func (h *MemberTeamsHandler) listJoinableTeams(ctx *fasthttp.RequestCtx) {
 	userID, ok := ctx.UserValue(schemas.BifrostContextKeyMemberUserID).(string)
 	if !ok || userID == "" {
@@ -85,10 +86,10 @@ func (h *MemberTeamsHandler) listJoinableTeams(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team memberships: %v", err))
 		return
 	}
-	active := make(map[string]struct{}, len(memberships))
+	excluded := make(map[string]struct{}, len(memberships))
 	for i := range memberships {
-		if memberships[i].Status == tables.TeamMemberStatusActive {
-			active[memberships[i].TeamID] = struct{}{}
+		if memberships[i].Status != tables.TeamMemberStatusRemoved {
+			excluded[memberships[i].TeamID] = struct{}{}
 		}
 	}
 
@@ -99,7 +100,7 @@ func (h *MemberTeamsHandler) listJoinableTeams(ctx *fasthttp.RequestCtx) {
 	}
 	out := make([]map[string]any, 0, len(teams))
 	for i := range teams {
-		if _, isActive := active[teams[i].ID]; isActive {
+		if _, skip := excluded[teams[i].ID]; skip {
 			continue
 		}
 		out = append(out, map[string]any{

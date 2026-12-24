@@ -559,6 +559,14 @@
 				"disabling": "Disabling...",
 				"success": "Virtual key disabled"
 			},
+			"inactive": {
+				"title": "Disabled / expired keys",
+				"description": "Read-only history of keys that are no longer active. They cannot be re-enabled or rotated here — create a new key instead.",
+				"statusDisabled": "Disabled",
+				"statusExpired": "Expired",
+				"cannotReenable": "Inactive — cannot be re-enabled from the member portal.",
+				"createNewHint": "Create a new key above if you still need access."
+			},
 			"create": {
 				"open": "Create key",
 				"title": "Create a virtual key",
@@ -582,7 +590,8 @@
 				"errorNoTeam": "You are not an active member of any team, so no key can be issued yet. Ask an administrator to add you to a team.",
 				"errorMultipleTeams": "You belong to more than one team — select which team this key should inherit.",
 				"errorNotMember": "You are not an active member of that team.",
-				"errorNoTeamConfig": "This team has no shared key configuration yet. Ask your team administrator to attach the team's provider keys first."
+				"errorNoTeamConfig": "This team has no shared key configuration yet. Ask your team administrator to attach the team's provider keys first.",
+				"errorTeamNotReady": "This team's shared key configuration is not ready yet. Ask your team administrator to add explicit provider keys to the team's shared key before creating a member key."
 			}
 		},
 		"memberUsage": {

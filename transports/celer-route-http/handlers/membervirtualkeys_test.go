@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/valyala/fasthttp"
+	"gorm.io/gorm"
 )
 
 func newMemberVirtualKeyTestStore(t *testing.T) configstore.ConfigStore {
@@ -94,6 +95,33 @@ func seedMemberVKTeamPackage(t *testing.T, store configstore.ConfigStore, teamID
 		Keys:              []tables.TableKey{{ID: key.ID}},
 	}))
 	return key
+}
+
+// seedLegacyKeylessMemberVKTeamPackage creates a legacy team-owned template
+// whose only provider config carries allow_all_keys=true with no explicit keys.
+// The table hook rejects new team-owned allow_all_keys rows, so the fixture is
+// written with hooks skipped, matching rows that predate the enforcement.
+func seedLegacyKeylessMemberVKTeamPackage(t *testing.T, store configstore.ConfigStore, teamID string) {
+	t.Helper()
+	rdb, ok := store.(*configstore.RDBConfigStore)
+	require.True(t, ok, "test store must be an RDBConfigStore")
+	ctx := context.Background()
+	team := teamID
+	shared := &tables.TableVirtualKey{
+		ID:       "vk-team-legacy",
+		Name:     "Legacy Team Shared Key",
+		Value:    *schemas.NewSecretVar("bfvk-team-legacy"),
+		IsActive: schemas.Ptr(true),
+		TeamID:   &team,
+	}
+	require.NoError(t, store.CreateVirtualKey(ctx, shared))
+	require.NoError(t, rdb.DB().WithContext(ctx).Session(&gorm.Session{SkipHooks: true}).Create(&tables.TableVirtualKeyProviderConfig{
+		VirtualKeyID:      shared.ID,
+		Provider:          "openai",
+		AllowedModels:     schemas.WhiteList{"*"},
+		BlacklistedModels: schemas.BlackList{},
+		AllowAllKeys:      true,
+	}).Error)
 }
 
 type memberVKResponse struct {
@@ -192,6 +220,61 @@ func TestMemberCreateVirtualKeyConflictsWithoutTeamPackage(t *testing.T) {
 	ctx := callMemberCreateVirtualKey(t, h, "user-1", `{}`)
 	assert.Equal(t, fasthttp.StatusConflict, ctx.Response.StatusCode())
 	assert.Contains(t, string(ctx.Response.Body()), "team has no shared provider configuration yet")
+}
+
+// TestMemberCreateVirtualKeyRejectsLegacyAllowAllKeysTemplate pins K3: a team
+// backed only by a legacy allow_all_keys template derives a deny-all provider
+// config (AllowAllKeys=false, empty Keys), so creation must fail with 409 and
+// leave no member VK behind instead of issuing an unusable key.
+func TestMemberCreateVirtualKeyRejectsLegacyAllowAllKeysTemplate(t *testing.T) {
+	store := newMemberVirtualKeyTestStore(t)
+	seedMemberVKUser(t, store, "user-1", "user1@example.com")
+	seedMemberVKTeam(t, store, "team-1", "Team One")
+	seedMemberVKMembership(t, store, "team-1", "user-1", tables.TeamMemberStatusActive)
+	seedLegacyKeylessMemberVKTeamPackage(t, store, "team-1")
+
+	h := NewMemberVirtualKeyHandler(store, nil)
+	ctx := callMemberCreateVirtualKey(t, h, "user-1", `{}`)
+	assert.Equal(t, fasthttp.StatusConflict, ctx.Response.StatusCode(), "body: %s", string(ctx.Response.Body()))
+	body := string(ctx.Response.Body())
+	assert.Contains(t, body, "shared provider configuration")
+	assert.Contains(t, body, "explicit provider keys")
+
+	vks, total, err := store.ListVirtualKeysByUserID(context.Background(), "user-1", 100, 0)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), total, "rejected creation must not persist a member VK")
+	assert.Empty(t, vks)
+}
+
+// TestMemberCreateVirtualKeyKeepsOnlyUsableProviderConfigs pins K3's mixed
+// case: provider configs without explicit keys are dropped, while usable ones
+// still issue a working key.
+func TestMemberCreateVirtualKeyKeepsOnlyUsableProviderConfigs(t *testing.T) {
+	store := newMemberVirtualKeyTestStore(t)
+	seedMemberVKUser(t, store, "user-1", "user1@example.com")
+	seedMemberVKTeam(t, store, "team-1", "Team One")
+	seedMemberVKMembership(t, store, "team-1", "user-1", tables.TeamMemberStatusActive)
+	seedMemberVKTeamPackage(t, store, "team-1", []string{"*"})
+
+	rdb, ok := store.(*configstore.RDBConfigStore)
+	require.True(t, ok)
+	require.NoError(t, rdb.DB().WithContext(context.Background()).Session(&gorm.Session{SkipHooks: true}).Create(&tables.TableVirtualKeyProviderConfig{
+		VirtualKeyID:      "vk-team-shared",
+		Provider:          "anthropic",
+		AllowedModels:     schemas.WhiteList{"*"},
+		BlacklistedModels: schemas.BlackList{},
+		AllowAllKeys:      true,
+	}).Error)
+
+	h := NewMemberVirtualKeyHandler(store, nil)
+	ctx := callMemberCreateVirtualKey(t, h, "user-1", `{}`)
+	require.Equal(t, fasthttp.StatusCreated, ctx.Response.StatusCode(), "body: %s", string(ctx.Response.Body()))
+
+	resp := decodeMemberVKResponse(t, ctx)
+	require.Len(t, resp.VirtualKey.ProviderConfigs, 1, "keyless legacy provider must be filtered out")
+	assert.Equal(t, "openai", resp.VirtualKey.ProviderConfigs[0].Provider)
+	require.Len(t, resp.VirtualKey.ProviderConfigs[0].Keys, 1)
+	assert.False(t, resp.VirtualKey.ProviderConfigs[0].AllowAllKeys)
 }
 
 func TestMemberCreateVirtualKeyDerivesTeamPackage(t *testing.T) {

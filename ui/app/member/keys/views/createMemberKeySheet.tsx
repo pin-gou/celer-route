@@ -4,7 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { getErrorMessage, useCreateMemberVirtualKeyMutation, useMemberMeQuery } from "@/lib/store";
+import { getErrorMessage, useCreateMemberVirtualKeyMutation, useMemberMeQuery, useMemberSetupGuideQuery } from "@/lib/store";
 import type { MemberVirtualKeyCreated } from "@/lib/store/apis/sessionApi";
 import { AlertTriangle, KeyRound, Loader2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -65,9 +65,17 @@ export function describeCreateMemberKeyError(error: unknown, t: Translate): stri
 export function CreateMemberKeySheet({ open, onOpenChange, onCreated }: CreateMemberKeySheetProps) {
 	const { t } = useTranslation("governance-ui");
 	const me = useMemberMeQuery();
+	const setupGuide = useMemberSetupGuideQuery();
 	const [createKey, { isLoading }] = useCreateMemberVirtualKeyMutation();
 
 	const teams = useMemo(() => me.data?.teams ?? [], [me.data]);
+	const teamReady = useMemo(() => {
+		const map = new Map<string, boolean>();
+		for (const team of setupGuide.data?.team_access ?? []) {
+			map.set(team.team_id, team.shared_config_ready);
+		}
+		return map;
+	}, [setupGuide.data]);
 
 	const [name, setName] = useState("");
 	const [teamId, setTeamId] = useState("");
@@ -90,7 +98,12 @@ export function CreateMemberKeySheet({ open, onOpenChange, onCreated }: CreateMe
 
 	const noTeam = !me.isLoading && teams.length === 0;
 	const needsTeamChoice = teams.length > 1;
-	const canSubmit = !me.isLoading && !noTeam && (!needsTeamChoice || !!teamId);
+	const effectiveTeamId = teams.length === 1 ? teams[0].id : teamId;
+	// Only block when the setup guide explicitly reports the team's shared
+	// configuration as not ready. Missing guide data keeps the server 409
+	// fallback (and older gateways without team_access) working.
+	const teamNotReady = effectiveTeamId ? teamReady.get(effectiveTeamId) === false : false;
+	const canSubmit = !me.isLoading && !noTeam && (!needsTeamChoice || !!teamId) && !teamNotReady;
 
 	const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
 		event.preventDefault();
@@ -98,7 +111,6 @@ export function CreateMemberKeySheet({ open, onOpenChange, onCreated }: CreateMe
 		setError(null);
 		// A single membership needs no picker; name it explicitly so the
 		// request is unambiguous even if the member joins another team later.
-		const effectiveTeamId = teams.length === 1 ? teams[0].id : teamId;
 		try {
 			const res = await createKey({
 				name: name.trim() || undefined,
@@ -202,6 +214,13 @@ export function CreateMemberKeySheet({ open, onOpenChange, onCreated }: CreateMe
 							/>
 							<p className="text-muted-foreground text-xs">{t("users.memberKeys.create.expiryHint")}</p>
 						</div>
+
+						{teamNotReady && (
+							<Alert variant="destructive" data-testid="member-key-create-team-not-ready">
+								<AlertTriangle className="h-4 w-4" />
+								<AlertDescription>{t("users.memberKeys.create.errorTeamNotReady")}</AlertDescription>
+							</Alert>
+						)}
 
 						{error && (
 							<Alert variant="destructive" data-testid="member-key-create-error">

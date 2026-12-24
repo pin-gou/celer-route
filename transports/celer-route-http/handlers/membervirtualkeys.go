@@ -135,9 +135,9 @@ func (h *MemberVirtualKeyHandler) createVirtualKey(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load the team's model policies: %v", err))
 		return
 	}
-	providerConfigs := deriveMemberProviderConfigs(active, policies)
+	providerConfigs := usableMemberProviderConfigs(deriveMemberProviderConfigs(active, policies))
 	if len(providerConfigs) == 0 {
-		SendError(ctx, fasthttp.StatusConflict, "team has no shared provider configuration yet; ask an administrator to attach the team's provider keys first")
+		SendError(ctx, fasthttp.StatusConflict, "team has no usable shared provider configuration yet; ask an administrator to add explicit provider keys to the team's shared key")
 		return
 	}
 
@@ -466,6 +466,21 @@ func activeTeamTemplateVKs(teamVKs []tables.TableVirtualKey, now time.Time) []ta
 // are deny-all, so callers use this to keep them out of the usable set.
 func providerConfigHasExplicitKeys(pc *tables.TableVirtualKeyProviderConfig) bool {
 	return pc != nil && len(pc.Keys) > 0
+}
+
+// usableMemberProviderConfigs drops derived provider configs that carry no
+// explicit provider keys (legacy allow_all_keys templates derive to a deny-all
+// entry). Member key creation and the setup-guide shared_config_ready precheck
+// both use this so they agree on what "the team can issue working keys" means.
+func usableMemberProviderConfigs(configs []tables.TableVirtualKeyProviderConfig) []tables.TableVirtualKeyProviderConfig {
+	out := make([]tables.TableVirtualKeyProviderConfig, 0, len(configs))
+	for i := range configs {
+		if !providerConfigHasExplicitKeys(&configs[i]) {
+			continue
+		}
+		out = append(out, configs[i])
+	}
+	return out
 }
 
 // deriveMemberProviderConfigs turns the team-owned templates into the provider
