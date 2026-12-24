@@ -53,6 +53,40 @@ func TestUpdateTeamMemberRoleAndStatus(t *testing.T) {
 	assert.ErrorIs(t, store.UpdateTeamMemberStatus(ctx, "team-1", "ghost", tables.TeamMemberStatusRemoved), ErrNotFound)
 }
 
+// TestCountActiveTeamOwners pins that the last-owner guard's query counts only
+// active owner memberships: invited/removed owners and admins/members do not
+// keep a team from tripping the guard.
+func TestCountActiveTeamOwners(t *testing.T) {
+	store := newPhase2TestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	seed := func(id, teamID, userID, role, status string) {
+		t.Helper()
+		require.NoError(t, store.CreateTeamMember(ctx, &tables.TableTeamMember{
+			ID: id, TeamID: teamID, UserID: userID, RoleInTeam: role, Status: status,
+			JoinedAt: now, CreatedAt: now, UpdatedAt: now,
+		}))
+	}
+	seed("m-owner-active", "team-1", "u-owner-1", tables.TeamMemberRoleOwner, tables.TeamMemberStatusActive)
+	seed("m-owner-invited", "team-1", "u-owner-2", tables.TeamMemberRoleOwner, tables.TeamMemberStatusInvited)
+	seed("m-owner-removed", "team-1", "u-owner-3", tables.TeamMemberRoleOwner, tables.TeamMemberStatusRemoved)
+	seed("m-admin-active", "team-1", "u-admin", tables.TeamMemberRoleAdmin, tables.TeamMemberStatusActive)
+	seed("m-member-active", "team-1", "u-member", tables.TeamMemberRoleMember, tables.TeamMemberStatusActive)
+	seed("m-owner-other-team", "team-2", "u-owner-1", tables.TeamMemberRoleOwner, tables.TeamMemberStatusActive)
+
+	count, err := store.CountActiveTeamOwners(ctx, "team-1")
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, count)
+
+	// Inside a transaction the same helper must use the supplied tx.
+	require.NoError(t, store.ExecuteTransaction(ctx, func(tx *gorm.DB) error {
+		n, err := store.CountActiveTeamOwners(ctx, "team-1", tx)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, n)
+		return nil
+	}))
+}
+
 // TestDeactivateTeamMemberScopedVirtualKeys locks the offboarding side effect's
 // scope: only VKs owned by the member AND governed by the leaving team are
 // disabled. Other teams' keys for the same member and the team's own shared

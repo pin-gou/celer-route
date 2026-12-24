@@ -533,6 +533,10 @@ type ConfigStore interface {
 	// ListTeamMembers returns every membership row in a team, used by
 	// GET /api/governance/teams/:id/members (Phase 2).
 	ListTeamMembers(ctx context.Context, teamID string) ([]tables.TableTeamMember, error)
+	// CountActiveTeamOwners counts active memberships holding role_in_team=owner
+	// in one team. Used inside the member role-update / removal transaction to
+	// enforce the "last active owner cannot be demoted or removed" invariant.
+	CountActiveTeamOwners(ctx context.Context, teamID string, tx ...*gorm.DB) (int64, error)
 	CreateTeamMember(ctx context.Context, member *tables.TableTeamMember) error
 	UpdateTeamMember(ctx context.Context, member *tables.TableTeamMember) error
 	// UpdateTeamMemberRole changes only role_in_team on the (team_id, user_id)

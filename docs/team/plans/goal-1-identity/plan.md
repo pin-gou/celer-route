@@ -397,13 +397,13 @@
 
 ### Phase 9：owner 角色分配路径与约束（P2）
 
-- [ ] 9.1 后端：邀请创建与接受允许 `role_in_team = owner`（`invitations.go` 校验当前仅允许 admin/member 的位置改为 owner/admin/member；`BeforeSave`/测试同步）
-- [ ] 9.2 后端：`PUT /api/governance/teams/{team_id}/members/{user_id}` 允许把成员设为 `owner/admin/member`；新增约束：**最后一名 active owner** 不可被降级或移除（`DELETE /api/governance/teams/{team_id}/members/{user_id}` 与 `updateTeamMemberRole` 均校验；违反返回 409 且消息可读）；补 red-before-green 测试（先加失败用例再实现）
-- [ ] 9.3 后端：保证 `join_team` 审批仍只创建 `member` 角色，不绕过 owner 分配路径；补测试
-- [ ] 9.4 前端：`teamMembersView` 的 `InviteSheet` 角色选择器加入 `owner`；成员行角色操作从“admin/member 二选一”改为角色下拉（owner/admin/member），成功后 toast 并按服务端错误（含最后 owner 409）提示；保留既有 `team-member-role-*` / `team-members-invite-role` testid
-- [ ] 9.5 前端：角色展示本地化——团队邀请列表、成员列表、成员门户团队列表统一使用 `t("teams.role_<role>")`，新增 `teams.role_owner`（en/zh）；成员门户不再直接渲染英文 `m.role`
-- [ ] 9.6 文档：更新 `docs/team/status.md` 中 owner 角色状态（说明仅分配/约束/展示；成员端管理权限不在本轮）
-- [ ] 9.7 i18n 与单测：新增 owner 相关文案；为角色下拉/最后 owner 错误提示补 vitest 用例
+- [x] 9.1 后端：邀请创建与接受允许 `role_in_team = owner`（`invitations.go` 校验当前仅允许 admin/member 的位置改为 owner/admin/member；`BeforeSave`/测试同步）
+- [x] 9.2 后端：`PUT /api/governance/teams/{team_id}/members/{user_id}` 允许把成员设为 `owner/admin/member`；新增约束：**最后一名 active owner** 不可被降级或移除（`DELETE /api/governance/teams/{team_id}/members/{user_id}` 与 `updateTeamMemberRole` 均校验；违反返回 409 且消息可读）；补 red-before-green 测试（先加失败用例再实现）
+- [x] 9.3 后端：保证 `join_team` 审批仍只创建 `member` 角色，不绕过 owner 分配路径；补测试
+- [x] 9.4 前端：`teamMembersView` 的 `InviteSheet` 角色选择器加入 `owner`；成员行角色操作从“admin/member 二选一”改为角色下拉（owner/admin/member），成功后 toast 并按服务端错误（含最后 owner 409）提示；保留既有 `team-member-role-*` / `team-members-invite-role` testid
+- [x] 9.5 前端：角色展示本地化——团队邀请列表、成员列表、成员门户团队列表统一使用 `t("teams.role_<role>")`，新增 `teams.role_owner`（en/zh）；成员门户不再直接渲染英文 `m.role`
+- [x] 9.6 文档：更新 `docs/team/status.md` 中 owner 角色状态（说明仅分配/约束/展示；成员端管理权限不在本轮）
+- [x] 9.7 i18n 与单测：新增 owner 相关文案；为角色下拉/最后 owner 错误提示补 vitest 用例
 
 **涉及文件**：
 - `transports/celer-route-http/handlers/invitations.go`、`invitations_test.go`

@@ -172,7 +172,7 @@ export default function UserDetailView() {
 						<div>
 							<div className="text-muted-foreground text-xs">{t("users.col_role")}</div>
 							<div>
-								<Badge variant="outline">{t(`role_${user.role}`)}</Badge>
+								<Badge variant="outline">{t(`users.role_${user.role}`)}</Badge>
 							</div>
 						</div>
 						<div>
@@ -242,7 +242,8 @@ export default function UserDetailView() {
 										{m.team_id}
 									</Link>
 									<span className="text-muted-foreground">
-										{m.role_in_team} · {m.status}
+										{t(`teams.role_${m.role_in_team}`, { defaultValue: m.role_in_team })} ·{" "}
+										{t(`teams.memberStatus_${m.status}`, { defaultValue: m.status })}
 									</span>
 								</li>
 							))}

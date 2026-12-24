@@ -1299,6 +1299,10 @@ func (m *MockConfigStore) ListTeamMembers(ctx context.Context, teamID string) ([
 	return nil, nil
 }
 
+func (m *MockConfigStore) CountActiveTeamOwners(ctx context.Context, teamID string, tx ...*gorm.DB) (int64, error) {
+	return 0, nil
+}
+
 func (m *MockConfigStore) CreateTeamMember(ctx context.Context, member *tables.TableTeamMember) error {
 	return nil
 }

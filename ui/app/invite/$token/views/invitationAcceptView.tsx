@@ -150,8 +150,9 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 	const showLoading = !hasAccepted && !hasDeclined && isLoading;
 	const showForm = !hasAccepted && !hasDeclined && !!data?.usable && invitation?.status === "pending";
 
-	const roleKey =
-		invitation?.role_in_team === "admin" ? "teams.role_admin" : invitation?.role_in_team === "member" ? "teams.role_member" : null;
+	const roleLabel = invitation?.role_in_team
+		? t(`teams.role_${invitation.role_in_team}`, { defaultValue: invitation.role_in_team })
+		: invitation?.role_in_team;
 
 	return (
 		<div className="flex min-h-screen items-center justify-center p-4" data-testid="invite-accept-page">
@@ -274,7 +275,7 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 								<div className="flex items-start justify-between gap-3">
 									<span className="text-muted-foreground">{t("inviteAccept.roleLabel")}</span>
 									<span className="font-medium" data-testid="invite-accept-role">
-										{roleKey ? t(roleKey) : invitation.role_in_team}
+										{roleLabel}
 									</span>
 								</div>
 								<div className="flex items-start justify-between gap-3">

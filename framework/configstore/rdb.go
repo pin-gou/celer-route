@@ -6604,6 +6604,18 @@ func (s *RDBConfigStore) ListTeamMembers(ctx context.Context, teamID string) ([]
 	return rows, nil
 }
 
+// CountActiveTeamOwners counts memberships in a team that are both active and
+// hold the owner role. Invited/removed owner rows are deliberately excluded:
+// only someone who actually belongs to the team counts as its owner.
+func (s *RDBConfigStore) CountActiveTeamOwners(ctx context.Context, teamID string, tx ...*gorm.DB) (int64, error) {
+	var count int64
+	err := s.teamMemberDB(tx).WithContext(ctx).Model(&tables.TableTeamMember{}).
+		Where("team_id = ? AND role_in_team = ? AND status = ?",
+			teamID, tables.TeamMemberRoleOwner, tables.TeamMemberStatusActive).
+		Count(&count).Error
+	return count, err
+}
+
 // CreateTeamMember inserts a membership row. The unique index on
 // (team_id, user_id) raises a duplicate-key error if the same pair is
 // inserted twice; callers convert that into a 409.

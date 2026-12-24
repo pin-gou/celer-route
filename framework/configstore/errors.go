@@ -26,6 +26,11 @@ var ErrInvitationNotFound = errors.New("invitation not found")
 // this error instead of creating a duplicate team_members row.
 var ErrInvitationNotUsable = errors.New("invitation is no longer valid")
 
+// ErrLastTeamOwner is returned when a role update or membership removal would
+// leave a team with no active owner. The handler maps it to 409 Conflict so
+// the admin promotes another owner before demoting or removing the last one.
+var ErrLastTeamOwner = errors.New("cannot demote or remove the last active team owner")
+
 // ErrReconciliationAlreadyApplied is returned by ApplyReconciliationTx when
 // the batch has already been applied. Applying is one-way: the correction is
 // a multiplicative scale on the datasheet, so a second pass compounds it.

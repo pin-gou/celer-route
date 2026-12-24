@@ -103,7 +103,7 @@ export default function MemberPortalView() {
 						<div className="flex items-center justify-between">
 							<span className="text-muted-foreground">{t("users.memberPortal.role")}</span>
 							<span className="font-medium" data-testid="member-role">
-								{t(`role_${user.role}`)}
+								{t(`users.memberPortal.role_${user.role}`)}
 							</span>
 						</div>
 						<div className="flex items-center justify-between">
@@ -131,7 +131,7 @@ export default function MemberPortalView() {
 								{teams.map((m) => (
 									<li key={m.id} className="flex items-center justify-between" data-testid={`member-team-${m.id}`}>
 										<span className="font-medium">{m.name}</span>
-										<span className="text-muted-foreground">{m.role}</span>
+										<span className="text-muted-foreground">{t(`teams.role_${m.role}`, { defaultValue: m.role })}</span>
 									</li>
 								))}
 							</ul>

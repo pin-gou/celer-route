@@ -13,7 +13,7 @@
 | --- | --- | --- | --- |
 | `governance_teams`（`team.go`） | 团队 | `customer_id`、`rate_limit_id`、`source_id`、`calendar_aligned`、`budgets` 关系 | 已实现：`/api/governance/teams` CRUD |
 | `users`（`user.go`） | 全局成员账号 | `email` 唯一、`password_hash`（邀请接受前为 nil）、`status`=pending/active/disabled、`role`=admin/member | 已实现：邀请接受时创建；`/api/governance/users` 管理（含停用、重置密码令牌、删除级联） |
-| `team_members`（`teammember.go`） | 用户 × 团队 | `(team_id,user_id)` 唯一；`role_in_team`=owner/admin/member；`status`=invited/active/removed | 已实现：邀请接受 `AcceptInvitationTx`、`join_team` 审批、角色修改、移除（软删） |
+| `team_members`（`teammember.go`） | 用户 × 团队 | `(team_id,user_id)` 唯一；`role_in_team`=owner/admin/member；`status`=invited/active/removed | 已实现：邀请接受 `AcceptInvitationTx`（可授予 owner/admin/member）、`join_team` 审批（只建 member）、角色修改（owner/admin/member）、移除（软删）；约束：最后一名 active owner 不可降级或移除（409） |
 | `invitations`（`invitation.go`） | 团队邀请 | `team_id`、`email`、`token` 唯一、`role_in_team`、`status`、`expires_at`(7d)、`created_by_user_id` | 已实现：创建/列表/吊销 + 公开接受 |
 | `key_requests`（`keyrequest.go`） | 用户 × 团队请求 | `kind`=join_team/extend_quota/add_vk、`status`、`virtual_key_id`、`approved_by_user_id`、`budget_limit` | 已实现：提交/我的/全量/approve/reject |
 | `governance_virtual_keys`（`virtualkey.go`） | VK（归属：team / customer / user，三者互斥；另可带 `scope_team_id` 继承团队治理） | `team_id`、`customer_id`、`user_id`、`scope_team_id`、`is_active`、`expires_at`、`last_used_at`、`budgets`、`provider_configs` | 已实现：管理面 CRUD（含 `user_id` / `scope_team_id`）＋成员自助 `POST /api/member/virtual-keys` |
@@ -69,7 +69,8 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
 | --- | --- |
 | Team / Customer / User / VK / ProviderConfig / ModelConfig 预算与限流的结构、CRUD、检查 | ✅ 已实现 |
 | 团队 CRUD、成员列表与增删改（改角色 / 移除）、邀请、成员登录（`/api/member/*`） | ✅ 已实现 |
-| `join_team` 审批自动建 membership | ✅ 已实现 |
+| `join_team` 审批自动建 membership | ✅ 已实现（固定创建 `member`，不提供 owner/admin 分配路径） |
+| 团队 owner 角色（分配 / 约束 / 展示） | ✅ 已实现：邀请与成员角色更新可授予 owner，最后一名 active owner 不可降级/移除（409），管理端与成员端角色本地化展示；**仅分配/约束/展示**，成员端 owner 管理团队权限不在本轮 |
 | 成员请求（`key_requests`）提交与审批 | ✅ 已实现（`extend_quota` 审批时自动落用户作用域预算并热加载；`add_vk` 不自动建 VK，管理员手动建） |
 | 团队成本报表：summary/trend/details/forecast/cost-by-vk/cost-by-member | ✅ 已实现（`cost-by-member` 按 team 过滤；`cost-by-vk` 仍内存过滤，见地雷 #5） |
 | VK 的 `user_id` 注入到 `EvaluationRequest.UserID` | ✅ 已实现（`PreLLMHook` 从 VK 归属填充） |
@@ -105,6 +106,8 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
    若要扩展到按模型分别限额，需要改 `applyMemberQuota` 的单预算假设。
 7. **`budget.exceeded` 硬告警与软阈值告警走两条路径**：软阈值在请求热路径内联评估（规则有进程内 TTL 缓存，
    写规则后需失效缓存）；硬告警记录 `alert_event` 后交给 sidekiq 异步投递，不阻塞 402 响应。
+8. **最后一名 active owner 守卫**：成员角色更新与移除都在事务内统计 active owner（invited/removed 的 owner 不计入），
+   目标为最后一名 active owner 时返回 409；`join_team` 审批永远只建 `member`，不会绕过 owner 分配路径。
 
 ## 6. 已知风险 / 待观察项
 

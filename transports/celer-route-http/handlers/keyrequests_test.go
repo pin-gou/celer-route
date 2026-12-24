@@ -587,6 +587,42 @@ func TestApproveExtendQuotaUpdatesExistingGrant(t *testing.T) {
 	}
 }
 
+// TestApproveJoinTeamCreatesMemberWithMemberRole pins that approving a
+// join_team request only ever creates a plain member membership — it must not
+// become an alternate path for minting admin/owner roles.
+func TestApproveJoinTeamCreatesMemberWithMemberRole(t *testing.T) {
+	store := newFakeKeyRequestStore()
+	store.seedTeam(&tables.TableTeam{ID: "team-7", Name: "Acme Team"})
+	now := time.Now().UTC()
+	seedKeyRequest(store, &tables.TableKeyRequest{
+		ID:        "kr-join-1",
+		UserID:    "u-9",
+		TeamID:    "team-7",
+		Kind:      tables.KeyRequestKindJoinTeam,
+		Purpose:   "want to join",
+		Status:    tables.KeyRequestStatusPending,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	h := &KeyRequestHandler{store: store}
+
+	ctx := approveCtx("kr-join-1", nil)
+	h.approve(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	member, ok := store.memberships["team-7|u-9"]
+	if !ok || member == nil {
+		t.Fatal("approving join_team must create a team_members row")
+	}
+	if member.RoleInTeam != tables.TeamMemberRoleMember {
+		t.Fatalf("join_team membership role got %q, want member", member.RoleInTeam)
+	}
+	if member.Status != tables.TeamMemberStatusActive {
+		t.Fatalf("join_team membership status got %q, want active", member.Status)
+	}
+}
+
 // cancelCtx builds a member-authed cancel request context.
 func cancelCtx(userID, reqID string) *fasthttp.RequestCtx {
 	ctx := &fasthttp.RequestCtx{}

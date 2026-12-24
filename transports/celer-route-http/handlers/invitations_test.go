@@ -119,6 +119,20 @@ func (f *fakeInvitationStore) UpdateInvitation(_ context.Context, inv *tables.Ta
 	return nil
 }
 
+func (f *fakeInvitationStore) CreateInvitation(_ context.Context, inv *tables.TableInvitation) error {
+	// Mirror the real store: BeforeSave enforces the invitation role/status
+	// enum, so the handler test also covers the persistence guard.
+	if err := inv.BeforeSave(nil); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("CreateInvitation")
+	cp := *inv
+	f.invitations[inv.Token] = &cp
+	return nil
+}
+
 func (f *fakeInvitationStore) GetInvitationByToken(_ context.Context, token string) (*tables.TableInvitation, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -731,6 +745,19 @@ func (f *fakeInvitationStore) GetTeam(_ context.Context, id string) (*tables.Tab
 	return &cp, nil
 }
 
+func (f *fakeInvitationStore) CountActiveTeamOwners(_ context.Context, teamID string, _ ...*gorm.DB) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("CountActiveTeamOwners")
+	var n int64
+	for _, m := range f.memberships {
+		if m.TeamID == teamID && m.RoleInTeam == tables.TeamMemberRoleOwner && m.Status == tables.TeamMemberStatusActive {
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (f *fakeInvitationStore) UpdateTeamMemberRole(_ context.Context, teamID, userID, role string, _ ...*gorm.DB) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -868,7 +895,85 @@ func TestUpdateTeamMemberRole_AdminToMemberAndBack(t *testing.T) {
 	}
 }
 
-func TestUpdateTeamMemberRole_RejectsOwner(t *testing.T) {
+func TestCreateInvitationAcceptsOwnerAdminAndMember(t *testing.T) {
+	for _, role := range []string{
+		tables.TeamMemberRoleOwner,
+		tables.TeamMemberRoleAdmin,
+		tables.TeamMemberRoleMember,
+	} {
+		t.Run(role, func(t *testing.T) {
+			store := memberLifecycleStore(t)
+			h := &InvitationHandler{store: store}
+			ctx := newTestRequestCtx(`{"email":"New.Member@Example.com","role":"` + role + `"}`)
+			ctx.SetUserValue("team_id", "team-1")
+			h.createInvitation(ctx)
+
+			if ctx.Response.StatusCode() != fasthttp.StatusCreated {
+				t.Fatalf("want 201, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+			}
+			var resp struct {
+				Invitation map[string]any `json:"invitation"`
+				Token      string         `json:"token"`
+			}
+			if err := json.Unmarshal(ctx.Response.Body(), &resp); err != nil {
+				t.Fatalf("decode response: %v (body=%s)", err, ctx.Response.Body())
+			}
+			if resp.Invitation["role_in_team"] != role {
+				t.Fatalf("role_in_team got %v, want %s", resp.Invitation["role_in_team"], role)
+			}
+			if resp.Invitation["email"] != "new.member@example.com" {
+				t.Fatalf("email got %v, want lowercased address", resp.Invitation["email"])
+			}
+			stored := store.invitationByToken(resp.Token)
+			if stored == nil || stored.RoleInTeam != role {
+				t.Fatalf("stored invitation = %+v, want role %s", stored, role)
+			}
+		})
+	}
+}
+
+func TestCreateInvitationRejectsUnknownRole(t *testing.T) {
+	store := memberLifecycleStore(t)
+	h := &InvitationHandler{store: store}
+	ctx := newTestRequestCtx(`{"email":"new@example.com","role":"superuser"}`)
+	ctx.SetUserValue("team_id", "team-1")
+	h.createInvitation(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
+		t.Fatalf("want 400, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if body := string(ctx.Response.Body()); !strings.Contains(body, "owner, admin or member") {
+		t.Fatalf("error should list the allowed roles, got %s", body)
+	}
+	if store.called("CreateInvitation") {
+		t.Fatalf("validation failure must not reach the store")
+	}
+}
+
+func TestAcceptInvitationPersistsOwnerRole(t *testing.T) {
+	store := newFakeInvitationStore()
+	inv := usableInvitation("tok-owner-accept", "team-7", "owner@example.com")
+	inv.RoleInTeam = tables.TeamMemberRoleOwner
+	store.seedInvitation(inv)
+
+	h := &InvitationHandler{store: store}
+	ctx := acceptCtx("tok-owner-accept", map[string]any{"password": "correct-horse-battery"})
+	h.acceptInvitation(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusCreated {
+		t.Fatalf("want 201, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	user, _ := store.GetUserByEmail(context.Background(), "owner@example.com")
+	if user == nil {
+		t.Fatal("user row must be created")
+	}
+	member := store.membership("team-7", user.ID)
+	if member == nil || member.RoleInTeam != tables.TeamMemberRoleOwner || member.Status != tables.TeamMemberStatusActive {
+		t.Fatalf("membership = %+v, want active owner", member)
+	}
+}
+
+func TestUpdateTeamMemberRole_PromoteMemberToOwner(t *testing.T) {
 	store := memberLifecycleStore(t)
 	store.seedMembership(activeMember("team-1", "user-1", tables.TeamMemberRoleMember))
 
@@ -876,17 +981,89 @@ func TestUpdateTeamMemberRole_RejectsOwner(t *testing.T) {
 	ctx := memberCtx("team-1", "user-1", `{"role_in_team":"owner"}`)
 	h.updateTeamMemberRole(ctx)
 
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if got := store.membership("team-1", "user-1").RoleInTeam; got != tables.TeamMemberRoleOwner {
+		t.Fatalf("role got %q, want owner", got)
+	}
+}
+
+func TestUpdateTeamMemberRole_RejectsUnknownRole(t *testing.T) {
+	store := memberLifecycleStore(t)
+	store.seedMembership(activeMember("team-1", "user-1", tables.TeamMemberRoleAdmin))
+
+	h := &InvitationHandler{store: store}
+	ctx := memberCtx("team-1", "user-1", `{"role_in_team":"superuser"}`)
+	h.updateTeamMemberRole(ctx)
+
 	if ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
 		t.Fatalf("want 400, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
 	}
-	if body := string(ctx.Response.Body()); !strings.Contains(body, "not enabled") {
-		t.Fatalf("error should explain the owner role is not enabled, got %s", body)
-	}
-	if got := store.membership("team-1", "user-1").RoleInTeam; got != tables.TeamMemberRoleMember {
-		t.Fatalf("rejected owner change must not write the row, role is %q", got)
-	}
 	if store.called("UpdateTeamMemberRole") {
 		t.Fatalf("validation failure must not reach the store")
+	}
+}
+
+func TestUpdateTeamMemberRole_DemoteLastOwnerRejected409(t *testing.T) {
+	store := memberLifecycleStore(t)
+	store.seedMembership(activeMember("team-1", "owner-1", tables.TeamMemberRoleOwner))
+	store.seedMembership(activeMember("team-1", "admin-1", tables.TeamMemberRoleAdmin))
+
+	h := &InvitationHandler{store: store}
+	ctx := memberCtx("team-1", "owner-1", `{"role_in_team":"admin"}`)
+	h.updateTeamMemberRole(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusConflict {
+		t.Fatalf("want 409, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if body := string(ctx.Response.Body()); !strings.Contains(strings.ToLower(body), "last active team owner") {
+		t.Fatalf("error must explain the last-owner guard, got %s", body)
+	}
+	if got := store.membership("team-1", "owner-1").RoleInTeam; got != tables.TeamMemberRoleOwner {
+		t.Fatalf("rejected demotion must not write the row, role is %q", got)
+	}
+	if store.called("UpdateTeamMemberRole") {
+		t.Fatalf("last-owner rejection must not reach UpdateTeamMemberRole")
+	}
+}
+
+func TestUpdateTeamMemberRole_DemoteOwnerWithAnotherOwner(t *testing.T) {
+	store := memberLifecycleStore(t)
+	store.seedMembership(activeMember("team-1", "owner-1", tables.TeamMemberRoleOwner))
+	store.seedMembership(activeMember("team-1", "owner-2", tables.TeamMemberRoleOwner))
+
+	h := &InvitationHandler{store: store}
+	ctx := memberCtx("team-1", "owner-1", `{"role_in_team":"member"}`)
+	h.updateTeamMemberRole(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if got := store.membership("team-1", "owner-1").RoleInTeam; got != tables.TeamMemberRoleMember {
+		t.Fatalf("demoted role got %q, want member", got)
+	}
+	if got := store.membership("team-1", "owner-2").RoleInTeam; got != tables.TeamMemberRoleOwner {
+		t.Fatalf("other owner must stay owner, got %q", got)
+	}
+}
+
+func TestUpdateTeamMemberRole_LastOwnerGuardIgnoresNonActiveOwners(t *testing.T) {
+	store := memberLifecycleStore(t)
+	store.seedMembership(activeMember("team-1", "owner-1", tables.TeamMemberRoleOwner))
+	invitedOwner := activeMember("team-1", "owner-invited", tables.TeamMemberRoleOwner)
+	invitedOwner.Status = tables.TeamMemberStatusInvited
+	store.seedMembership(invitedOwner)
+	removedOwner := activeMember("team-1", "owner-removed", tables.TeamMemberRoleOwner)
+	removedOwner.Status = tables.TeamMemberStatusRemoved
+	store.seedMembership(removedOwner)
+
+	h := &InvitationHandler{store: store}
+	ctx := memberCtx("team-1", "owner-1", `{"role_in_team":"member"}`)
+	h.updateTeamMemberRole(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusConflict {
+		t.Fatalf("only active owners count: want 409, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
 	}
 }
 
@@ -1042,6 +1219,49 @@ func TestRemoveTeamMember_IdempotentAndUnknownMember(t *testing.T) {
 	h.removeTeamMember(ctx)
 	if ctx.Response.StatusCode() != fasthttp.StatusNotFound {
 		t.Fatalf("unknown team: want 404, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+}
+
+func TestRemoveTeamMember_LastOwnerRejected409(t *testing.T) {
+	store := memberLifecycleStore(t)
+	store.seedMembership(activeMember("team-1", "owner-1", tables.TeamMemberRoleOwner))
+	store.seedMembership(activeMember("team-1", "admin-1", tables.TeamMemberRoleAdmin))
+
+	h := &InvitationHandler{store: store}
+	ctx := memberCtx("team-1", "owner-1", "")
+	h.removeTeamMember(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusConflict {
+		t.Fatalf("want 409, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if body := string(ctx.Response.Body()); !strings.Contains(strings.ToLower(body), "last active team owner") {
+		t.Fatalf("error must explain the last-owner guard, got %s", body)
+	}
+	if got := store.membership("team-1", "owner-1").Status; got != tables.TeamMemberStatusActive {
+		t.Fatalf("rejected removal must keep member active, status is %q", got)
+	}
+	if store.called("UpdateTeamMemberStatus") || store.called("DeactivateTeamMemberScopedVirtualKeys") {
+		t.Fatalf("last-owner rejection must not mutate membership or keys")
+	}
+}
+
+func TestRemoveTeamMember_AllowsRemovingOwnerWithAnotherOwner(t *testing.T) {
+	store := memberLifecycleStore(t)
+	store.seedMembership(activeMember("team-1", "owner-1", tables.TeamMemberRoleOwner))
+	store.seedMembership(activeMember("team-1", "owner-2", tables.TeamMemberRoleOwner))
+
+	h := &InvitationHandler{store: store}
+	ctx := memberCtx("team-1", "owner-1", "")
+	h.removeTeamMember(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if got := store.membership("team-1", "owner-1").Status; got != tables.TeamMemberStatusRemoved {
+		t.Fatalf("removed owner status got %q, want removed", got)
+	}
+	if got := store.membership("team-1", "owner-2"); got == nil || got.Status != tables.TeamMemberStatusActive {
+		t.Fatalf("remaining owner must stay active, got %+v", got)
 	}
 }
 

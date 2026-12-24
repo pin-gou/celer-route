@@ -101,8 +101,10 @@ func (h *InvitationHandler) createInvitation(ctx *fasthttp.RequestCtx) {
 	if role == "" {
 		role = tables.TeamMemberRoleMember
 	}
-	if role != tables.TeamMemberRoleAdmin && role != tables.TeamMemberRoleMember {
-		SendError(ctx, fasthttp.StatusBadRequest, "role must be admin or member")
+	switch role {
+	case tables.TeamMemberRoleOwner, tables.TeamMemberRoleAdmin, tables.TeamMemberRoleMember:
+	default:
+		SendError(ctx, fasthttp.StatusBadRequest, "role must be owner, admin or member")
 		return
 	}
 	// TTL override; default to 7d when the caller omits the field. We
@@ -296,15 +298,11 @@ func (h *InvitationHandler) listTeamMembers(ctx *fasthttp.RequestCtx) {
 // updateTeamMemberRole handles
 // PUT /api/governance/teams/{team_id}/members/{user_id}.
 //
-// Only admin/member are accepted. `owner` is rejected with an explicit message
-// because the team-owner role is not enabled yet: no creation path mints it
-// (invitations only accept admin/member) and no authorization path reads it, so
-// allowing it here would create a state the rest of the system cannot honour.
-//
-// role_in_team is currently a descriptive label — the admin gate (adminMW) is
-// global and never consults it — which is why demoting the last team admin is
-// allowed. If role_in_team ever starts driving authorization, this endpoint
-// must grow the "last admin" guard.
+// owner/admin/member are all accepted. role_in_team is currently a descriptive
+// label — the admin gate (adminMW) is global and never consults it — so
+// demoting the last team admin is allowed. The one invariant we do enforce is
+// that a team never loses its last active owner: demoting that owner returns
+// 409 and the check runs inside the same transaction as the update.
 func (h *InvitationHandler) updateTeamMemberRole(ctx *fasthttp.RequestCtx) {
 	teamID, userID := ctx.UserValue("team_id").(string), ctx.UserValue("user_id").(string)
 	if teamID == "" || userID == "" {
@@ -320,12 +318,9 @@ func (h *InvitationHandler) updateTeamMemberRole(ctx *fasthttp.RequestCtx) {
 	}
 	role := strings.TrimSpace(payload.RoleInTeam)
 	switch role {
-	case tables.TeamMemberRoleAdmin, tables.TeamMemberRoleMember:
-	case tables.TeamMemberRoleOwner:
-		SendError(ctx, fasthttp.StatusBadRequest, "The team owner role is not enabled; use admin or member")
-		return
+	case tables.TeamMemberRoleOwner, tables.TeamMemberRoleAdmin, tables.TeamMemberRoleMember:
 	default:
-		SendError(ctx, fasthttp.StatusBadRequest, "role_in_team must be admin or member")
+		SendError(ctx, fasthttp.StatusBadRequest, "role_in_team must be owner, admin or member")
 		return
 	}
 
@@ -350,12 +345,29 @@ func (h *InvitationHandler) updateTeamMemberRole(ctx *fasthttp.RequestCtx) {
 
 	oldRole := member.RoleInTeam
 	if oldRole != role {
-		if err := h.store.UpdateTeamMemberRole(ctx, teamID, userID, role); err != nil {
-			if errors.Is(err, configstore.ErrNotFound) {
-				SendError(ctx, fasthttp.StatusNotFound, "Team member not found")
-				return
+		err := h.store.ExecuteTransaction(ctx, func(tx *gorm.DB) error {
+			// Only demoting an ACTIVE owner can reduce the active-owner count;
+			// invited/removed owner rows do not count as the team's owner.
+			if member.Status == tables.TeamMemberStatusActive && oldRole == tables.TeamMemberRoleOwner && role != tables.TeamMemberRoleOwner {
+				owners, cerr := h.store.CountActiveTeamOwners(ctx, teamID, tx)
+				if cerr != nil {
+					return cerr
+				}
+				if owners <= 1 {
+					return configstore.ErrLastTeamOwner
+				}
 			}
-			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to update team member role: %v", err))
+			return h.store.UpdateTeamMemberRole(ctx, teamID, userID, role, tx)
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, configstore.ErrLastTeamOwner):
+				SendError(ctx, fasthttp.StatusConflict, "Cannot demote the last active team owner; promote another member to owner first")
+			case errors.Is(err, configstore.ErrNotFound):
+				SendError(ctx, fasthttp.StatusNotFound, "Team member not found")
+			default:
+				SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to update team member role: %v", err))
+			}
 			return
 		}
 		logger.Info("Team member role changed: team=%s user=%s %s -> %s (operator=%s)",
@@ -424,6 +436,17 @@ func (h *InvitationHandler) removeTeamMember(ctx *fasthttp.RequestCtx) {
 	// store in tests exercises the same call sequence as production.
 	var disabled []string
 	err = h.store.ExecuteTransaction(ctx, func(tx *gorm.DB) error {
+		// Removing the last active owner would leave the team ownerless, so
+		// check in the same transaction as the status flip.
+		if member.Status == tables.TeamMemberStatusActive && member.RoleInTeam == tables.TeamMemberRoleOwner {
+			owners, cerr := h.store.CountActiveTeamOwners(ctx, teamID, tx)
+			if cerr != nil {
+				return cerr
+			}
+			if owners <= 1 {
+				return configstore.ErrLastTeamOwner
+			}
+		}
 		if err := h.store.UpdateTeamMemberStatus(ctx, teamID, userID, tables.TeamMemberStatusRemoved, tx); err != nil {
 			return err
 		}
@@ -435,11 +458,14 @@ func (h *InvitationHandler) removeTeamMember(ctx *fasthttp.RequestCtx) {
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, configstore.ErrNotFound) {
+		switch {
+		case errors.Is(err, configstore.ErrLastTeamOwner):
+			SendError(ctx, fasthttp.StatusConflict, "Cannot remove the last active team owner; promote another member to owner first")
+		case errors.Is(err, configstore.ErrNotFound):
 			SendError(ctx, fasthttp.StatusNotFound, "Team member not found")
-			return
+		default:
+			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to remove team member: %v", err))
 		}
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to remove team member: %v", err))
 		return
 	}
 

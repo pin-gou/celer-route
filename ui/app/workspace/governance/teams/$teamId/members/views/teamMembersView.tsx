@@ -36,7 +36,7 @@ import {
 	useUpdateTeamMemberRoleMutation,
 } from "@/lib/store";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
-import type { TeamMember } from "@/lib/store/apis/teamsApi";
+import type { TeamMember, TeamRole } from "@/lib/store/apis/teamsApi";
 import { Link, useParams } from "@tanstack/react-router";
 import {
 	AlertTriangle,
@@ -93,7 +93,7 @@ export default function TeamMembersView() {
 	const members = membersData?.members ?? [];
 	const invitations = invitationsData?.invitations ?? [];
 
-	const onCreateInvite = async (email: string, role: "admin" | "member") => {
+	const onCreateInvite = async (email: string, role: TeamRole) => {
 		try {
 			const res = await createTeamInvitation({ teamID: teamId, body: { email, role } }).unwrap();
 			setInviteLink({ token: res.token, link: res.link, email });
@@ -411,24 +411,36 @@ export default function TeamMembersView() {
 	);
 }
 
+const TEAM_ROLES: TeamRole[] = ["owner", "admin", "member"];
+
+function errorStatus(error: unknown): number | undefined {
+	if (typeof error === "object" && error && "status" in error) {
+		const status = (error as { status?: unknown }).status;
+		return typeof status === "number" ? status : undefined;
+	}
+	return undefined;
+}
+
 function MemberRow({ teamID, member, onConfigureQuota }: { teamID: string; member: TeamMember; onConfigureQuota: () => void }) {
 	const { t } = useTranslation("governance-ui");
 	const [updateRole, { isLoading: isUpdatingRole }] = useUpdateTeamMemberRoleMutation();
 	const [removeMember, { isLoading: isRemoving }] = useRemoveTeamMemberMutation();
 	const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
+	const [rolePickerOpen, setRolePickerOpen] = useState(false);
 
 	const memberLabel = member.display_name || member.email || member.user_id;
-	// The backend rejects `owner` on the role endpoint, so a row already holding
-	// it must not offer either role action — there is no valid target role.
-	const canChangeRole = member.role_in_team === "admin" || member.role_in_team === "member";
-	const nextRole: "admin" | "member" = member.role_in_team === "admin" ? "member" : "admin";
 
-	const onRoleChange = async () => {
+	const onRoleChange = async (nextRole: TeamRole) => {
+		if (nextRole === member.role_in_team) {
+			setRolePickerOpen(false);
+			return;
+		}
 		try {
 			await updateRole({ teamID, userID: member.user_id, role_in_team: nextRole }).unwrap();
 			toast.success(t("teams.memberAction.roleUpdated"));
+			setRolePickerOpen(false);
 		} catch (e) {
-			toast.error(getErrorMessage(e));
+			toast.error(errorStatus(e) === 409 ? t("teams.memberAction.lastOwnerError") : getErrorMessage(e));
 		}
 	};
 
@@ -441,7 +453,7 @@ function MemberRow({ teamID, member, onConfigureQuota }: { teamID: string; membe
 			);
 			setConfirmRemoveOpen(false);
 		} catch (e) {
-			toast.error(getErrorMessage(e));
+			toast.error(errorStatus(e) === 409 ? t("teams.memberAction.lastOwnerError") : getErrorMessage(e));
 		}
 	};
 
@@ -477,12 +489,10 @@ function MemberRow({ teamID, member, onConfigureQuota }: { teamID: string; membe
 							</Button>
 						</DropdownMenuTrigger>
 						<DropdownMenuContent align="end">
-							{canChangeRole && (
-								<DropdownMenuItem onClick={onRoleChange} data-testid={`team-member-role-${member.user_id}`}>
-									<Shield className="mr-2 h-4 w-4" />
-									{nextRole === "admin" ? t("teams.memberAction.promote") : t("teams.memberAction.demote")}
-								</DropdownMenuItem>
-							)}
+							<DropdownMenuItem onClick={() => setRolePickerOpen(true)} data-testid={`team-member-role-${member.user_id}`}>
+								<Shield className="mr-2 h-4 w-4" />
+								{t("teams.memberAction.changeRole")}
+							</DropdownMenuItem>
 							<DropdownMenuSeparator />
 							<DropdownMenuItem
 								onClick={() => setConfirmRemoveOpen(true)}
@@ -495,6 +505,31 @@ function MemberRow({ teamID, member, onConfigureQuota }: { teamID: string; membe
 						</DropdownMenuContent>
 					</DropdownMenu>
 				</div>
+
+				<AlertDialog open={rolePickerOpen} onOpenChange={setRolePickerOpen}>
+					<AlertDialogContent data-testid={`team-member-role-dialog-${member.user_id}`}>
+						<AlertDialogHeader>
+							<AlertDialogTitle>{t("teams.memberAction.changeRoleTitle")}</AlertDialogTitle>
+							<AlertDialogDescription>{t("teams.memberAction.changeRoleDesc", { name: memberLabel })}</AlertDialogDescription>
+						</AlertDialogHeader>
+						<div className="flex flex-col gap-2 py-2">
+							{TEAM_ROLES.map((role) => (
+								<Button
+									key={role}
+									variant={role === member.role_in_team ? "default" : "outline"}
+									disabled={role === member.role_in_team || isUpdatingRole}
+									onClick={() => onRoleChange(role)}
+									data-testid={`team-member-role-option-${member.user_id}-${role}`}
+								>
+									{t(`teams.role_${role}`)}
+								</Button>
+							))}
+						</div>
+						<AlertDialogFooter>
+							<AlertDialogCancel>{t("teams.cancel")}</AlertDialogCancel>
+						</AlertDialogFooter>
+					</AlertDialogContent>
+				</AlertDialog>
 
 				<AlertDialog open={confirmRemoveOpen} onOpenChange={setConfirmRemoveOpen}>
 					<AlertDialogContent>
@@ -523,12 +558,12 @@ function InviteSheet({
 }: {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
-	onSubmit: (email: string, role: "admin" | "member") => Promise<void>;
+	onSubmit: (email: string, role: TeamRole) => Promise<void>;
 	isSubmitting: boolean;
 }) {
 	const { t } = useTranslation("governance-ui");
 	const [email, setEmail] = useState("");
-	const [role, setRole] = useState<"admin" | "member">("member");
+	const [role, setRole] = useState<TeamRole>("member");
 
 	const [initialized, setInitialized] = useState(false);
 	if (open && !initialized) {
@@ -567,13 +602,16 @@ function InviteSheet({
 					</div>
 					<div className="space-y-2">
 						<Label>{t("teams.col_role")}</Label>
-						<Select value={role} onValueChange={(v) => setRole(v as "admin" | "member")}>
+						<Select value={role} onValueChange={(v) => setRole(v as TeamRole)}>
 							<SelectTrigger data-testid="team-members-invite-role">
 								<SelectValue />
 							</SelectTrigger>
 							<SelectContent>
-								<SelectItem value="member">{t("teams.role_member")}</SelectItem>
-								<SelectItem value="admin">{t("teams.role_admin")}</SelectItem>
+								{TEAM_ROLES.map((r) => (
+									<SelectItem key={r} value={r}>
+										{t(`teams.role_${r}`)}
+									</SelectItem>
+								))}
 							</SelectContent>
 						</Select>
 					</div>

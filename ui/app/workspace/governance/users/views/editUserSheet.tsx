@@ -110,7 +110,7 @@ export default function EditUserSheet({
 									<SelectContent>
 										{ROLE_OPTIONS.map((role) => (
 											<SelectItem key={role} value={role} data-testid={`users-edit-role-${role}`}>
-												{t(`role_${role}`)}
+												{t(`users.role_${role}`)}
 											</SelectItem>
 										))}
 									</SelectContent>

@@ -20,7 +20,7 @@ var (
 	errInvalidInvitationEmail  = errors.New("invitation email is invalid")
 	errEmptyInvitationToken    = errors.New("invitation token is required")
 	errInvalidInvitationStatus = errors.New("invitation status must be one of pending/accepted/declined/expired/revoked")
-	errInvalidInvitationRole   = errors.New("invitation role_in_team must be one of admin/member")
+	errInvalidInvitationRole   = errors.New("invitation role_in_team must be one of owner/admin/member")
 	errEmptyKeyRequestUser     = errors.New("key_request user_id is required")
 	errEmptyKeyRequestTeam     = errors.New("key_request team_id is required")
 	errEmptyKeyRequestKind     = errors.New("key_request kind is required")

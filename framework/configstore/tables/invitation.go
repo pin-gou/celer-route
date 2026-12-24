@@ -85,11 +85,9 @@ func (i *TableInvitation) BeforeSave(tx *gorm.DB) error {
 		return errInvalidInvitationStatus
 	}
 	switch i.RoleInTeam {
-	case TeamMemberRoleAdmin, TeamMemberRoleMember:
-		// Invitations only support admin/member at the team scope today;
-		// team owner is provisioned out-of-band (see Readme D8). Reject
-		// any other value (notably "owner") so the audit log cannot be
-		// silently mis-shouldered.
+	case TeamMemberRoleOwner, TeamMemberRoleAdmin, TeamMemberRoleMember:
+		// Invitations may grant any team role. The last-active-owner guard on
+		// role updates/removals keeps a team from losing every owner.
 	default:
 		return errInvalidInvitationRole
 	}

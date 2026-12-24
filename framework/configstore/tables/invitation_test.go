@@ -36,11 +36,21 @@ func TestTableInvitationBeforeSaveRejectsInvalidStatus(t *testing.T) {
 	assert.True(t, errors.Is(err, errInvalidInvitationStatus))
 }
 
-// TestTableInvitationBeforeSaveRejectsInvalidRole covers the role enum.
-// Invitations only carry admin/member — owner is reserved for out-of-band
-// provisioning (see Readme D8).
+// TestTableInvitationBeforeSaveAllowsTeamRoles covers the role enum:
+// invitations may grant owner/admin/member now that the owner assignment path
+// exists.
+func TestTableInvitationBeforeSaveAllowsTeamRoles(t *testing.T) {
+	for _, role := range []string{TeamMemberRoleOwner, TeamMemberRoleAdmin, TeamMemberRoleMember} {
+		inv := &TableInvitation{TeamID: "t", Email: "a@b.co", Token: "x", RoleInTeam: role}
+		require.NoErrorf(t, inv.BeforeSave(nil), "role %s must be accepted", role)
+		assert.Equalf(t, role, inv.RoleInTeam, "role %s must be preserved", role)
+	}
+}
+
+// TestTableInvitationBeforeSaveRejectsInvalidRole covers the role enum guard
+// for values outside owner/admin/member.
 func TestTableInvitationBeforeSaveRejectsInvalidRole(t *testing.T) {
-	inv := &TableInvitation{TeamID: "t", Email: "a@b.co", Token: "x", RoleInTeam: "owner"}
+	inv := &TableInvitation{TeamID: "t", Email: "a@b.co", Token: "x", RoleInTeam: "viewer"}
 	err := inv.BeforeSave(nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, errInvalidInvitationRole))

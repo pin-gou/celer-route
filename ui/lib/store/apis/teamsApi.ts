@@ -42,9 +42,11 @@ export interface TeamInvitationListResponse {
 	offset: number;
 }
 
+export type TeamRole = "owner" | "admin" | "member";
+
 export interface CreateTeamInvitationRequest {
 	email: string;
-	role?: "admin" | "member";
+	role?: TeamRole;
 	ttl_seconds?: number;
 }
 
@@ -108,11 +110,11 @@ export const teamsApi = baseApi.injectEndpoints({
 			invalidatesTags: (_r, _e, { teamID }) => [{ type: "TeamInvitations", id: teamID }],
 		}),
 
-		// PUT .../members/{user_id}. The backend rejects `owner` with 400, so the
-		// type narrows to the two accepted roles.
+		// PUT .../members/{user_id}. owner/admin/member are all accepted; the
+		// backend rejects demoting the last active owner with 409.
 		updateTeamMemberRole: builder.mutation<
 			{ message: string; member: TeamMember },
-			{ teamID: string; userID: string; role_in_team: "admin" | "member" }
+			{ teamID: string; userID: string; role_in_team: TeamRole }
 		>({
 			query: ({ teamID, userID, role_in_team }) => ({
 				url: `/governance/teams/${encodeURIComponent(teamID)}/members/${encodeURIComponent(userID)}`,

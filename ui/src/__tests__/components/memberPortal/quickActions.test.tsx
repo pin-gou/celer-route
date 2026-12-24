@@ -68,6 +68,12 @@ vi.mock("react-i18next", () => ({
 				status_disabled: "Disabled",
 				role_admin: "Admin",
 				role_member: "Member",
+				role_owner: "Owner",
+				"users.memberPortal.role_member": "Member",
+				"users.memberPortal.role_owner": "Owner",
+				"teams.role_member": "Member",
+				"teams.role_admin": "Admin",
+				"teams.role_owner": "Owner",
 			};
 			return lookup[key] ?? key;
 		},
@@ -110,6 +116,13 @@ describe("MemberPortalView — Quick Actions", () => {
 		expect(billing.getAttribute("href")).toBe("/member/setup-guide");
 		const requests = screen.getByTestId("member-portal-requests");
 		expect(requests.getAttribute("href")).toBe("/member/requests");
+	});
+
+	it("renders team roles via the localized teams.role_* labels", () => {
+		renderPortal();
+		const teamRow = screen.getByTestId("member-team-t1");
+		expect(teamRow.textContent).toContain("Member");
+		expect(teamRow.textContent).not.toContain("teams.role_member");
 	});
 
 	it("does not render Quick Action buttons in a disabled state", () => {

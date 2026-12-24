@@ -228,7 +228,7 @@ export default function UsersTable() {
 						<SelectItem value="all">{t("users.roleAll")}</SelectItem>
 						{ROLE_OPTIONS.map((r) => (
 							<SelectItem key={r} value={r}>
-								{t(`role_${r}`)}
+								{t(`users.role_${r}`)}
 							</SelectItem>
 						))}
 					</SelectContent>
@@ -294,7 +294,7 @@ export default function UsersTable() {
 									</TableCell>
 									<TableCell>
 										<Badge variant="outline" data-testid={`users-role-${user.id}`}>
-											{t(`role_${user.role}`)}
+											{t(`users.role_${user.role}`)}
 										</Badge>
 									</TableCell>
 									<TableCell>
