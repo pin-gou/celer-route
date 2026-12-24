@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { getErrorMessage, useGetTeamQuery, useGetVirtualKeysQuery } from "@/lib/store";
 import { Link, useParams } from "@tanstack/react-router";
-import { ArrowLeft, ArrowRight, KeyRound, Loader2, UserPlus, Users } from "lucide-react";
+import { ArrowLeft, ArrowRight, KeyRound, Loader2, Settings2, UserPlus, Users, Wallet } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import TeamBudgetSection from "./teamBudgetSection";
 import TeamMemberUsageSection from "./teamMemberUsageSection";
@@ -102,7 +102,7 @@ export default function TeamDetailView() {
 					</CardHeader>
 					<CardContent>
 						<Button asChild variant="outline">
-							<Link to="/workspace/config/api-keys" data-testid="team-detail-back-redirect">
+							<Link to="/workspace/governance/teams" data-testid="team-detail-back-redirect">
 								{t("teams.back")}
 							</Link>
 						</Button>
@@ -117,7 +117,7 @@ export default function TeamDetailView() {
 			<header className="flex flex-wrap items-end justify-between gap-3">
 				<div className="flex items-center gap-3">
 					<Button asChild variant="ghost" size="icon">
-						<Link to="/workspace/config/api-keys" data-testid="team-detail-back">
+						<Link to="/workspace/governance/teams" data-testid="team-detail-back">
 							<ArrowLeft className="h-4 w-4" />
 						</Link>
 					</Button>
@@ -137,13 +137,49 @@ export default function TeamDetailView() {
 				</div>
 			</header>
 
+			<Card className="py-3" data-testid="team-detail-quick-links">
+				<CardContent className="flex flex-wrap items-center gap-2 pt-0">
+					<Button asChild variant="outline" size="sm">
+						<Link to="/workspace/governance/teams/$teamId/members" params={{ teamId }} data-testid="team-detail-link-members">
+							<Users className="mr-1 h-3.5 w-3.5" /> {t("teams.linkMembers")}
+						</Link>
+					</Button>
+					<Button asChild variant="outline" size="sm">
+						<Link to="/workspace/governance/key-requests" search={{ team_id: teamId }} data-testid="team-detail-link-key-requests">
+							{t("teams.viewKeyRequests")}
+						</Link>
+					</Button>
+					<Button asChild variant="outline" size="sm">
+						<a href="#team-model-policies" data-testid="team-detail-link-model-policies">
+							<Settings2 className="mr-1 h-3.5 w-3.5" /> {t("teams.linkModelPolicies")}
+						</a>
+					</Button>
+					<Button asChild variant="outline" size="sm">
+						<a href="#team-shared-keys" data-testid="team-detail-link-shared-keys">
+							<KeyRound className="mr-1 h-3.5 w-3.5" /> {t("teams.linkSharedKeys")}
+						</a>
+					</Button>
+					<Button asChild variant="outline" size="sm">
+						<a href="#team-member-usage" data-testid="team-detail-link-member-usage">
+							<Wallet className="mr-1 h-3.5 w-3.5" /> {t("teams.linkMemberUsage")}
+						</a>
+					</Button>
+				</CardContent>
+			</Card>
+
 			<TeamBudgetSection team={team} />
 
-			<TeamMemberUsageSection teamId={teamId} />
+			<div id="team-member-usage" className="scroll-mt-4">
+				<TeamMemberUsageSection teamId={teamId} />
+			</div>
 
-			<TeamSharedKeysSection teamId={teamId} />
+			<div id="team-shared-keys" className="scroll-mt-4">
+				<TeamSharedKeysSection teamId={teamId} />
+			</div>
 
-			<TeamModelPoliciesSection teamID={teamId} />
+			<div id="team-model-policies" className="scroll-mt-4">
+				<TeamModelPoliciesSection teamID={teamId} />
+			</div>
 		</div>
 	);
 }

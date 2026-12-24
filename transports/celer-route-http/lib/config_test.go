@@ -1378,7 +1378,7 @@ func (m *MockConfigStore) GetKeyRequestByID(ctx context.Context, id string) (*ta
 	return nil, nil
 }
 
-func (m *MockConfigStore) ListKeyRequests(ctx context.Context, status, userID, teamID string, limit, offset int) ([]tables.TableKeyRequest, int64, error) {
+func (m *MockConfigStore) ListKeyRequests(ctx context.Context, status, kind, userID, teamID string, limit, offset int) ([]tables.TableKeyRequest, int64, error) {
 	return nil, 0, nil
 }
 

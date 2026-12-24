@@ -7077,10 +7077,13 @@ func (s *RDBConfigStore) GetKeyRequestByID(ctx context.Context, id string) (*tab
 // the same as ListInvitations: filters with empty values are skipped, so
 // admin/team-owner UI can render "all pending" with status='pending' and
 // the rest of the filters empty.
-func (s *RDBConfigStore) ListKeyRequests(ctx context.Context, status, userID, teamID string, limit, offset int) ([]tables.TableKeyRequest, int64, error) {
+func (s *RDBConfigStore) ListKeyRequests(ctx context.Context, status, kind, userID, teamID string, limit, offset int) ([]tables.TableKeyRequest, int64, error) {
 	q := s.DB().WithContext(ctx).Model(&tables.TableKeyRequest{})
 	if status != "" {
 		q = q.Where("status = ?", status)
+	}
+	if kind != "" {
+		q = q.Where("kind = ?", kind)
 	}
 	if userID != "" {
 		q = q.Where("user_id = ?", userID)

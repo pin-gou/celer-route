@@ -910,7 +910,12 @@
 		"saving": "Saving…",
 		"createSuccess": "Team created.",
 		"updateSuccess": "Team updated.",
-		"deleteSuccess": "Team deleted."
+		"deleteSuccess": "Team deleted.",
+		"viewKeyRequests": "View this team's member requests",
+		"linkMembers": "Team members",
+		"linkModelPolicies": "Model policies",
+		"linkSharedKeys": "Shared keys",
+		"linkMemberUsage": "Member usage"
 	},
 	"keyRequests": {
 		"status_pending": "Pending",
@@ -1030,6 +1035,9 @@
 			"grantPair": "Budget limit and reset window must be filled together.",
 			"budgetPositive": "Enter a budget limit greater than 0.",
 			"decisionNoteRequired": "A reason is required to reject a request."
-		}
+		},
+		"teamFilterActive": "Showing requests for {{team}}",
+		"clearTeamFilter": "Clear team filter",
+		"openTeam": "Open team"
 	}
 }

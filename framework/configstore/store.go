@@ -601,7 +601,7 @@ type ConfigStore interface {
 	// trail that names the resulting virtual_key_id.
 	CreateKeyRequest(ctx context.Context, req *tables.TableKeyRequest) error
 	GetKeyRequestByID(ctx context.Context, id string) (*tables.TableKeyRequest, error)
-	ListKeyRequests(ctx context.Context, status, userID, teamID string, limit, offset int) ([]tables.TableKeyRequest, int64, error)
+	ListKeyRequests(ctx context.Context, status, kind, userID, teamID string, limit, offset int) ([]tables.TableKeyRequest, int64, error)
 	UpdateKeyRequest(ctx context.Context, req *tables.TableKeyRequest, tx ...*gorm.DB) error
 
 	// DisableUserVKeys flips every active VK owned by the given user to

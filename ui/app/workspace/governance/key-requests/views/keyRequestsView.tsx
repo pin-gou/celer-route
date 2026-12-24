@@ -4,6 +4,7 @@ import { Card } from "@/components/ui/card";
 import { Pagination } from "@/components/ui/pagination";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { parseAsSafeString } from "@/lib/queryParamsParser";
 import {
 	getErrorMessage,
 	useApproveKeyRequestMutation,
@@ -19,8 +20,10 @@ import {
 	keyRequestStatusLabelKey,
 	keyRequestStatusVariant,
 } from "@/lib/utils/keyRequestDisplay";
+import { Link } from "@tanstack/react-router";
 import { Check, Loader2, RefreshCw, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useQueryState } from "nuqs";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { KeyRequestDecisionDialog, type KeyRequestApprovePayload, type KeyRequestDecisionMode } from "./keyRequestDecisionDialog";
@@ -36,14 +39,20 @@ export default function KeyRequestsView() {
 	const [kindFilter, setKindFilter] = useState<KindFilter>("all");
 	const [offset, setOffset] = useState(0);
 	const [limit, setLimit] = useState(PAGE_SIZE);
+	const [teamID, setTeamID] = useQueryState("team_id", parseAsSafeString.withDefault(""));
 	const [decision, setDecision] = useState<{ mode: KeyRequestDecisionMode; request: KeyRequest } | null>(null);
+
+	useEffect(() => {
+		setOffset(0);
+	}, [teamID]);
 
 	const params = useMemo<KeyRequestListParams>(() => {
 		const out: KeyRequestListParams = { limit, offset };
 		if (statusFilter !== "all") out.status = statusFilter;
 		if (kindFilter !== "all") out.kind = kindFilter;
+		if (teamID) out.team_id = teamID;
 		return out;
-	}, [statusFilter, kindFilter, limit, offset]);
+	}, [statusFilter, kindFilter, teamID, limit, offset]);
 
 	const { data, isLoading, isFetching, isError, error, refetch } = useListAllKeyRequestsQuery(params);
 	const { data: usersData } = useListUsersQuery({ limit: 500 });
@@ -58,9 +67,12 @@ export default function KeyRequestsView() {
 		return map;
 	}, [usersData]);
 
-	const requests = useMemo(
-		() => (data?.key_requests ?? []).filter((request) => kindFilter === "all" || request.kind === kindFilter),
-		[data, kindFilter],
+	// kind/status/team filtering is done server-side so total and pagination
+	// stay accurate; render exactly the rows the API returned.
+	const requests = data?.key_requests ?? [];
+	const teamLabel = useMemo(
+		() => (teamID ? requests.find((request) => request.team_id === teamID)?.team_name || teamID : ""),
+		[requests, teamID],
 	);
 
 	const onApprove = async (payload: KeyRequestApprovePayload) => {
@@ -97,6 +109,11 @@ export default function KeyRequestsView() {
 
 	const changeKind = (value: string) => {
 		setKindFilter(value as KindFilter);
+		setOffset(0);
+	};
+
+	const clearTeamFilter = () => {
+		setTeamID(null);
 		setOffset(0);
 	};
 
@@ -138,6 +155,25 @@ export default function KeyRequestsView() {
 					</SelectContent>
 				</Select>
 			</div>
+
+			{teamID && (
+				<div
+					className="border-border bg-muted/40 flex flex-wrap items-center justify-between gap-2 rounded-sm border px-4 py-2 text-sm"
+					data-testid="key-requests-team-filter-banner"
+				>
+					<span data-testid="key-requests-team-filter-label">{t("keyRequestsAdmin.teamFilterActive", { team: teamLabel })}</span>
+					<div className="flex items-center gap-2">
+						<Button asChild variant="outline" size="sm">
+							<Link to="/workspace/governance/teams/$teamId" params={{ teamId: teamID }} data-testid="key-requests-team-filter-open-team">
+								{t("keyRequestsAdmin.openTeam")}
+							</Link>
+						</Button>
+						<Button variant="outline" size="sm" onClick={clearTeamFilter} data-testid="key-requests-team-filter-clear">
+							{t("keyRequestsAdmin.clearTeamFilter")}
+						</Button>
+					</div>
+				</div>
+			)}
 
 			{isError ? (
 				<Card className="p-6 text-sm" data-testid="key-requests-error">

@@ -13,6 +13,10 @@ const mocks = vi.hoisted(() => ({
 	toastSuccess: vi.fn(),
 	toastWarning: vi.fn(),
 	toastError: vi.fn(),
+	lastParams: undefined as Record<string, unknown> | undefined,
+	teamQuery: "" as string | null,
+	setTeamID: vi.fn(),
+	total: 3,
 	requests: [
 		{
 			id: "kr-1",
@@ -55,14 +59,17 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/store", () => ({
-	useListAllKeyRequestsQuery: () => ({
-		data: { key_requests: mocks.requests, total: mocks.requests.length, limit: 25, offset: 0 },
-		isLoading: false,
-		isFetching: false,
-		isError: false,
-		error: undefined,
-		refetch: vi.fn(),
-	}),
+	useListAllKeyRequestsQuery: (params?: Record<string, unknown>) => {
+		mocks.lastParams = params;
+		return {
+			data: { key_requests: mocks.requests, total: mocks.total, limit: 25, offset: params?.offset ?? 0 },
+			isLoading: false,
+			isFetching: false,
+			isError: false,
+			error: undefined,
+			refetch: vi.fn(),
+		};
+	},
 	useListUsersQuery: () => ({ data: { users: [] } }),
 	useApproveKeyRequestMutation: () => [mocks.approve, { isLoading: false }],
 	useRejectKeyRequestMutation: () => [mocks.reject, { isLoading: false }],
@@ -71,11 +78,41 @@ vi.mock("@/lib/store", () => ({
 	getErrorMessage: (error: unknown) => String(error),
 }));
 
+vi.mock("nuqs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("nuqs")>();
+	const React = await import("react");
+	return {
+		...actual,
+		useQueryState: () => {
+			const [value, setValue] = React.useState<string | null>(mocks.teamQuery);
+			return [
+				value,
+				(next: string | null) => {
+					mocks.setTeamID(next);
+					setValue(next);
+				},
+			];
+		},
+	};
+});
+
 vi.mock("@tanstack/react-router", () => ({
-	Link: ({ to, search, children, ...rest }: { to: string; search?: Record<string, string>; children?: ReactNode }) => {
+	Link: ({
+		to,
+		search,
+		params,
+		children,
+		...rest
+	}: {
+		to: string;
+		search?: Record<string, string>;
+		params?: Record<string, string>;
+		children?: ReactNode;
+	}) => {
+		const resolved = to.replace(/\$\w+/g, (k) => params?.[k.slice(1)] ?? k);
 		const query = search ? `?${new URLSearchParams(search).toString()}` : "";
 		return (
-			<a href={`${to}${query}`} {...rest}>
+			<a href={`${resolved}${query}`} {...rest}>
 				{children}
 			</a>
 		);
@@ -105,12 +142,22 @@ vi.mock("react-i18next", () => ({
 
 import KeyRequestsView from "@/app/workspace/governance/key-requests/views/keyRequestsView";
 
+// Radix Select calls scrollIntoView when the option list opens; jsdom lacks it.
+if (typeof Element !== "undefined" && !Element.prototype.scrollIntoView) {
+	Element.prototype.scrollIntoView = () => {};
+}
+
 describe("KeyRequestsView — extend_quota row and approval feedback", () => {
 	beforeEach(() => {
 		mocks.approve.mockReset();
+		mocks.reject.mockReset();
 		mocks.toastSuccess.mockReset();
 		mocks.toastWarning.mockReset();
 		mocks.toastError.mockReset();
+		mocks.setTeamID.mockReset();
+		mocks.lastParams = undefined;
+		mocks.teamQuery = "";
+		mocks.total = 3;
 	});
 
 	it("shows the requested budget and formatted reset window on the row", () => {
@@ -163,5 +210,45 @@ describe("KeyRequestsView — extend_quota row and approval feedback", () => {
 			expect(mocks.toastSuccess).toHaveBeenCalledWith("keyRequestsAdmin.approved");
 		});
 		expect(mocks.toastWarning).not.toHaveBeenCalled();
+	});
+
+	it("sends the kind filter to the server and renders returned rows without client-side re-filtering", async () => {
+		render(<KeyRequestsView />);
+		fireEvent.keyDown(screen.getByTestId("key-requests-kind-filter"), { key: "ArrowDown" });
+		fireEvent.click(await screen.findByRole("option", { name: "keyRequests.kind_extend_quota" }));
+
+		await waitFor(() => {
+			expect(mocks.lastParams?.kind).toBe("extend_quota");
+		});
+		// The mock returns mixed kinds, as a server response would only do if
+		// the backend ignored the filter. The view must not re-filter the page.
+		expect(screen.getByTestId("key-requests-row-kr-1")).toBeTruthy();
+		expect(screen.getByTestId("key-requests-row-kr-2")).toBeTruthy();
+		expect(screen.getByTestId("key-requests-row-kr-3")).toBeTruthy();
+	});
+
+	it("uses the server total for pagination offset requests", async () => {
+		mocks.total = 60;
+		render(<KeyRequestsView />);
+		fireEvent.click(screen.getByTestId("key-requests-pagination-next-btn"));
+		await waitFor(() => {
+			expect(mocks.lastParams?.offset).toBe(25);
+		});
+	});
+
+	it("prefilters by the team_id query param and lets the admin clear it", async () => {
+		mocks.teamQuery = "team-9";
+		render(<KeyRequestsView />);
+		expect(mocks.lastParams?.team_id).toBe("team-9");
+		expect(screen.getByTestId("key-requests-team-filter-banner")).toBeTruthy();
+		expect(screen.getByTestId("key-requests-team-filter-open-team").getAttribute("href")).toBe("/workspace/governance/teams/team-9");
+
+		fireEvent.click(screen.getByTestId("key-requests-team-filter-clear"));
+		await waitFor(() => {
+			expect(mocks.setTeamID).toHaveBeenCalledWith(null);
+		});
+		await waitFor(() => {
+			expect(mocks.lastParams?.team_id).toBeUndefined();
+		});
 	});
 });

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -180,12 +181,15 @@ func (f *fakeKeyRequestStore) UpdateKeyRequest(_ context.Context, r *tables.Tabl
 	return nil
 }
 
-func (f *fakeKeyRequestStore) ListKeyRequests(_ context.Context, status, userID, teamID string, limit, offset int) ([]tables.TableKeyRequest, int64, error) {
+func (f *fakeKeyRequestStore) ListKeyRequests(_ context.Context, status, kind, userID, teamID string, limit, offset int) ([]tables.TableKeyRequest, int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []tables.TableKeyRequest
+	var matched []tables.TableKeyRequest
 	for _, r := range f.keyReqs {
 		if status != "" && r.Status != status {
+			continue
+		}
+		if kind != "" && r.Kind != kind {
 			continue
 		}
 		if userID != "" && r.UserID != userID {
@@ -194,9 +198,21 @@ func (f *fakeKeyRequestStore) ListKeyRequests(_ context.Context, status, userID,
 		if teamID != "" && r.TeamID != teamID {
 			continue
 		}
-		out = append(out, *r)
+		matched = append(matched, *r)
 	}
-	return out, int64(len(out)), nil
+	sort.Slice(matched, func(i, j int) bool { return matched[i].CreatedAt.After(matched[j].CreatedAt) })
+	total := int64(len(matched))
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= len(matched) {
+		return nil, total, nil
+	}
+	end := len(matched)
+	if limit > 0 && offset+limit < end {
+		end = offset + limit
+	}
+	return matched[offset:end], total, nil
 }
 
 func (f *fakeKeyRequestStore) UpdateTeamMember(_ context.Context, m *tables.TableTeamMember) error {
@@ -1350,5 +1366,139 @@ func TestApproveExtendQuotaWithoutGrantReportsNotApplied(t *testing.T) {
 	}
 	if mc := store.memberQuotaConfig("u-1"); mc != nil {
 		t.Fatal("approving without a grant must not create a model config")
+	}
+}
+
+// TestListAllKeyRequestsFiltersByKindCombinedWithOtherFilters pins R8: the
+// admin queue's kind filter is applied server-side together with status /
+// team / user and the returned total matches the filtered set. An unknown
+// kind is rejected with 400 instead of silently ignoring the filter.
+func TestListAllKeyRequestsFiltersByKindCombinedWithOtherFilters(t *testing.T) {
+	store := newFakeKeyRequestStore()
+	store.seedTeam(&tables.TableTeam{ID: "team-1", Name: "Team One"})
+	store.seedTeam(&tables.TableTeam{ID: "team-2", Name: "Team Two"})
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	seed := func(id, userID, teamID, kind, status string, createdAt time.Time) {
+		seedKeyRequest(store, &tables.TableKeyRequest{
+			ID:        id,
+			UserID:    userID,
+			TeamID:    teamID,
+			Kind:      kind,
+			Purpose:   "purpose-" + id,
+			Status:    status,
+			CreatedAt: createdAt,
+			UpdatedAt: createdAt,
+		})
+	}
+	seed("kr-1", "u-1", "team-1", tables.KeyRequestKindExtendQuota, tables.KeyRequestStatusPending, base)
+	seed("kr-2", "u-1", "team-1", tables.KeyRequestKindExtendQuota, tables.KeyRequestStatusPending, base.Add(time.Minute))
+	seed("kr-3", "u-1", "team-1", tables.KeyRequestKindExtendQuota, tables.KeyRequestStatusPending, base.Add(2*time.Minute))
+	seed("kr-4", "u-1", "team-1", tables.KeyRequestKindAddVK, tables.KeyRequestStatusPending, base.Add(3*time.Minute))
+	seed("kr-5", "u-1", "team-1", tables.KeyRequestKindAddVK, tables.KeyRequestStatusPending, base.Add(4*time.Minute))
+	seed("kr-6", "u-1", "team-1", tables.KeyRequestKindExtendQuota, tables.KeyRequestStatusApproved, base.Add(5*time.Minute))
+	seed("kr-7", "u-1", "team-2", tables.KeyRequestKindExtendQuota, tables.KeyRequestStatusPending, base.Add(6*time.Minute))
+	seed("kr-8", "u-2", "team-1", tables.KeyRequestKindExtendQuota, tables.KeyRequestStatusPending, base.Add(7*time.Minute))
+
+	h := &KeyRequestHandler{store: store}
+	ctx := &fasthttp.RequestCtx{}
+	ctx.Request.SetRequestURI("/api/governance/key-requests?kind=extend_quota&status=pending&team_id=team-1&user_id=u-1")
+	h.listAll(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("listAll: want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	var resp struct {
+		KeyRequests []map[string]any `json:"key_requests"`
+		Total       int64            `json:"total"`
+	}
+	if err := json.Unmarshal(ctx.Response.Body(), &resp); err != nil {
+		t.Fatalf("decode listAll response: %v (body=%s)", err, ctx.Response.Body())
+	}
+	if resp.Total != 3 {
+		t.Fatalf("filtered total = %d, want 3", resp.Total)
+	}
+	if len(resp.KeyRequests) != 3 {
+		t.Fatalf("filtered rows = %d, want 3", len(resp.KeyRequests))
+	}
+	for _, row := range resp.KeyRequests {
+		if row["kind"] != tables.KeyRequestKindExtendQuota {
+			t.Fatalf("row kind = %v, want extend_quota", row["kind"])
+		}
+		if row["status"] != tables.KeyRequestStatusPending {
+			t.Fatalf("row status = %v, want pending", row["status"])
+		}
+		if row["team_id"] != "team-1" || row["user_id"] != "u-1" {
+			t.Fatalf("row leaked past team/user filters: %v", row)
+		}
+	}
+
+	badCtx := &fasthttp.RequestCtx{}
+	badCtx.Request.SetRequestURI("/api/governance/key-requests?kind=banana")
+	h.listAll(badCtx)
+	if badCtx.Response.StatusCode() != fasthttp.StatusBadRequest {
+		t.Fatalf("invalid kind: want 400, got %d (body=%s)", badCtx.Response.StatusCode(), badCtx.Response.Body())
+	}
+}
+
+// TestListAllKeyRequestsPaginationReflectsKindFilter pins that offset/limit
+// and total are computed after the kind filter, not over the unfiltered set.
+func TestListAllKeyRequestsPaginationReflectsKindFilter(t *testing.T) {
+	store := newFakeKeyRequestStore()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 5; i++ {
+		kind := tables.KeyRequestKindAddVK
+		if i < 3 {
+			kind = tables.KeyRequestKindExtendQuota
+		}
+		seedKeyRequest(store, &tables.TableKeyRequest{
+			ID:        "kr-" + string(rune('a'+i)),
+			UserID:    "u-1",
+			TeamID:    "team-1",
+			Kind:      kind,
+			Purpose:   "p",
+			Status:    tables.KeyRequestStatusPending,
+			CreatedAt: base.Add(time.Duration(i) * time.Minute),
+			UpdatedAt: base.Add(time.Duration(i) * time.Minute),
+		})
+	}
+	h := &KeyRequestHandler{store: store}
+
+	page1 := &fasthttp.RequestCtx{}
+	page1.Request.SetRequestURI("/api/governance/key-requests?kind=extend_quota&limit=2&offset=0")
+	h.listAll(page1)
+	if page1.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("page1: want 200, got %d (body=%s)", page1.Response.StatusCode(), page1.Response.Body())
+	}
+	var p1 struct {
+		KeyRequests []map[string]any `json:"key_requests"`
+		Total       int64            `json:"total"`
+		Offset      int              `json:"offset"`
+		Limit       int              `json:"limit"`
+	}
+	if err := json.Unmarshal(page1.Response.Body(), &p1); err != nil {
+		t.Fatalf("decode page1: %v (body=%s)", err, page1.Response.Body())
+	}
+	if p1.Total != 3 || len(p1.KeyRequests) != 2 || p1.Offset != 0 || p1.Limit != 2 {
+		t.Fatalf("page1 = total %d rows %d offset %d limit %d, want total 3 rows 2 offset 0 limit 2", p1.Total, len(p1.KeyRequests), p1.Offset, p1.Limit)
+	}
+	if p1.KeyRequests[0]["id"] != "kr-c" || p1.KeyRequests[1]["id"] != "kr-b" {
+		t.Fatalf("page1 order = %v, %v; want kr-c, kr-b", p1.KeyRequests[0]["id"], p1.KeyRequests[1]["id"])
+	}
+
+	page2 := &fasthttp.RequestCtx{}
+	page2.Request.SetRequestURI("/api/governance/key-requests?kind=extend_quota&limit=2&offset=2")
+	h.listAll(page2)
+	if page2.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("page2: want 200, got %d (body=%s)", page2.Response.StatusCode(), page2.Response.Body())
+	}
+	var p2 struct {
+		KeyRequests []map[string]any `json:"key_requests"`
+		Total       int64            `json:"total"`
+		Offset      int              `json:"offset"`
+	}
+	if err := json.Unmarshal(page2.Response.Body(), &p2); err != nil {
+		t.Fatalf("decode page2: %v (body=%s)", err, page2.Response.Body())
+	}
+	if p2.Total != 3 || len(p2.KeyRequests) != 1 || p2.Offset != 2 || p2.KeyRequests[0]["id"] != "kr-a" {
+		t.Fatalf("page2 = total %d rows %d offset %d first %v, want total 3 rows 1 offset 2 kr-a", p2.Total, len(p2.KeyRequests), p2.Offset, p2.KeyRequests[0]["id"])
 	}
 }

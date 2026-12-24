@@ -470,11 +470,11 @@
 
 ### Phase 9：审批队列 `kind` 服务端过滤与团队导航收尾（P2 · R8 + T1）
 
-- [ ] 9.1 **R8 后端**：`ConfigStore.ListKeyRequests` 增加可选 `kind` 参数（同步 `framework/configstore/store.go`、`rdb.go`、`rdb_phase2_test.go`、handler fake 及 `lib/config_test.go` mock 等所有实现/调用方）；`rdb.go` 中 `kind != ""` 时 `Where("kind = ?", kind)`，确保 `total` 与分页在过滤后准确；`keyrequests.go` 的 `listAll` 读取可选 `kind` 查询参数（非法值可 400 或忽略，需明确并在测试中固定行为）；`listMine` 保持兼容（可传空或同样支持）；补 handler + store 测试（kind + status/team/user 组合、total/offset 正确）
-- [ ] 9.2 **R8 前端**：`keyRequestsView.tsx` 移除对当前页结果的客户端 `.filter(kind)`，直接使用服务端返回列表（`kind` 已在请求参数中）；确认分页总数/offset 随筛选更新；保留 `key-requests-kind-filter` 等 testid；补 vitest/mock 或断言
-- [ ] 9.3 **T1 导航**：`teamDetailView.tsx` 的返回按钮与错误态返回目标从 `/workspace/config/api-keys` 改为 `/workspace/governance/teams`（保留 `team-detail-back` / `team-detail-back-redirect` testid）；新增团队详情到成员管理、模型策略、共享 key、成员用量、按团队预筛审批队列的互链（至少「查看该团队成员申请」→ `/workspace/governance/key-requests?team_id=<teamId>`）
-- [ ] 9.4 **T1 队列预筛**：`keyRequestsView.tsx` 使用 nuqs 读取 `team_id` 查询参数并参与 `params`（状态优先级 query params），显示可清除的团队筛选提示；保留既有筛选/分页 testid；必要时支持从审批队列跳转团队详情
-- [ ] 9.5 i18n en/zh-CN 新增导航/筛选文案；vitest 新增/更新（团队详情返回目标与互链、队列 `team_id` query 预筛、kind 过滤请求参数与分页）；更新受影响的既有测试
+- [x] 9.1 **R8 后端**：`ConfigStore.ListKeyRequests` 增加可选 `kind` 参数（同步 `framework/configstore/store.go`、`rdb.go`、`rdb_phase2_test.go`、handler fake 及 `lib/config_test.go` mock 等所有实现/调用方）；`rdb.go` 中 `kind != ""` 时 `Where("kind = ?", kind)`，确保 `total` 与分页在过滤后准确；`keyrequests.go` 的 `listAll` 读取可选 `kind` 查询参数（非法值可 400 或忽略，需明确并在测试中固定行为）；`listMine` 保持兼容（可传空或同样支持）；补 handler + store 测试（kind + status/team/user 组合、total/offset 正确）
+- [x] 9.2 **R8 前端**：`keyRequestsView.tsx` 移除对当前页结果的客户端 `.filter(kind)`，直接使用服务端返回列表（`kind` 已在请求参数中）；确认分页总数/offset 随筛选更新；保留 `key-requests-kind-filter` 等 testid；补 vitest/mock 或断言
+- [x] 9.3 **T1 导航**：`teamDetailView.tsx` 的返回按钮与错误态返回目标从 `/workspace/config/api-keys` 改为 `/workspace/governance/teams`（保留 `team-detail-back` / `team-detail-back-redirect` testid）；新增团队详情到成员管理、模型策略、共享 key、成员用量、按团队预筛审批队列的互链（至少「查看该团队成员申请」→ `/workspace/governance/key-requests?team_id=<teamId>`）
+- [x] 9.4 **T1 队列预筛**：`keyRequestsView.tsx` 使用 nuqs 读取 `team_id` 查询参数并参与 `params`（状态优先级 query params），显示可清除的团队筛选提示；保留既有筛选/分页 testid；必要时支持从审批队列跳转团队详情
+- [x] 9.5 i18n en/zh-CN 新增导航/筛选文案；vitest 新增/更新（团队详情返回目标与互链、队列 `team_id` query 预筛、kind 过滤请求参数与分页）；更新受影响的既有测试
 
 **涉及文件**：
 - `framework/configstore/store.go`、`framework/configstore/rdb.go`、`framework/configstore/rdb_phase2_test.go`

@@ -910,7 +910,12 @@
 		"saving": "保存中…",
 		"createSuccess": "团队已创建。",
 		"updateSuccess": "团队已更新。",
-		"deleteSuccess": "团队已删除。"
+		"deleteSuccess": "团队已删除。",
+		"viewKeyRequests": "查看该团队的成员申请",
+		"linkMembers": "团队成员",
+		"linkModelPolicies": "模型策略",
+		"linkSharedKeys": "共享密钥",
+		"linkMemberUsage": "成员用量"
 	},
 	"keyRequests": {
 		"status_pending": "待处理",
@@ -1030,6 +1035,9 @@
 			"grantPair": "预算上限与重置周期必须同时填写。",
 			"budgetPositive": "请输入大于 0 的预算上限。",
 			"decisionNoteRequired": "拒绝申请时必须填写原因。"
-		}
+		},
+		"teamFilterActive": "仅显示团队 {{team}} 的申请",
+		"clearTeamFilter": "清除团队筛选",
+		"openTeam": "打开团队"
 	}
 }

@@ -122,7 +122,7 @@ func TestCreateAndListKeyRequests(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Equal(t, tables.KeyRequestKindJoinTeam, got.Kind)
 
-	rows, total, err := store.ListKeyRequests(ctx, "", "user-1", "", 50, 0)
+	rows, total, err := store.ListKeyRequests(ctx, "", "", "user-1", "", 50, 0)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, total)
 	assert.Len(t, rows, 1)
@@ -219,3 +219,49 @@ func TestListVirtualKeysByUserID(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+// TestListKeyRequestsFiltersByKindAndPagination pins R8 at the store layer:
+// the optional kind filter combines with status/user/team, and total plus
+// limit/offset are computed over the filtered set (not the unfiltered table).
+func TestListKeyRequestsFiltersByKindAndPagination(t *testing.T) {
+	store := newPhase2TestStore(t)
+	ctx := context.Background()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	seed := func(id, userID, teamID, kind, status string, createdAt time.Time) {
+		req := &tables.TableKeyRequest{
+			ID:        id,
+			UserID:    userID,
+			TeamID:    teamID,
+			Kind:      kind,
+			Purpose:   "purpose-" + id,
+			Status:    status,
+			CreatedAt: createdAt,
+			UpdatedAt: createdAt,
+		}
+		require.NoError(t, store.CreateKeyRequest(ctx, req))
+	}
+	seed("kr-1", "user-1", "team-1", tables.KeyRequestKindExtendQuota, tables.KeyRequestStatusPending, base)
+	seed("kr-2", "user-1", "team-1", tables.KeyRequestKindExtendQuota, tables.KeyRequestStatusPending, base.Add(time.Minute))
+	seed("kr-3", "user-1", "team-1", tables.KeyRequestKindExtendQuota, tables.KeyRequestStatusPending, base.Add(2*time.Minute))
+	seed("kr-4", "user-1", "team-1", tables.KeyRequestKindAddVK, tables.KeyRequestStatusPending, base.Add(3*time.Minute))
+	seed("kr-5", "user-1", "team-1", tables.KeyRequestKindExtendQuota, tables.KeyRequestStatusApproved, base.Add(4*time.Minute))
+	seed("kr-6", "user-1", "team-2", tables.KeyRequestKindExtendQuota, tables.KeyRequestStatusPending, base.Add(5*time.Minute))
+
+	rows, total, err := store.ListKeyRequests(ctx, tables.KeyRequestStatusPending, tables.KeyRequestKindExtendQuota, "user-1", "team-1", 2, 0)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, total)
+	require.Len(t, rows, 2)
+	assert.Equal(t, "kr-3", rows[0].ID)
+	assert.Equal(t, "kr-2", rows[1].ID)
+
+	rows2, total2, err := store.ListKeyRequests(ctx, tables.KeyRequestStatusPending, tables.KeyRequestKindExtendQuota, "user-1", "team-1", 2, 2)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, total2)
+	require.Len(t, rows2, 1)
+	assert.Equal(t, "kr-1", rows2[0].ID)
+
+	// Kind alone filters across teams and statuses.
+	_, allKindTotal, err := store.ListKeyRequests(ctx, "", tables.KeyRequestKindExtendQuota, "", "", 50, 0)
+	require.NoError(t, err)
+	assert.EqualValues(t, 5, allKindTotal)
+}

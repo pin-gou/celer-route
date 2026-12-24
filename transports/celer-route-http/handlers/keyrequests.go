@@ -193,6 +193,22 @@ func (h *KeyRequestHandler) submit(ctx *fasthttp.RequestCtx) {
 	}, fasthttp.StatusCreated)
 }
 
+// parseKeyRequestKindFilter reads the optional `kind` query param. An empty
+// value means "any kind"; an unknown value is rejected (ok=false) so the
+// caller returns 400 instead of silently ignoring the filter.
+func parseKeyRequestKindFilter(ctx *fasthttp.RequestCtx) (string, bool) {
+	kind := string(ctx.QueryArgs().Peek("kind"))
+	if kind == "" {
+		return "", true
+	}
+	switch kind {
+	case tables.KeyRequestKindJoinTeam, tables.KeyRequestKindExtendQuota, tables.KeyRequestKindAddVK:
+		return kind, true
+	default:
+		return "", false
+	}
+}
+
 // listMine handles GET /api/member/key-requests. Scoped to the current
 // member so the UI can render "my requests" without an admin filter.
 func (h *KeyRequestHandler) listMine(ctx *fasthttp.RequestCtx) {
@@ -202,6 +218,11 @@ func (h *KeyRequestHandler) listMine(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	status := string(ctx.QueryArgs().Peek("status"))
+	kind, ok := parseKeyRequestKindFilter(ctx)
+	if !ok {
+		SendError(ctx, fasthttp.StatusBadRequest, "kind must be join_team, extend_quota, or add_vk")
+		return
+	}
 	limit := intFromQuery(ctx, "limit", 50)
 	offset := intFromQuery(ctx, "offset", 0)
 	if limit > 200 {
@@ -210,7 +231,7 @@ func (h *KeyRequestHandler) listMine(ctx *fasthttp.RequestCtx) {
 	if limit < 1 {
 		limit = 50
 	}
-	rows, total, err := h.store.ListKeyRequests(ctx, status, userID, "", limit, offset)
+	rows, total, err := h.store.ListKeyRequests(ctx, status, kind, userID, "", limit, offset)
 	if err != nil {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to list key requests: %v", err))
 		return
@@ -230,9 +251,16 @@ func (h *KeyRequestHandler) listMine(ctx *fasthttp.RequestCtx) {
 }
 
 // listAll handles GET /api/governance/key-requests. Admin can filter by
-// status / user / team independently; missing filters default to "any".
+// status / kind / user / team independently; missing filters default to
+// "any". The kind filter is applied in the store query so total and
+// pagination stay accurate across pages.
 func (h *KeyRequestHandler) listAll(ctx *fasthttp.RequestCtx) {
 	status := string(ctx.QueryArgs().Peek("status"))
+	kind, ok := parseKeyRequestKindFilter(ctx)
+	if !ok {
+		SendError(ctx, fasthttp.StatusBadRequest, "kind must be join_team, extend_quota, or add_vk")
+		return
+	}
 	userID := string(ctx.QueryArgs().Peek("user_id"))
 	teamID := string(ctx.QueryArgs().Peek("team_id"))
 	limit := intFromQuery(ctx, "limit", 50)
@@ -243,7 +271,7 @@ func (h *KeyRequestHandler) listAll(ctx *fasthttp.RequestCtx) {
 	if limit < 1 {
 		limit = 50
 	}
-	rows, total, err := h.store.ListKeyRequests(ctx, status, userID, teamID, limit, offset)
+	rows, total, err := h.store.ListKeyRequests(ctx, status, kind, userID, teamID, limit, offset)
 	if err != nil {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to list key requests: %v", err))
 		return
