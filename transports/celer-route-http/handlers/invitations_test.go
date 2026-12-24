@@ -13,6 +13,7 @@ import (
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
+	"github.com/pin-gou/celer-route/framework/encrypt"
 	"github.com/valyala/fasthttp"
 	"gorm.io/gorm"
 )
@@ -107,6 +108,15 @@ func (f *fakeInvitationStore) invitationByToken(token string) *tables.TableInvit
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.invitations[token]
+}
+
+func (f *fakeInvitationStore) UpdateInvitation(_ context.Context, inv *tables.TableInvitation) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("UpdateInvitation")
+	cp := *inv
+	f.invitations[inv.Token] = &cp
+	return nil
 }
 
 func (f *fakeInvitationStore) GetInvitationByToken(_ context.Context, token string) (*tables.TableInvitation, error) {
@@ -387,6 +397,220 @@ func TestAcceptInvitationUnknownToken(t *testing.T) {
 
 	if ctx.Response.StatusCode() != fasthttp.StatusGone {
 		t.Fatalf("want 410, got %d", ctx.Response.StatusCode())
+	}
+}
+
+func invitationLookupCtx(token string) *fasthttp.RequestCtx {
+	ctx := &fasthttp.RequestCtx{}
+	ctx.SetUserValue("token", token)
+	return ctx
+}
+
+// TestGetInvitationByTokenReturnsTeamNameAndHidesPrivateFields pins the public
+// response shape used by /invite/$token: the accept page needs the team name,
+// role, status and expiry, while token / created_by_user_id must never leak.
+func TestGetInvitationByTokenReturnsTeamNameAndHidesPrivateFields(t *testing.T) {
+	store := newFakeInvitationStore()
+	store.seedTeam(&tables.TableTeam{ID: "team-7", Name: "Platform Engineering"})
+	inv := usableInvitation("tok-public", "team-7", "alice@example.com")
+	inv.CreatedByUserID = "admin-42"
+	store.seedInvitation(inv)
+
+	h := &InvitationHandler{store: store}
+	ctx := invitationLookupCtx("tok-public")
+	h.getInvitationByToken(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	var resp struct {
+		Invitation map[string]any `json:"invitation"`
+		Usable     bool           `json:"usable"`
+	}
+	if err := json.Unmarshal(ctx.Response.Body(), &resp); err != nil {
+		t.Fatalf("decode response: %v (body=%s)", err, ctx.Response.Body())
+	}
+	if !resp.Usable {
+		t.Fatalf("pending unexpired invitation must be usable")
+	}
+	if resp.Invitation["team_name"] != "Platform Engineering" {
+		t.Fatalf("team_name got %v, want Platform Engineering", resp.Invitation["team_name"])
+	}
+	if resp.Invitation["team_id"] != "team-7" {
+		t.Fatalf("team_id got %v, want team-7", resp.Invitation["team_id"])
+	}
+	if resp.Invitation["role_in_team"] != tables.TeamMemberRoleMember {
+		t.Fatalf("role_in_team got %v", resp.Invitation["role_in_team"])
+	}
+	if resp.Invitation["status"] != tables.InvitationStatusPending {
+		t.Fatalf("status got %v, want pending", resp.Invitation["status"])
+	}
+	if _, ok := resp.Invitation["expires_at"]; !ok {
+		t.Fatalf("expires_at missing from public view")
+	}
+	for _, private := range []string{"token", "created_by_user_id", "email"} {
+		if _, ok := resp.Invitation[private]; ok {
+			t.Fatalf("public view must not expose %q, got %v", private, resp.Invitation[private])
+		}
+	}
+}
+
+// TestGetInvitationByTokenFailureStates covers expired / accepted / revoked
+// tokens. The accept page relies on status + usable to render a readable
+// failure state instead of a bare 404/500.
+func TestGetInvitationByTokenFailureStates(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     string
+		expiresAt  time.Time
+		wantStatus string
+		persisted  bool
+	}{
+		{
+			name:       "expired pending is auto-marked expired",
+			status:     tables.InvitationStatusPending,
+			expiresAt:  time.Now().UTC().Add(-time.Hour),
+			wantStatus: tables.InvitationStatusExpired,
+			persisted:  true,
+		},
+		{
+			name:       "accepted (used)",
+			status:     tables.InvitationStatusAccepted,
+			expiresAt:  time.Now().UTC().Add(time.Hour),
+			wantStatus: tables.InvitationStatusAccepted,
+		},
+		{
+			name:       "revoked",
+			status:     tables.InvitationStatusRevoked,
+			expiresAt:  time.Now().UTC().Add(time.Hour),
+			wantStatus: tables.InvitationStatusRevoked,
+		},
+		{
+			name:       "declined",
+			status:     tables.InvitationStatusDeclined,
+			expiresAt:  time.Now().UTC().Add(time.Hour),
+			wantStatus: tables.InvitationStatusDeclined,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newFakeInvitationStore()
+			store.seedTeam(&tables.TableTeam{ID: "team-7", Name: "Platform Engineering"})
+			inv := usableInvitation("tok-state", "team-7", "bob@example.com")
+			inv.Status = tc.status
+			inv.ExpiresAt = tc.expiresAt
+			store.seedInvitation(inv)
+
+			h := &InvitationHandler{store: store}
+			ctx := invitationLookupCtx("tok-state")
+			h.getInvitationByToken(ctx)
+
+			if ctx.Response.StatusCode() != fasthttp.StatusOK {
+				t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+			}
+			var resp struct {
+				Invitation map[string]any `json:"invitation"`
+				Usable     bool           `json:"usable"`
+			}
+			if err := json.Unmarshal(ctx.Response.Body(), &resp); err != nil {
+				t.Fatalf("decode response: %v (body=%s)", err, ctx.Response.Body())
+			}
+			if resp.Usable {
+				t.Fatalf("non-usable invitation reported usable=true")
+			}
+			if resp.Invitation["status"] != tc.wantStatus {
+				t.Fatalf("status got %v, want %q", resp.Invitation["status"], tc.wantStatus)
+			}
+			if resp.Invitation["team_name"] != "Platform Engineering" {
+				t.Fatalf("team_name got %v, want Platform Engineering", resp.Invitation["team_name"])
+			}
+			if tc.persisted {
+				if got := store.invitationByToken("tok-state").Status; got != tc.wantStatus {
+					t.Fatalf("persisted status got %q, want %q", got, tc.wantStatus)
+				}
+				if !store.called("UpdateInvitation") {
+					t.Fatalf("expired-on-read must persist the expired status")
+				}
+			}
+		})
+	}
+}
+
+func TestGetInvitationByTokenUnknownReturns404(t *testing.T) {
+	store := newFakeInvitationStore()
+	h := &InvitationHandler{store: store}
+	ctx := invitationLookupCtx("tok-missing")
+	h.getInvitationByToken(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusNotFound {
+		t.Fatalf("want 404, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+}
+
+// TestAcceptInvitationExistingActiveUserResetsPassword pins the password-reset
+// path: an invitation issued for an already-active user must update that same
+// user's password hash (not create a duplicate row) and update the membership
+// role while preserving the existing display name.
+func TestAcceptInvitationExistingActiveUserResetsPassword(t *testing.T) {
+	store := newFakeInvitationStore()
+	oldHash, err := encrypt.Hash("old-password")
+	if err != nil {
+		t.Fatalf("hash old password: %v", err)
+	}
+	store.seedUser(&tables.TableUser{
+		ID:           "user-existing",
+		Email:        "existing@example.com",
+		DisplayName:  "Existing Name",
+		Role:         tables.UserRoleMember,
+		Status:       tables.UserStatusActive,
+		PasswordHash: &oldHash,
+	})
+	store.seedMembership(activeMember("team-7", "user-existing", tables.TeamMemberRoleMember))
+
+	inv := usableInvitation("tok-reset", "team-7", "existing@example.com")
+	inv.RoleInTeam = tables.TeamMemberRoleAdmin
+	store.seedInvitation(inv)
+
+	h := &InvitationHandler{store: store}
+	ctx := acceptCtx("tok-reset", map[string]any{
+		"password":     "new-password-123",
+		"display_name": "Ignored Name",
+	})
+	h.acceptInvitation(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusCreated {
+		t.Fatalf("want 201, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if store.membershipCount() != 1 {
+		t.Fatalf("existing user must keep a single membership row, got %d", store.membershipCount())
+	}
+	u := store.userByID("user-existing")
+	if u == nil {
+		t.Fatalf("existing user must not be replaced")
+	}
+	if u.PasswordHash == nil {
+		t.Fatalf("password hash was not updated")
+	}
+	if ok, err := encrypt.CompareHash(*u.PasswordHash, "new-password-123"); err != nil || !ok {
+		t.Fatalf("new password hash does not match new password (ok=%v err=%v)", ok, err)
+	}
+	if ok, _ := encrypt.CompareHash(*u.PasswordHash, "old-password"); ok {
+		t.Fatalf("old password still matches after reset")
+	}
+	if u.DisplayName != "Existing Name" {
+		t.Fatalf("existing display name must be preserved, got %q", u.DisplayName)
+	}
+	if u.Status != tables.UserStatusActive {
+		t.Fatalf("user must stay active, got %q", u.Status)
+	}
+	member := store.membership("team-7", "user-existing")
+	if member == nil || member.Status != tables.TeamMemberStatusActive {
+		t.Fatalf("membership must be active, got %+v", member)
+	}
+	if member.RoleInTeam != tables.TeamMemberRoleAdmin {
+		t.Fatalf("membership role got %q, want admin", member.RoleInTeam)
+	}
+	if got := store.invitationByToken("tok-reset").Status; got != tables.InvitationStatusAccepted {
+		t.Fatalf("invitation must be burned, got %q", got)
 	}
 }
 

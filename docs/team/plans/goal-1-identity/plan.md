@@ -126,13 +126,13 @@
 
 ### Phase 1：邀请 / 重置密码接受页 `/invite/$token`（P0）
 
-- [ ] 1.1 后端：`publicInvitationView` 增补 `team_name`（通过 `ConfigStore.GetTeam` 解析，保持 `token` / `created_by_user_id` 不泄露），补 handler 测试覆盖「正常邀请 / 过期 / 已使用 / 已撤销」响应
-- [ ] 1.2 后端：确认既有用户（重置密码场景）通过 `AcceptInvitationTx` 接受后可正常更新密码与成员关系；补齐/确认对应 handler 测试（当前已有逻辑，避免回归）
-- [ ] 1.3 前端：新增公共路由 `ui/app/invite/$token/{layout,page,views}`，使用与 `/login` 一致的独立壳（I18nProvider / ThemeProvider / ReduxProvider / NuqsAdapter / branding / 语言与主题切换），**不得套 `ClientLayout`**
-- [ ] 1.4 前端：`invitationsApi` 暴露 `getInvitationByToken` 查询与 `acceptInvitation` 变更；页面覆盖 loading / 可接受 / 410（过期·已用·撤销统一文案 + 具体原因尽可能区分）/ 成功（引导去 `/member` 登录）/ 网络错误态
-- [ ] 1.5 前端：接受表单用 react-hook-form + zod v4（`ui/lib/types/schemas.ts` 新增 schema：密码强度/确认一致/display_name 可选），错误行内展示；所有交互元素加 `data-testid`（`invite-accept-form` 等）
-- [ ] 1.6 i18n：`en/`、`zh-CN/` 同时新增邀请接受页文案（放 `governance-ui` 命名空间，`inviteAccept.*`），跑 `npm run i18n:check`
-- [ ] 1.7 回归：确认 `ui/app/routeTree.gen.ts` 构建后包含 `/invite/$token` 路由；保留 `/login`、`/member` 现有登录/会话行为不受影响
+- [x] 1.1 后端：`publicInvitationView` 增补 `team_name`（通过 `ConfigStore.GetTeam` 解析，保持 `token` / `created_by_user_id` 不泄露），补 handler 测试覆盖「正常邀请 / 过期 / 已使用 / 已撤销」响应
+- [x] 1.2 后端：确认既有用户（重置密码场景）通过 `AcceptInvitationTx` 接受后可正常更新密码与成员关系；补齐/确认对应 handler 测试（当前已有逻辑，避免回归）
+- [x] 1.3 前端：新增公共路由 `ui/app/invite/$token/{layout,page,views}`，使用与 `/login` 一致的独立壳（I18nProvider / ThemeProvider / ReduxProvider / NuqsAdapter / branding / 语言与主题切换），**不得套 `ClientLayout`**
+- [x] 1.4 前端：`invitationsApi` 暴露 `getInvitationByToken` 查询与 `acceptInvitation` 变更；页面覆盖 loading / 可接受 / 410（过期·已用·撤销统一文案 + 具体原因尽可能区分）/ 成功（引导去 `/member` 登录）/ 网络错误态
+- [x] 1.5 前端：接受表单用 react-hook-form + zod v4（`ui/lib/types/schemas.ts` 新增 schema：密码强度/确认一致/display_name 可选），错误行内展示；所有交互元素加 `data-testid`（`invite-accept-form` 等）
+- [x] 1.6 i18n：`en/`、`zh-CN/` 同时新增邀请接受页文案（放 `governance-ui` 命名空间，`inviteAccept.*`），跑 `npm run i18n:check`
+- [x] 1.7 回归：确认 `ui/app/routeTree.gen.ts` 构建后包含 `/invite/$token` 路由；保留 `/login`、`/member` 现有登录/会话行为不受影响
 
 **涉及文件**：
 - `transports/celer-route-http/handlers/invitations.go`、`transports/celer-route-http/handlers/invitations_test.go`

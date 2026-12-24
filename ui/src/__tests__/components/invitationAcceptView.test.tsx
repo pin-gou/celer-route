@@ -1,0 +1,160 @@
+// @vitest-environment jsdom
+//
+// Covers the /invite/$token accept page states: loading, acceptable form,
+// terminal failure states (expired / used / revoked), network error, and the
+// post-accept success screen that routes the member to /member.
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+
+const mocks = vi.hoisted(() => ({
+	queryState: {
+		data: undefined as unknown,
+		isLoading: false,
+		isFetching: false,
+		isError: false,
+		error: undefined as unknown,
+		refetch: vi.fn(),
+	},
+	accept: vi.fn(),
+}));
+
+vi.mock("@/lib/store/apis", () => ({
+	useGetInvitationByTokenQuery: () => mocks.queryState,
+	useAcceptInvitationMutation: () => [mocks.accept, { isLoading: false }],
+	getErrorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
+}));
+
+vi.mock("@/lib/hooks/useBranding", () => ({
+	useBranding: () => ({ logoSrc: "/logo.svg", logoAlt: "logo" }),
+}));
+
+vi.mock("next-themes", () => ({
+	useTheme: () => ({ resolvedTheme: "light" }),
+}));
+
+vi.mock("@/components/themeToggle", () => ({
+	ThemeToggle: () => <span data-testid="theme-toggle" />,
+}));
+
+vi.mock("@/components/LanguageSwitcher/LanguageSwitcher", () => ({
+	LanguageSwitcher: () => <span data-testid="language-switcher" />,
+}));
+
+vi.mock("react-i18next", () => ({
+	initReactI18next: { type: "3rdParty", init: () => {} },
+	useTranslation: () => ({
+		t: (key: string) => key,
+		i18n: { language: "en", options: { ns: [] }, services: {} },
+	}),
+	Trans: ({ children }: { children: ReactNode }) => children,
+}));
+
+import InvitationAcceptView from "@/app/invite/$token/views/invitationAcceptView";
+
+const pendingInvitation = {
+	invitation: {
+		team_id: "team-1",
+		team_name: "Platform Engineering",
+		role_in_team: "member",
+		status: "pending",
+		expires_at: "2026-12-31T12:00:00Z",
+	},
+	usable: true,
+};
+
+describe("InvitationAcceptView", () => {
+	beforeEach(() => {
+		mocks.accept.mockReset();
+		mocks.queryState = {
+			data: undefined,
+			isLoading: false,
+			isFetching: false,
+			isError: false,
+			error: undefined,
+			refetch: vi.fn(),
+		};
+	});
+
+	it("renders the loading state while the invitation is fetched", () => {
+		mocks.queryState.isLoading = true;
+		render(<InvitationAcceptView token="tok-1" />);
+		expect(screen.getByTestId("invite-accept-loading")).toBeTruthy();
+	});
+
+	it("renders team/role/expiry and the accept form for a usable invitation", () => {
+		mocks.queryState.data = pendingInvitation;
+		render(<InvitationAcceptView token="tok-1" />);
+		expect(screen.getByTestId("invite-accept-form")).toBeTruthy();
+		expect(screen.getByTestId("invite-accept-team-name").textContent).toBe("Platform Engineering");
+		expect(screen.getByTestId("invite-accept-role").textContent).toBe("teams.role_member");
+		expect(screen.getByTestId("invite-accept-expires-at")).toBeTruthy();
+	});
+
+	it.each([
+		["expired", "inviteAccept.expiredTitle"],
+		["accepted", "inviteAccept.usedTitle"],
+		["revoked", "inviteAccept.revokedTitle"],
+	])("renders a readable failure state for %s invitations", (status, titleKey) => {
+		mocks.queryState.data = {
+			invitation: { ...pendingInvitation.invitation, status },
+			usable: false,
+		};
+		render(<InvitationAcceptView token="tok-1" />);
+		expect(screen.getByTestId("invite-accept-failure")).toBeTruthy();
+		expect(screen.getByTestId("invite-accept-failure-title").textContent).toBe(titleKey);
+		expect(screen.queryByTestId("invite-accept-form")).toBeNull();
+	});
+
+	it("renders the network error state with a retry action", () => {
+		mocks.queryState.isError = true;
+		mocks.queryState.error = { status: "FETCH_ERROR" };
+		render(<InvitationAcceptView token="tok-1" />);
+		expect(screen.getByTestId("invite-accept-network-error")).toBeTruthy();
+		fireEvent.click(screen.getByTestId("invite-accept-retry"));
+		expect(mocks.queryState.refetch).toHaveBeenCalledTimes(1);
+	});
+
+	it("renders the not-found failure state for a 404 lookup", () => {
+		mocks.queryState.isError = true;
+		mocks.queryState.error = { status: 404 };
+		render(<InvitationAcceptView token="tok-missing" />);
+		expect(screen.getByTestId("invite-accept-failure")).toBeTruthy();
+		expect(screen.getByTestId("invite-accept-failure-title").textContent).toBe("inviteAccept.notFoundTitle");
+	});
+
+	it("shows inline validation error when passwords do not match", async () => {
+		mocks.queryState.data = pendingInvitation;
+		render(<InvitationAcceptView token="tok-1" />);
+		fireEvent.change(screen.getByTestId("invite-accept-password"), { target: { value: "Password123" } });
+		fireEvent.change(screen.getByTestId("invite-accept-confirm-password"), { target: { value: "Password124" } });
+		fireEvent.click(screen.getByTestId("invite-accept-submit"));
+		await waitFor(() => {
+			const message = screen.getByTestId("invite-accept-confirm-password-error").textContent ?? "";
+			expect(message.length).toBeGreaterThan(0);
+			expect(message).not.toContain("inviteAccept.");
+		});
+		expect(mocks.accept).not.toHaveBeenCalled();
+	});
+
+	it("accepts a valid submission and guides the user to /member", async () => {
+		mocks.queryState.data = pendingInvitation;
+		mocks.accept.mockReturnValue({
+			unwrap: () => Promise.resolve({ message: "ok", team_id: "team-1", user: { email: "new@example.com" } }),
+		});
+		render(<InvitationAcceptView token="tok-1" />);
+		fireEvent.change(screen.getByTestId("invite-accept-display-name"), { target: { value: "New Member" } });
+		fireEvent.change(screen.getByTestId("invite-accept-password"), { target: { value: "Password123" } });
+		fireEvent.change(screen.getByTestId("invite-accept-confirm-password"), { target: { value: "Password123" } });
+		fireEvent.click(screen.getByTestId("invite-accept-submit"));
+		await waitFor(() => {
+			expect(screen.getByTestId("invite-accept-success")).toBeTruthy();
+		});
+		expect(mocks.accept).toHaveBeenCalledWith({
+			token: "tok-1",
+			body: { password: "Password123", display_name: "New Member" },
+		});
+		expect(screen.getByTestId("invite-accept-success").textContent).toContain("inviteAccept.successDescWithEmail");
+		expect(screen.getByTestId("invite-accept-go-member")).toBeTruthy();
+	});
+});

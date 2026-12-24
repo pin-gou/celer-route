@@ -1698,6 +1698,29 @@ export const budgetOverrideFormSchema = z
 		path: ["cycles"],
 	});
 
+// Invitation accept form schema (/invite/$token).
+// Password must be at least 8 characters and mix letters with digits; the
+// backend only rejects empty passwords, so the strength rule is a UI guardrail
+// that keeps reset-password and first-time-accept consistent.
+export const inviteAcceptFormSchema = z
+	.object({
+		display_name: z.string().trim().max(100, t("governance-ui:inviteAccept.errors.displayNameTooLong")).optional(),
+		password: z
+			.string()
+			.min(1, t("governance-ui:inviteAccept.errors.passwordRequired"))
+			.min(8, t("governance-ui:inviteAccept.errors.passwordTooShort"))
+			.refine((value) => /[A-Za-z]/.test(value) && /\d/.test(value), {
+				message: t("governance-ui:inviteAccept.errors.passwordWeak"),
+			}),
+		confirm_password: z.string().min(1, t("governance-ui:inviteAccept.errors.confirmPasswordRequired")),
+	})
+	.refine((data) => data.password === data.confirm_password, {
+		message: t("governance-ui:inviteAccept.errors.passwordMismatch"),
+		path: ["confirm_password"],
+	});
+
+export type InviteAcceptFormSchema = z.infer<typeof inviteAcceptFormSchema>;
+
 // Export type inference helpers
 export type SecretVar = z.infer<typeof secretVarSchema>;
 export type MCPClientUpdateSchema = z.infer<typeof mcpClientUpdateSchema>;

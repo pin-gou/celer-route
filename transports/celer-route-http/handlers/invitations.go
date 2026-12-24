@@ -474,8 +474,15 @@ func (h *InvitationHandler) getInvitationByToken(ctx *fasthttp.RequestCtx) {
 		inv.UpdatedAt = now
 		_ = h.store.UpdateInvitation(ctx, inv)
 	}
+	// Resolve the team name best-effort so the public accept page can show
+	// which team the invitee is joining without leaking admin-only fields.
+	// A missing/deleted team must not turn a readable invite into a 500.
+	teamName := ""
+	if team, terr := h.store.GetTeam(ctx, inv.TeamID); terr == nil && team != nil {
+		teamName = team.Name
+	}
 	SendJSON(ctx, map[string]any{
-		"invitation": publicInvitationView(inv),
+		"invitation": publicInvitationView(inv, teamName),
 		"usable":     inv.IsUsable(now),
 	})
 }
@@ -589,12 +596,15 @@ func invitationView(i *tables.TableInvitation) map[string]any {
 // publicInvitationView is the JSON shape returned by GET /api/invitations/:token
 // — token and creator id are deliberately omitted so a link that's
 // already been shared cannot be re-fetched to learn who created it.
-func publicInvitationView(i *tables.TableInvitation) map[string]any {
+// team_name is resolved by the caller from ConfigStore.GetTeam so the accept
+// page can render a human-readable team heading.
+func publicInvitationView(i *tables.TableInvitation, teamName string) map[string]any {
 	if i == nil {
 		return nil
 	}
 	return map[string]any{
 		"team_id":      i.TeamID,
+		"team_name":    teamName,
 		"role_in_team": i.RoleInTeam,
 		"status":       i.Status,
 		"expires_at":   i.ExpiresAt.UTC().Format(time.RFC3339),
