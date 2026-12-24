@@ -1202,6 +1202,7 @@ func TestTriggerMigrations_FreshDB(t *testing.T) {
 	}
 	assert.True(t, migrator.HasColumn(&tables.TableModelPricing{}, "is_deprecated"), "model pricing is_deprecated column should exist")
 	assert.True(t, migrator.HasColumn(&tables.TableModelPricing{}, "is_custom"), "model pricing is_custom column should exist")
+	assert.True(t, migrator.HasColumn(&tables.SessionsTable{}, "user_id"), "sessions.user_id column should exist")
 }
 
 func TestTriggerMigrations_Idempotent(t *testing.T) {
@@ -3049,6 +3050,49 @@ func TestMigrationAddBudgetResetConfigColumn_NonRollbackable(t *testing.T) {
 // scope_team_id: the column and its index are added to an existing
 // governance_virtual_keys table, re-running is a no-op, and the rollback branch
 // removes both.
+// TestMigrationAddSessionUserIDColumn covers the sessions.user_id upgrade
+// path: an existing sessions table without the column is extended in place,
+// legacy rows keep user_id NULL (admin + legacy member sessions must not
+// break), and replaying the migration is a no-op.
+func TestMigrationAddSessionUserIDColumn(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	// Reproduce a pre-migration sessions table (no user_id yet).
+	require.NoError(t, db.Exec(`CREATE TABLE sessions (
+		id integer PRIMARY KEY AUTOINCREMENT,
+		token text NOT NULL,
+		expires_at datetime NOT NULL,
+		created_at datetime NOT NULL,
+		updated_at datetime NOT NULL,
+		encryption_status varchar(20) DEFAULT 'plain_text',
+		token_hash varchar(64),
+		kind varchar(20) DEFAULT 'admin'
+	)`).Error)
+	now := time.Now().UTC().Format("2006-01-02 15:04:05")
+	require.NoError(t, db.Exec(
+		`INSERT INTO sessions (token, expires_at, created_at, updated_at, kind) VALUES (?, ?, ?, ?, ?)`,
+		"legacy-admin-token", now, now, now, tables.SessionKindAdmin,
+	).Error)
+	require.False(t, db.Migrator().HasColumn(&tables.SessionsTable{}, "user_id"),
+		"precondition: user_id must be absent to reproduce the upgrade path")
+
+	require.NoError(t, migrationAddSessionUserIDColumn(ctx, db, testMigrationLogger))
+	require.True(t, db.Migrator().HasColumn(&tables.SessionsTable{}, "user_id"),
+		"migration should add sessions.user_id")
+
+	// Existing row survives with a NULL user_id.
+	var userID *string
+	require.NoError(t, db.Table("sessions").Select("user_id").Where("token = ?", "legacy-admin-token").Scan(&userID).Error)
+	require.Nil(t, userID, "legacy session rows must keep user_id NULL")
+
+	// Idempotent re-run.
+	require.NoError(t, migrationAddSessionUserIDColumn(ctx, db, testMigrationLogger))
+}
+
 func TestMigrationAddScopeTeamIDToVirtualKeys(t *testing.T) {
 	db := setupTestDB(t)
 	ctx := context.Background()

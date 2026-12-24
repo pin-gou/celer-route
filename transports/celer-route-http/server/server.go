@@ -2646,6 +2646,12 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 		memberSessionHandler := handlers.NewMemberSessionHandler(s.Config.ConfigStore)
 		memberSessionHandler.RegisterRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
 
+		// Member self-service account: profile display name, password change,
+		// and sign-out-all-devices. Member middleware only, like the other
+		// member routes.
+		memberAccountHandler := handlers.NewMemberAccountHandler(s.Config.ConfigStore)
+		memberAccountHandler.RegisterRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
+
 		// Phase 2 — invitations (admin CRUD + public accept), key
 		// requests (member submit + admin decide), user management
 		// (admin CRUD + offboarding), member portal (member self-

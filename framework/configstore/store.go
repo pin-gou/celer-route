@@ -497,6 +497,10 @@ type ConfigStore interface {
 	GetSession(ctx context.Context, token string) (*tables.SessionsTable, error)
 	CreateSession(ctx context.Context, session *tables.SessionsTable) error
 	DeleteSession(ctx context.Context, token string) error
+	// DeleteMemberSessionsByUserID revokes every member-kind session row
+	// owned by userID (used by password change / sign-out-all-devices). Admin
+	// sessions and legacy member rows with user_id NULL are left untouched.
+	DeleteMemberSessionsByUserID(ctx context.Context, userID string) error
 	FlushSessions(ctx context.Context) error
 
 	// User CRUD (Phase 1 /temp/team — member-only login path).

@@ -101,6 +101,28 @@ func (f *fakeMemberConfigStore) DeleteSession(_ context.Context, token string) e
 	return nil
 }
 
+func (f *fakeMemberConfigStore) DeleteMemberSessionsByUserID(_ context.Context, userID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for token, s := range f.sessions {
+		if s.Kind == tables.SessionKindMember && s.UserID != nil && *s.UserID == userID {
+			delete(f.sessions, token)
+		}
+	}
+	return nil
+}
+
+func (f *fakeMemberConfigStore) UpdateUser(_ context.Context, user *tables.TableUser) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := user.BeforeSave(nil); err != nil {
+		return err
+	}
+	f.users[strings.ToLower(user.Email)] = user
+	f.usersByID[user.ID] = user
+	return nil
+}
+
 func (f *fakeMemberConfigStore) UpdateUserLastLoginAt(_ context.Context, id string, at time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -228,8 +250,12 @@ func TestMemberLoginHappyPath(t *testing.T) {
 	if random == "" {
 		t.Fatalf("encoded cookie should have a random half: %s", cookie)
 	}
-	if _, err := store.GetSession(ctx, random); err != nil {
+	sess, err := store.GetSession(ctx, random)
+	if err != nil {
 		t.Fatalf("session lookup failed: %v", err)
+	}
+	if sess == nil || sess.UserID == nil || *sess.UserID != "user-1" {
+		t.Fatalf("expected session user_id user-1, got %+v", sess)
 	}
 }
 

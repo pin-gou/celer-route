@@ -76,6 +76,27 @@ export interface MemberAuthStatusResponse {
 	auth_type: string;
 }
 
+// Member self-service account endpoints (Phase 6). Profile updates only
+// accept display_name — email/role/status are deliberately not editable by
+// the member. Password change and logout-all both revoke every member
+// session for the caller and clear the cookie server-side.
+export interface UpdateMemberProfileRequest {
+	display_name: string;
+}
+
+export interface UpdateMemberProfileResponse {
+	user: MemberUserView;
+}
+
+export interface ChangeMemberPasswordRequest {
+	current_password: string;
+	new_password: string;
+}
+
+export interface MemberAccountMessageResponse {
+	message: string;
+}
+
 // Phase-2 portal surfaces. Wire shape mirrors
 // transports/celer-route-http/handlers/memberportal.go exactly so the
 // member portal views can render against the live store without any
@@ -283,6 +304,40 @@ export const sessionApi = baseApi.injectEndpoints({
 			query: () => ({ url: "/member/me", method: "GET" }),
 			providesTags: ["MemberSession"],
 		}),
+		// PUT /api/member/me — update the signed-in member's display_name.
+		// MemberSession is invalidated so /member/me (and the shell header)
+		// refresh immediately.
+		updateMemberProfile: builder.mutation<UpdateMemberProfileResponse, UpdateMemberProfileRequest>({
+			query: (body) => ({ url: "/member/me", method: "PUT", body }),
+			invalidatesTags: ["MemberSession"],
+		}),
+		// POST /api/member/me/password — verifies current_password, changes
+		// the hash, revokes all member sessions and clears the cookie. Cache
+		// is reset because the caller must sign in again.
+		changeMemberPassword: builder.mutation<MemberAccountMessageResponse, ChangeMemberPasswordRequest>({
+			query: (body) => ({ url: "/member/me/password", method: "POST", body }),
+			async onQueryStarted(_arg, { dispatch, queryFulfilled }) {
+				try {
+					await queryFulfilled;
+				} catch {
+					return;
+				}
+				dispatch(baseApi.util.resetApiState());
+			},
+		}),
+		// POST /api/member/me/logout-all — revoke every member session for
+		// the caller across devices and clear the cookie.
+		memberLogoutAll: builder.mutation<MemberAccountMessageResponse, void>({
+			query: () => ({ url: "/member/me/logout-all", method: "POST" }),
+			async onQueryStarted(_arg, { dispatch, queryFulfilled }) {
+				try {
+					await queryFulfilled;
+				} catch {
+					return;
+				}
+				dispatch(baseApi.util.resetApiState());
+			},
+		}),
 		memberJoinableTeams: builder.query<MemberJoinableTeamsResponse, void>({
 			query: () => ({ url: "/member/teams", method: "GET" }),
 			providesTags: ["MemberSession"],
@@ -343,6 +398,9 @@ export const {
 	useMemberLoginMutation,
 	useMemberLogoutMutation,
 	useMemberMeQuery,
+	useUpdateMemberProfileMutation,
+	useChangeMemberPasswordMutation,
+	useMemberLogoutAllMutation,
 	useMemberJoinableTeamsQuery,
 	useMemberVirtualKeysQuery,
 	useCreateMemberVirtualKeyMutation,

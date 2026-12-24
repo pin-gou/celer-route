@@ -1721,6 +1721,37 @@ export const inviteAcceptFormSchema = z
 
 export type InviteAcceptFormSchema = z.infer<typeof inviteAcceptFormSchema>;
 
+// ── Member self-service account settings (Phase 6) ────────────────────────
+
+export const memberProfileFormSchema = z.object({
+	display_name: z
+		.string()
+		.trim()
+		.min(1, t("governance-ui:memberSettings.errors.displayNameRequired"))
+		.max(100, t("governance-ui:memberSettings.errors.displayNameTooLong")),
+});
+
+export type MemberProfileFormSchema = z.infer<typeof memberProfileFormSchema>;
+
+export const memberPasswordFormSchema = z
+	.object({
+		current_password: z.string().min(1, t("governance-ui:memberSettings.errors.currentPasswordRequired")),
+		new_password: z
+			.string()
+			.min(1, t("governance-ui:memberSettings.errors.newPasswordRequired"))
+			.min(8, t("governance-ui:memberSettings.errors.newPasswordTooShort"))
+			.refine((value) => /[A-Za-z]/.test(value) && /\d/.test(value), {
+				message: t("governance-ui:memberSettings.errors.newPasswordWeak"),
+			}),
+		confirm_password: z.string().min(1, t("governance-ui:memberSettings.errors.confirmPasswordRequired")),
+	})
+	.refine((data) => data.new_password === data.confirm_password, {
+		message: t("governance-ui:memberSettings.errors.passwordMismatch"),
+		path: ["confirm_password"],
+	});
+
+export type MemberPasswordFormSchema = z.infer<typeof memberPasswordFormSchema>;
+
 // ── Key request forms (member apply sheets + admin decision dialog) ──────
 
 const parsePositiveAmount = (value: string | undefined): number | null => {

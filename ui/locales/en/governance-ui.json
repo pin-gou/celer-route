@@ -395,7 +395,8 @@
 				"keys": "My keys",
 				"usage": "Usage",
 				"setupGuide": "Setup guide",
-				"requests": "My requests"
+				"requests": "My requests",
+				"settings": "Account settings"
 			},
 			"welcome": "Welcome, {{name}}",
 			"signOut": "Sign out",
@@ -811,6 +812,59 @@
 		"kind_extend_quota": "Extend quota",
 		"kind_add_vk": "New API key",
 		"kind_unknown": "Unknown"
+	},
+	"memberSettings": {
+		"title": "Account settings",
+		"subtitle": "Manage your profile, password, and signed-in devices.",
+		"profile": {
+			"title": "Profile",
+			"description": "How your name appears in the member portal.",
+			"email": "Email",
+			"emailHint": "Email cannot be changed here. Contact a team admin if it needs updating.",
+			"displayName": "Display name",
+			"displayNamePlaceholder": "Your display name",
+			"save": "Save changes",
+			"saving": "Saving…",
+			"saved": "Profile updated."
+		},
+		"password": {
+			"title": "Change password",
+			"description": "Enter your current password and choose a new one.",
+			"current": "Current password",
+			"currentPlaceholder": "Enter your current password",
+			"new": "New password",
+			"newPlaceholder": "At least 8 characters, with letters and numbers",
+			"newHint": "Use at least 8 characters, including letters and numbers.",
+			"confirm": "Confirm new password",
+			"confirmPlaceholder": "Re-enter your new password",
+			"show": "Show password",
+			"hide": "Hide password",
+			"submit": "Update password",
+			"submitting": "Updating password…",
+			"changed": "Password updated. Please sign in again.",
+			"note": "Changing your password signs you out on every device."
+		},
+		"logoutAll": {
+			"title": "Sign out of all devices",
+			"description": "End every member session for your account, including this browser.",
+			"action": "Sign out of all devices",
+			"confirmTitle": "Sign out of all devices?",
+			"confirmDescription": "You will be signed out everywhere, including this browser, and will need to sign in again.",
+			"cancel": "Cancel",
+			"confirm": "Sign out of all devices",
+			"confirming": "Signing out…",
+			"success": "You have been signed out on all devices."
+		},
+		"errors": {
+			"displayNameRequired": "Display name is required.",
+			"displayNameTooLong": "Display name must be 100 characters or fewer.",
+			"currentPasswordRequired": "Current password is required.",
+			"newPasswordRequired": "New password is required.",
+			"newPasswordTooShort": "New password must be at least 8 characters.",
+			"newPasswordWeak": "New password must include both letters and numbers.",
+			"confirmPasswordRequired": "Please confirm your new password.",
+			"passwordMismatch": "New passwords do not match."
+		}
 	},
 	"keyRequestsAdmin": {
 		"title": "Key requests",

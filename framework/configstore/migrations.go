@@ -287,6 +287,7 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"add_provider_config_budget_rate_limit"}, run: migrationAddProviderConfigBudgetRateLimit},
 	{IDs: []string{"add_sessions_table"}, run: migrationAddSessionsTable},
 	{IDs: []string{"add_session_kind_column"}, run: migrationAddSessionKindColumn},
+	{IDs: []string{"add_session_user_id_column"}, run: migrationAddSessionUserIDColumn},
 	{IDs: []string{"add_headers_json_column_into_mcp_client"}, run: migrationAddHeadersJSONColumnIntoMCPClient},
 	{IDs: []string{"add_disable_content_logging_column"}, run: migrationAddDisableContentLoggingColumn},
 	{IDs: []string{"add_mcp_client_id_column"}, run: migrationAddMCPClientIDColumn},
@@ -1878,6 +1879,38 @@ func migrationAddSessionKindColumn(ctx context.Context, db *gorm.DB, logger sche
 	err := m.Migrate()
 	if err != nil {
 		return fmt.Errorf("error while running add session kind column migration: %s", err.Error())
+	}
+	return nil
+}
+
+// migrationAddSessionUserIDColumn adds the nullable user_id column to the
+// sessions table so member sessions can be revoked per user. Existing rows
+// (admin sessions and legacy member sessions) keep NULL and are unaffected;
+// legacy member sessions still expire naturally within the 30-day lifetime.
+func migrationAddSessionUserIDColumn(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_session_user_id_column"
+	logger.Info("[configstore] starting migration %s", migrationName)
+	defer logger.Info("[configstore] finished migration %s", migrationName)
+	m := migrator.New(db, migrator.DefaultOptions, []*migrator.Migration{{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			if err := addColumnIfNotExists(tx, logger, &tables.SessionsTable{}, "user_id"); err != nil {
+				return err
+			}
+			return nil
+		},
+		Rollback: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			if err := dropColumnIfExists(tx, logger, &tables.SessionsTable{}, "user_id"); err != nil {
+				return err
+			}
+			return nil
+		},
+	}})
+	err := m.Migrate()
+	if err != nil {
+		return fmt.Errorf("error while running add session user id column migration: %s", err.Error())
 	}
 	return nil
 }

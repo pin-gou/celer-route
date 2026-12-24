@@ -6436,6 +6436,20 @@ func (s *RDBConfigStore) DeleteSession(ctx context.Context, token string) error 
 	return nil
 }
 
+// DeleteMemberSessionsByUserID revokes every member-kind session row owned
+// by userID. The kind filter keeps admin sessions untouched even if an admin
+// row ever carried a user_id, and legacy member rows minted before
+// sessions.user_id existed (user_id NULL) cannot be matched here — they are
+// left to expire naturally within the 30-day session lifetime.
+func (s *RDBConfigStore) DeleteMemberSessionsByUserID(ctx context.Context, userID string) error {
+	if userID == "" {
+		return nil
+	}
+	return s.DB().WithContext(ctx).
+		Where("kind = ? AND user_id = ?", tables.SessionKindMember, userID).
+		Delete(&tables.SessionsTable{}).Error
+}
+
 // FlushSessions flushes all sessions from the database.
 func (s *RDBConfigStore) FlushSessions(ctx context.Context) error {
 	return s.DB().WithContext(ctx).Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&tables.SessionsTable{}).Error

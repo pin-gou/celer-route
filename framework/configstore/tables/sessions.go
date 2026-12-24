@@ -30,6 +30,12 @@ type SessionsTable struct {
 	EncryptionStatus string    `gorm:"type:varchar(20);default:'plain_text'" json:"-"`
 	TokenHash        string    `gorm:"type:varchar(64);index:idx_session_token_hash,unique" json:"-"`
 	Kind             string    `gorm:"type:varchar(20);default:'admin';index" json:"-"`
+	// UserID ties a member-kind session row to the user who owns it so
+	// "change password" / "sign out of all devices" can revoke every session
+	// for that member. It is nullable: admin sessions leave it NULL, and
+	// member sessions minted before this column existed also stay NULL until
+	// they expire naturally (30-day lifetime).
+	UserID *string `gorm:"type:varchar(255);index" json:"-"`
 }
 
 // TableName sets the table name for each model

@@ -302,16 +302,16 @@
 
 ### Phase 6：成员自助账户管理——改密码 / 改资料 / 退出所有设备（P1）
 
-- [ ] 6.1 存储：`sessions` 表新增可空 `user_id` 列（`framework/configstore/tables/sessions.go`），迁移器新增 `add_session_user_id_column`（SQLite + Postgres 双路径，按现有 add_*_column 模式）；补迁移测试
-- [ ] 6.2 后端：成员登录创建 session 时写入 `UserID = user.ID`（`member_session.go`）；新增 store 方法 `DeleteMemberSessionsByUserID(ctx, userID)`（仅删 `kind=member AND user_id=?`）
-- [ ] 6.3 后端：新增 `handlers/memberaccount.go`（+ `memberaccount_test.go`，接入 `MemberAuthMiddleware`）：
+- [x] 6.1 存储：`sessions` 表新增可空 `user_id` 列（`framework/configstore/tables/sessions.go`），迁移器新增 `add_session_user_id_column`（SQLite + Postgres 双路径，按现有 add_*_column 模式）；补迁移测试
+- [x] 6.2 后端：成员登录创建 session 时写入 `UserID = user.ID`（`member_session.go`）；新增 store 方法 `DeleteMemberSessionsByUserID(ctx, userID)`（仅删 `kind=member AND user_id=?`）
+- [x] 6.3 后端：新增 `handlers/memberaccount.go`（+ `memberaccount_test.go`，接入 `MemberAuthMiddleware`）：
   - `PUT /api/member/me` 更新 `display_name`（trim + 非空校验；空值返回 400）
   - `POST /api/member/me/password`：校验 `current_password`（bcrypt），hash 新密码，更新用户，删除该用户所有 member session（含 legacy 无法按 user_id 匹配的最长 30 天自然过期，写明注释），清 cookie 返回 200（前端引导重新登录）
   - `POST /api/member/me/logout-all`：删除该用户所有 `kind=member` 且 `user_id=me` 的 session，清 cookie
   - 补鉴权边界测试：admin session 不可调用；跨用户不可影响他人会话
-- [ ] 6.4 前端：新增 `ui/app/member/settings/{layout,page,views}`（资料表单、修改密码表单、退出所有设备危险确认）；全部用 react-hook-form + zod v4 + 行内错误；`MemberShell` 导航加入「账号设置」；`sessionApi` 增加对应 hooks，成功后清缓存/跳转
-- [ ] 6.5 i18n：`en/`、`zh-CN/` 文案补齐；`npm run i18n:check`
-- [ ] 6.6 单测：成员设置页表单校验/确认流程补 vitest 用例（至少覆盖密码不一致与确认弹窗）
+- [x] 6.4 前端：新增 `ui/app/member/settings/{layout,page,views}`（资料表单、修改密码表单、退出所有设备危险确认）；全部用 react-hook-form + zod v4 + 行内错误；`MemberShell` 导航加入「账号设置」；`sessionApi` 增加对应 hooks，成功后清缓存/跳转
+- [x] 6.5 i18n：`en/`、`zh-CN/` 文案补齐；`npm run i18n:check`
+- [x] 6.6 单测：成员设置页表单校验/确认流程补 vitest 用例（至少覆盖密码不一致与确认弹窗）
 
 **涉及文件**：
 - `framework/configstore/tables/sessions.go`、`framework/configstore/migrations.go`、`framework/configstore/migrations_test.go`、`framework/configstore/store.go`、`framework/configstore/rdb.go`

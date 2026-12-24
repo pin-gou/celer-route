@@ -395,7 +395,8 @@
 				"keys": "我的密钥",
 				"usage": "用量",
 				"setupGuide": "接入指引",
-				"requests": "我的申请"
+				"requests": "我的申请",
+				"settings": "账号设置"
 			},
 			"welcome": "欢迎，{{name}}",
 			"signOut": "退出登录",
@@ -811,6 +812,59 @@
 		"kind_extend_quota": "提升额度",
 		"kind_add_vk": "新建 API 密钥",
 		"kind_unknown": "未知"
+	},
+	"memberSettings": {
+		"title": "账号设置",
+		"subtitle": "管理个人资料、密码和已登录设备。",
+		"profile": {
+			"title": "个人资料",
+			"description": "成员门户中显示的名称。",
+			"email": "邮箱",
+			"emailHint": "邮箱无法在此修改，如需变更请联系团队管理员。",
+			"displayName": "显示名称",
+			"displayNamePlaceholder": "请输入显示名称",
+			"save": "保存更改",
+			"saving": "保存中…",
+			"saved": "资料已更新。"
+		},
+		"password": {
+			"title": "修改密码",
+			"description": "输入当前密码并设置新密码。",
+			"current": "当前密码",
+			"currentPlaceholder": "请输入当前密码",
+			"new": "新密码",
+			"newPlaceholder": "至少 8 位，包含字母和数字",
+			"newHint": "至少 8 个字符，并同时包含字母与数字。",
+			"confirm": "确认新密码",
+			"confirmPlaceholder": "再次输入新密码",
+			"show": "显示密码",
+			"hide": "隐藏密码",
+			"submit": "更新密码",
+			"submitting": "正在更新密码…",
+			"changed": "密码已更新，请重新登录。",
+			"note": "修改密码后，所有设备上的会话都将失效。"
+		},
+		"logoutAll": {
+			"title": "退出所有设备",
+			"description": "结束该账号的所有成员会话，包括当前浏览器。",
+			"action": "退出所有设备",
+			"confirmTitle": "确认退出所有设备？",
+			"confirmDescription": "您将在所有设备（包括当前浏览器）上退出登录，之后需要重新登录。",
+			"cancel": "取消",
+			"confirm": "退出所有设备",
+			"confirming": "正在退出…",
+			"success": "已在所有设备上退出登录。"
+		},
+		"errors": {
+			"displayNameRequired": "显示名称为必填项。",
+			"displayNameTooLong": "显示名称不能超过 100 个字符。",
+			"currentPasswordRequired": "当前密码为必填项。",
+			"newPasswordRequired": "新密码为必填项。",
+			"newPasswordTooShort": "新密码至少需要 8 个字符。",
+			"newPasswordWeak": "新密码必须同时包含字母和数字。",
+			"confirmPasswordRequired": "请确认新密码。",
+			"passwordMismatch": "两次输入的新密码不一致。"
+		}
 	},
 	"keyRequestsAdmin": {
 		"title": "成员申请",

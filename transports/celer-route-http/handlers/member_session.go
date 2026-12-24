@@ -102,12 +102,14 @@ func (h *MemberSessionHandler) login(ctx *fasthttp.RequestCtx) {
 	// cookie; on each request the middleware extracts the user_id half
 	// without hitting the DB.
 	random := uuid.New().String()
+	memberUserID := user.ID
 	session := &tables.SessionsTable{
 		Token:     random,
 		ExpiresAt: time.Now().Add(memberSessionLifetime),
 		CreatedAt: time.Now(),
 		UpdatedAt: time.Now(),
 		Kind:      tables.SessionKindMember,
+		UserID:    &memberUserID,
 	}
 	if err := h.store.CreateSession(ctx, session); err != nil {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to create session: %v", err))

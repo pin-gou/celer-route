@@ -1251,6 +1251,10 @@ func (m *MockConfigStore) DeleteSession(ctx context.Context, token string) error
 	return nil
 }
 
+func (m *MockConfigStore) DeleteMemberSessionsByUserID(ctx context.Context, userID string) error {
+	return nil
+}
+
 // Phase 1 /temp/team — user + team-member CRUD stubs. Real tests in
 // transports/celer-route-http/handlers/member_auth_test.go exercise these
 // via a focused fake; this mock just satisfies the interface so other
