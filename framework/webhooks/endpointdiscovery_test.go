@@ -44,6 +44,34 @@ func TestEndpointIDsForEventFiltersBySubscription(t *testing.T) {
 		"only endpoints subscribing to the event may be returned")
 }
 
+func TestEndpointIDsForEventMatchesAlertSubscriptions(t *testing.T) {
+	r := newFakeResolver(
+		endpointFor("wh-threshold", false, tables.WebhookEventAlertBudgetThreshold),
+		endpointFor("wh-spend", false, tables.WebhookEventAlertSpendRate),
+		endpointFor("wh-error", false, tables.WebhookEventAlertErrorRate),
+		endpointFor("wh-budget", false, tables.WebhookEventBudgetExceeded),
+		endpointFor("wh-unsubscribed", false, tables.WebhookEventAsyncJobCompleted),
+		endpointFor("wh-disabled", true, tables.WebhookEventAlertBudgetThreshold, tables.WebhookEventAlertSpendRate, tables.WebhookEventAlertErrorRate, tables.WebhookEventBudgetExceeded),
+	)
+	d := discoveryDispatcher(r)
+
+	cases := []struct {
+		event tables.WebhookEvent
+		want  []string
+	}{
+		{tables.WebhookEventAlertBudgetThreshold, []string{"wh-threshold"}},
+		{tables.WebhookEventAlertSpendRate, []string{"wh-spend"}},
+		{tables.WebhookEventAlertErrorRate, []string{"wh-error"}},
+		{tables.WebhookEventBudgetExceeded, []string{"wh-budget"}},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.event), func(t *testing.T) {
+			assert.Equal(t, tc.want, d.EndpointIDsForEvent(tc.event),
+				"only enabled endpoints subscribed to %s may be discovered", tc.event)
+		})
+	}
+}
+
 func TestEndpointIDsForEventSkipsDisabled(t *testing.T) {
 	r := newFakeResolver(
 		endpointFor("wh-on", false, tables.WebhookEventBudgetExceeded),

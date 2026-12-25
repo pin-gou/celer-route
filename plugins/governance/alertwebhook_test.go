@@ -299,3 +299,105 @@ func TestEnqueueBudgetExceededSurvivesInsertFailure(t *testing.T) {
 	})
 	assert.Equal(t, 0, queue.jobCount())
 }
+
+// TestEnqueueBudgetExceededFailedEnqueueDoesNotConsumeCooldown ensures a
+// failed enqueue (no delivery queued) rolls back the dedupe reservation so
+// the next 402 can retry instead of being silenced for the whole window.
+func TestEnqueueBudgetExceededFailedEnqueueDoesNotConsumeCooldown(t *testing.T) {
+	store := newFakeAlertStore()
+	queue := &fakeWebhookQueue{failInsert: true}
+	resolver := newFakeEndpointResolver(
+		subscribedEndpoint("wh-budget", tables.WebhookEventBudgetExceeded),
+	)
+	eval := NewAlertEvaluator(store, noopLogger{}, newStoppedDispatcher(t, queue, resolver))
+	budget := exceededBudget("budget-1", 100, 100)
+
+	eval.EnqueueBudgetExceeded(context.Background(), budget)
+	assert.Equal(t, 0, queue.jobCount())
+
+	queue.mu.Lock()
+	queue.failInsert = false
+	queue.mu.Unlock()
+	eval.EnqueueBudgetExceeded(context.Background(), budget)
+	assert.Equal(t, 1, queue.jobCount(), "a failed enqueue must not consume the cooldown slot")
+}
+
+// TestEnqueueBudgetExceededCooldownDedupesSameBudget pins S1: every 402
+// request used to enqueue another budget.exceeded webhook, so a sustained
+// over-budget workload flooded subscribed receivers. The same
+// (scope_type, scope_id, budget_id) must notify at most once per cooldown
+// window, then notify again once the window has elapsed.
+func TestEnqueueBudgetExceededCooldownDedupesSameBudget(t *testing.T) {
+	store := newFakeAlertStore()
+	queue := &fakeWebhookQueue{}
+	resolver := newFakeEndpointResolver(
+		subscribedEndpoint("wh-budget", tables.WebhookEventBudgetExceeded),
+	)
+	eval := NewAlertEvaluator(store, noopLogger{}, newStoppedDispatcher(t, queue, resolver))
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	eval.now = func() time.Time { return now }
+	budget := exceededBudget("budget-1", 100, 100)
+
+	eval.EnqueueBudgetExceeded(context.Background(), budget)
+	eval.EnqueueBudgetExceeded(context.Background(), budget)
+	eval.EnqueueBudgetExceeded(context.Background(), budget)
+	assert.Equal(t, 1, queue.jobCount(), "repeated 402s within the cooldown must enqueue once")
+
+	now = now.Add(time.Hour - time.Minute)
+	eval.EnqueueBudgetExceeded(context.Background(), budget)
+	assert.Equal(t, 1, queue.jobCount(), "still inside the cooldown window")
+
+	now = now.Add(2 * time.Minute)
+	eval.EnqueueBudgetExceeded(context.Background(), budget)
+	assert.Equal(t, 2, queue.jobCount(), "cooldown expiry must allow notifying again")
+}
+
+// TestEnqueueBudgetExceededCooldownIsPerBudget pins the dedupe key scope:
+// two different budgets under the same scope must not silence each other,
+// and the same budget id under a different scope is also independent.
+func TestEnqueueBudgetExceededCooldownIsPerBudget(t *testing.T) {
+	store := newFakeAlertStore()
+	queue := &fakeWebhookQueue{}
+	resolver := newFakeEndpointResolver(
+		subscribedEndpoint("wh-budget", tables.WebhookEventBudgetExceeded),
+	)
+	eval := NewAlertEvaluator(store, noopLogger{}, newStoppedDispatcher(t, queue, resolver))
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	eval.now = func() time.Time { return now }
+
+	eval.EnqueueBudgetExceeded(context.Background(), exceededBudget("budget-1", 100, 100))
+	eval.EnqueueBudgetExceeded(context.Background(), exceededBudget("budget-2", 100, 100))
+
+	otherTeam := "t2"
+	eval.EnqueueBudgetExceeded(context.Background(), &tables.TableBudget{
+		ID:           "budget-1",
+		TeamID:       &otherTeam,
+		MaxLimit:     100,
+		CurrentUsage: 100,
+	})
+
+	assert.Equal(t, 3, queue.jobCount(), "different budgets and scopes must not share a cooldown entry")
+}
+
+// TestEnqueueBudgetExceededCooldownConcurrent ensures the dedupe check is
+// atomic under concurrent 402s so only one goroutine can enqueue the
+// notification for a given budget.
+func TestEnqueueBudgetExceededCooldownConcurrent(t *testing.T) {
+	store := newFakeAlertStore()
+	queue := &fakeWebhookQueue{}
+	resolver := newFakeEndpointResolver(
+		subscribedEndpoint("wh-budget", tables.WebhookEventBudgetExceeded),
+	)
+	eval := NewAlertEvaluator(store, noopLogger{}, newStoppedDispatcher(t, queue, resolver))
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			eval.EnqueueBudgetExceeded(context.Background(), exceededBudget("budget-1", 100, 100))
+		}()
+	}
+	wg.Wait()
+	assert.Equal(t, 1, queue.jobCount(), "concurrent 402s must still enqueue exactly once")
+}

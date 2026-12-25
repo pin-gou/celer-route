@@ -3,6 +3,7 @@ package governance
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/pin-gou/celer-route/core/schemas"
@@ -28,7 +29,20 @@ type AlertEvaluator struct {
 	logger     schemas.Logger
 	dispatcher *webhooks.Dispatcher
 	now        func() time.Time
+
+	// Hard-threshold (402) notifications have no alert rule to borrow a
+	// cooldown from, so they use an in-process TTL map keyed by
+	// (scope_type, scope_id, budget_id). It mirrors the 60-minute default
+	// rule cooldown without adding a config field or a database table.
+	budgetExceededMu       sync.Mutex
+	budgetExceededAt       map[string]time.Time
+	budgetExceededPrunedAt time.Time
 }
+
+// budgetExceededCooldown is the default hard-threshold dedupe window. It
+// matches TableAlertRule's default 60-minute cooldown so a sustained 402
+// storm produces one notification per window instead of one per request.
+const budgetExceededCooldown = 60 * time.Minute
 
 // AlertEvaluatorStore is the subset of configstore + dispatcher glue the
 // evaluator needs. Splitting it from configstore.ConfigStore keeps the
@@ -137,10 +151,64 @@ func (e *AlertEvaluator) EnqueueBudgetExceeded(ctx context.Context, budget *conf
 	if len(endpointIDs) == 0 {
 		return
 	}
+	scopeType := scopeTypeForBudget(budget)
+	scopeID := scopeIDForBudget(budget)
+	key := budgetExceededKey(scopeType, scopeID, budget.ID)
+	now := e.now()
+	allowed, expiresAt := e.reserveBudgetExceeded(key, now)
+	if !allowed {
+		return
+	}
 	max := budget.EffectiveMaxLimit()
-	queued := e.dispatcher.EnqueueBudgetExceeded(ctx, scopeTypeForBudget(budget), scopeIDForBudget(budget), budget.CurrentUsage, max, endpointIDs)
-	if queued > 0 {
-		e.logger.Debug("alert: budget.exceeded queued to %d endpoint(s) for budget %s", queued, budget.ID)
+	queued := e.dispatcher.EnqueueBudgetExceeded(ctx, scopeType, scopeID, budget.CurrentUsage, max, endpointIDs)
+	if queued == 0 {
+		// Nothing was queued (transient insert failure, for example) — release
+		// the dedupe slot so the next 402 can retry instead of being silenced
+		// for the whole cooldown window.
+		e.releaseBudgetExceeded(key, expiresAt)
+		return
+	}
+	e.logger.Debug("alert: budget.exceeded queued to %d endpoint(s) for budget %s", queued, budget.ID)
+}
+
+func budgetExceededKey(scopeType, scopeID, budgetID string) string {
+	return scopeType + "\x00" + scopeID + "\x00" + budgetID
+}
+
+// reserveBudgetExceeded records a hard-threshold notification slot for key
+// if the previous one has expired. Safe for concurrent callers. Expired
+// entries are swept on the same cadence as the cooldown so the map stays
+// bounded by the number of budgets that exceeded within one window.
+func (e *AlertEvaluator) reserveBudgetExceeded(key string, now time.Time) (bool, time.Time) {
+	e.budgetExceededMu.Lock()
+	defer e.budgetExceededMu.Unlock()
+	if e.budgetExceededAt == nil {
+		e.budgetExceededAt = make(map[string]time.Time)
+	}
+	if e.budgetExceededPrunedAt.IsZero() || now.Sub(e.budgetExceededPrunedAt) >= budgetExceededCooldown {
+		for k, expiry := range e.budgetExceededAt {
+			if !now.Before(expiry) {
+				delete(e.budgetExceededAt, k)
+			}
+		}
+		e.budgetExceededPrunedAt = now
+	}
+	if expiry, ok := e.budgetExceededAt[key]; ok && now.Before(expiry) {
+		return false, expiry
+	}
+	expiry := now.Add(budgetExceededCooldown)
+	e.budgetExceededAt[key] = expiry
+	return true, expiry
+}
+
+// releaseBudgetExceeded rolls back reserveBudgetExceeded when the enqueue
+// produced no deliveries. It only deletes its own reservation so a concurrent
+// later reservation cannot be cleared.
+func (e *AlertEvaluator) releaseBudgetExceeded(key string, expiresAt time.Time) {
+	e.budgetExceededMu.Lock()
+	defer e.budgetExceededMu.Unlock()
+	if expiry, ok := e.budgetExceededAt[key]; ok && expiry.Equal(expiresAt) {
+		delete(e.budgetExceededAt, key)
 	}
 }
 

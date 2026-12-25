@@ -39,8 +39,9 @@ const (
 	// existing logs-dimension pipeline.
 	WebhookEventAlertErrorRate WebhookEvent = "alert.error_rate"
 	// WebhookEventBudgetExceeded fires when a request is hard-rejected at 402
-	// for hitting 100% budget usage. It is emitted asynchronously by the
-	// alert_notification_job so the 402 response is never gated on it.
+	// for hitting 100% budget usage. It is emitted by AlertEvaluator's hard
+	// threshold path (deduped per scope+budget cooldown) so the 402 response
+	// is never gated on alert I/O.
 	WebhookEventBudgetExceeded WebhookEvent = "budget.exceeded"
 )
 

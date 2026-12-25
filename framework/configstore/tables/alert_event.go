@@ -26,9 +26,7 @@ const (
 //
 // webhook_delivery_id is nullable: a soft-threshold event written via the
 // inline path has no per-channel delivery row at insert time (those are
-// produced lazily by the webhook enqueue + delivery worker), and a
-// budget.exceeded event emitted by the async job may or may not have one
-// depending on whether any channel succeeded.
+// produced lazily by the webhook enqueue + delivery worker).
 type TableAlertEvent struct {
 	ID                string     `gorm:"primaryKey;type:varchar(36)" json:"id"`
 	RuleID            string     `gorm:"type:varchar(36);not null;index:idx_alert_events_rule" json:"rule_id"`

@@ -193,15 +193,15 @@
 
 ### Phase 2：硬阈值去重、死路径清理与 Webhook 告警事件订阅配置面（P0 · S1 + R2 后端/schema）
 
-- [ ] 2.1 **red before green**：先补/改测试——
+- [x] 2.1 **red before green**：先补/改测试——
   - `plugins/governance` 测试：连续多次 `EnqueueBudgetExceeded`（同一 `(scope_type, scope_id, budget_id)`）在冷却窗内只入队一次/一次通知；冷却窗过期后可再次通知；不同 budget 互不影响；`dispatcher=nil` 或无人订阅时安全返回
   - `framework/webhooks` 测试：订阅 `alert.budget_threshold`/`alert.spend_rate`/`alert.error_rate`/`budget.exceeded` 的 endpoint 能被 `EndpointIDsForEvent`/dispatcher 命中，未订阅仍被过滤，disabled endpoint 不接收
   - 配置/schema 测试：`webhooks[].events` 新增事件值通过校验，旧值 `async_job.completed/failed` 仍有效；非法事件名仍拒绝
   - 确认死路径：检索 `EnqueueAlertNotification` / `AlertNotificationJob` 注册确认当前无调用点
-- [ ] 2.2 `plugins/governance/alert_evaluator.go`：为 `EnqueueBudgetExceeded` 增加按 `(scope_type, scope_id, budget_id)` 的冷却/去重（使用进程内带 TTL 的轻量 map 或复用现有缓存模式，时长取现有默认常量/规则冷却，不新增配置字段；需并发安全；带 `now` 注入便于测试）；不阻塞 402 响应；保留 `EndpointIDsForEvent` 发现与过滤一致性
-- [ ] 2.3 清理 `AlertNotificationJob` 死路径：从 `transports/celer-route-http/server/server.go` 移除未使用的 job 注册（或明确标注 dead path 并停止注册），`framework/sidekiq/jobs/alertnotificationjob.go` 标注为未使用/待删除（保留文件避免接口破坏或按最小改动删除无引用符号并同步测试）；同步 `framework/sidekiq/jobs` 相关测试确保注册表无悬空引用
-- [ ] 2.4 **配置面扩展（按 schema → handlers → docs）**：`transports/config.schema.json` 在 `webhooks[].events` 枚举（约 1363–1372 行）加入 `alert.budget_threshold`、`alert.spend_rate`、`alert.error_rate`、`budget.exceeded`；确认并补充配置加载/校验路径对事件值的校验与 `WebhookEvent.IsValid` 一致（handler/validator 若需更新在此步补齐，并补校验测试）；同步 `framework/configstore/tables/webhooks.go`（若已支持则仅加测试确认，不新增字段/表）
-- [ ] 2.5 补 `framework/webhooks` 与 `framework/sidekiq/jobs` 回归测试（dispatcher 订阅过滤、`budget.exceeded` payload 投递、dead job 清理后无引用）；确认 `budget.exceeded` 投递仍走既有签名/SSRF/队列/重试保护
+- [x] 2.2 `plugins/governance/alert_evaluator.go`：为 `EnqueueBudgetExceeded` 增加按 `(scope_type, scope_id, budget_id)` 的冷却/去重（使用进程内带 TTL 的轻量 map 或复用现有缓存模式，时长取现有默认常量/规则冷却，不新增配置字段；需并发安全；带 `now` 注入便于测试）；不阻塞 402 响应；保留 `EndpointIDsForEvent` 发现与过滤一致性
+- [x] 2.3 清理 `AlertNotificationJob` 死路径：从 `transports/celer-route-http/server/server.go` 移除未使用的 job 注册（或明确标注 dead path 并停止注册），`framework/sidekiq/jobs/alertnotificationjob.go` 标注为未使用/待删除（保留文件避免接口破坏或按最小改动删除无引用符号并同步测试）；同步 `framework/sidekiq/jobs` 相关测试确保注册表无悬空引用
+- [x] 2.4 **配置面扩展（按 schema → handlers → docs）**：`transports/config.schema.json` 在 `webhooks[].events` 枚举（约 1363–1372 行）加入 `alert.budget_threshold`、`alert.spend_rate`、`alert.error_rate`、`budget.exceeded`；确认并补充配置加载/校验路径对事件值的校验与 `WebhookEvent.IsValid` 一致（handler/validator 若需更新在此步补齐，并补校验测试）；同步 `framework/configstore/tables/webhooks.go`（若已支持则仅加测试确认，不新增字段/表）
+- [x] 2.5 补 `framework/webhooks` 与 `framework/sidekiq/jobs` 回归测试（dispatcher 订阅过滤、`budget.exceeded` payload 投递、dead job 清理后无引用）；确认 `budget.exceeded` 投递仍走既有签名/SSRF/队列/重试保护
 
 **涉及文件**：
 - `plugins/governance/alert_evaluator.go`、`alert_evaluator_test.go`、`alertwebhook_test.go`

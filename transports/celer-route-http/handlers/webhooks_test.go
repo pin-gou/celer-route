@@ -212,6 +212,31 @@ func TestWebhookHandlerCreateValidation(t *testing.T) {
 	}
 }
 
+func TestWebhookHandlerAlertEventSubscriptions(t *testing.T) {
+	handler, _ := newWebhookTestHandler(t)
+
+	body := `{"name":"alert-hooks","url":"https://93.184.216.34/hook","events":["alert.budget_threshold","alert.spend_rate","alert.error_rate","budget.exceeded"]}`
+	createCtx := newWebhookRequestCtx(body, nil)
+	handler.createWebhookEndpoint(createCtx)
+	require.Equal(t, fasthttp.StatusCreated, createCtx.Response.StatusCode(), "body: %s", createCtx.Response.Body())
+	created := decodeJSONResponse(t, createCtx)["endpoint"].(map[string]any)
+	assert.ElementsMatch(t, []any{
+		"alert.budget_threshold",
+		"alert.spend_rate",
+		"alert.error_rate",
+		"budget.exceeded",
+	}, created["events"].([]any))
+
+	listCtx := newWebhookRequestCtx("", nil)
+	listCtx.QueryArgs().Set("event", "budget.exceeded")
+	handler.listWebhookEndpoints(listCtx)
+	require.Equal(t, fasthttp.StatusOK, listCtx.Response.StatusCode(), "body: %s", listCtx.Response.Body())
+	page := decodeJSONResponse(t, listCtx)
+	assert.Equal(t, float64(1), page["total_count"])
+	endpoint := page["endpoints"].([]any)[0].(map[string]any)
+	assert.Contains(t, endpoint["events"], "alert.budget_threshold")
+}
+
 func TestWebhookHandlerDuplicateName(t *testing.T) {
 	handler, _ := newWebhookTestHandler(t)
 	createTestWebhookEndpoint(t, handler, "dup-name")

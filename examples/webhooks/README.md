@@ -35,8 +35,13 @@ The body looks like:
 }
 ```
 
-Events are `async_job.completed` and `async_job.failed`. The `data` fields
-beyond `job_id` and `status` are best-effort:
+Async job events are `async_job.completed` and `async_job.failed`. Alert
+endpoints can also subscribe to `alert.budget_threshold`, `alert.spend_rate`,
+`alert.error_rate`, and `budget.exceeded`; those payloads use a shared alert
+envelope with `event`, `created_at`, and `data` (`scope_type`, `scope_id`,
+`metric`, `metric_value`, `threshold`, `message`, `triggered_at`), without an
+async `job_id`. For async job events, the `data` fields beyond `job_id` and
+`status` are best-effort:
 
 - `result_url` — GET this (through Bifrost, with your auth) to fetch the full
   result. Valid until `result_expires_at`.

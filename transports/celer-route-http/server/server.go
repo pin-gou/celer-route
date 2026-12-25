@@ -3291,17 +3291,14 @@ func (s *BifrostHTTPServer) Bootstrap(ctx context.Context) error {
 	// require the evaluator nor the cache invalidation. Re-introduce an
 	// unconditional SetAlertEvaluator here when an SDK-only alert path lands.
 
-	// Register the alert-loop background jobs on the sidekiq runner. The
-	// budget snapshot job is the source of the projection endpoint's data;
-	// the alert notification job is the durable retry path for budget.exceeded
-	// emissions that lost their inline dispatcher connection.
+	// Register the background jobs on the sidekiq runner. The budget snapshot
+	// job is the source of the projection endpoint's data. Hard-threshold
+	// budget.exceeded notifications stay on the inline AlertEvaluator path
+	// (deduped per budget cooldown); there is no sidekiq alert_notification job.
 	if s.SidekiqRunner != nil && s.Config != nil && s.Config.ConfigStore != nil {
 		// budget_snapshot: register the handler so any enqueue is claimable.
 		snapJob := jobs.NewBudgetSnapshotJob(s.Config.ConfigStore)
 		s.SidekiqRunner.Register(snapJob.Kind(), snapJob.Handle)
-		// alert_notification: same, with dispatcher as a dependency.
-		notifJob := jobs.NewAlertNotificationJob(s.Config.ConfigStore, s.WebhookDispatcher)
-		s.SidekiqRunner.Register(notifJob.Kind(), notifJob.Handle)
 		// idle_vk_sweep (US24): bulk-refresh governance_virtual_keys.last_used_at
 		// by walking the log store. Wired when the log store is available;
 		// without a log store the job no-ops (it advances its cursor so the

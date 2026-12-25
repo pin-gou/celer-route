@@ -111,7 +111,6 @@ func RenderBudgetExceededPayload(scopeType, scopeID string, usedAmount, maxAmoun
 }
 
 // NewAlertJobID returns a fresh webhook job id for an alert delivery row.
-// Exported so the sidekiq-driven budget.exceeded path (which never goes
-// through EnqueueAlertEvent) can mint the id with the same generator as the
-// dispatcher does for its async-job enqueues.
+// Exported so out-of-band alert callers can mint the id with the same
+// generator the dispatcher uses for its async-job enqueues.
 func NewAlertJobID() string { return uuid.NewString() }

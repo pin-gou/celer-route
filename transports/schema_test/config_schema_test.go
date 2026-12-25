@@ -91,6 +91,62 @@ func findPostgresPortType(schema map[string]interface{}, storeName string) (stri
 	return "", false
 }
 
+func TestSchemaWebhookAlertEvents(t *testing.T) {
+	compiled := compileSchema(t)
+
+	alertEvents := []string{
+		"alert.budget_threshold",
+		"alert.spend_rate",
+		"alert.error_rate",
+		"budget.exceeded",
+	}
+	for _, event := range alertEvents {
+		t.Run("accepts "+event, func(t *testing.T) {
+			cfg := fmt.Sprintf(`{
+				"webhooks": [
+					{"name": "alerts", "url": "https://93.184.216.34/hook", "events": [%q]}
+				]
+			}`, event)
+			if err := validateConfig(t, compiled, cfg); err != nil {
+				t.Fatalf("webhooks[].events should accept %q, got: %v", event, err)
+			}
+		})
+	}
+
+	t.Run("accepts legacy async events alongside alert events", func(t *testing.T) {
+		cfg := `{
+			"webhooks": [
+				{
+					"name": "all-events",
+					"url": "https://93.184.216.34/hook",
+					"events": [
+						"async_job.completed",
+						"async_job.failed",
+						"alert.budget_threshold",
+						"alert.spend_rate",
+						"alert.error_rate",
+						"budget.exceeded"
+					]
+				}
+			]
+		}`
+		if err := validateConfig(t, compiled, cfg); err != nil {
+			t.Fatalf("legacy and alert events should validate together, got: %v", err)
+		}
+	})
+
+	t.Run("still rejects unknown event", func(t *testing.T) {
+		cfg := `{
+			"webhooks": [
+				{"name": "bad", "url": "https://93.184.216.34/hook", "events": ["bogus.event"]}
+			]
+		}`
+		if err := validateConfig(t, compiled, cfg); err == nil {
+			t.Fatal("unknown webhook event must be rejected")
+		}
+	})
+}
+
 func TestSchemaLogsStorePortType(t *testing.T) {
 	schemaPath := getSchemaPath(t)
 	data, err := os.ReadFile(schemaPath)

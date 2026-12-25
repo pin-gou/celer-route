@@ -95,6 +95,33 @@ func TestTableWebhookEndpointValidate(t *testing.T) {
 		endpoint.Events = []WebhookEvent{WebhookEventAsyncJobCompleted, WebhookEventAsyncJobFailed}
 		assert.NoError(t, endpoint.Validate())
 	})
+
+	t.Run("alert events valid alongside async events", func(t *testing.T) {
+		endpoint := validatableWebhookEndpoint("alert-events")
+		endpoint.Events = []WebhookEvent{
+			WebhookEventAsyncJobCompleted,
+			WebhookEventAsyncJobFailed,
+			WebhookEventAlertBudgetThreshold,
+			WebhookEventAlertSpendRate,
+			WebhookEventAlertErrorRate,
+			WebhookEventBudgetExceeded,
+		}
+		assert.NoError(t, endpoint.Validate())
+		for _, event := range endpoint.Events {
+			assert.True(t, event.IsValid(), "event %q must be valid", event)
+		}
+	})
+}
+
+func TestWebhookEventsIncludesAlertEvents(t *testing.T) {
+	for _, event := range []WebhookEvent{
+		WebhookEventAlertBudgetThreshold,
+		WebhookEventAlertSpendRate,
+		WebhookEventAlertErrorRate,
+		WebhookEventBudgetExceeded,
+	} {
+		assert.Contains(t, WebhookEvents, event)
+	}
 }
 
 // ============================================================================

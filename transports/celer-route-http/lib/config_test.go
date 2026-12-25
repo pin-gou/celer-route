@@ -21349,6 +21349,40 @@ func TestLoadWebhooksConfigInvalidDeclarationKeepsEndpoint(t *testing.T) {
 	assert.Contains(t, names, "keep-me", "an invalid declaration must not prune its existing endpoint")
 }
 
+func TestLoadWebhooksConfigAlertEvents(t *testing.T) {
+	initTestLogger()
+	store := createTestSQLiteConfigStore(t, t.TempDir())
+	config := &Config{ConfigStore: store}
+
+	configData := parseConfigData(t, `{
+		"webhooks": [
+			{
+				"name": "alert-hooks",
+				"url": "https://93.184.216.34/hook",
+				"events": ["alert.budget_threshold", "alert.spend_rate", "alert.error_rate", "budget.exceeded"]
+			},
+			{
+				"name": "invalid-event",
+				"url": "https://93.184.216.34/hook2",
+				"events": ["bogus.event"]
+			}
+		]
+	}`)
+	loadWebhooksConfig(context.Background(), config, configData)
+
+	endpoint, ok := config.WebhookEndpointByName("alert-hooks")
+	require.True(t, ok)
+	assert.ElementsMatch(t, []configstoreTables.WebhookEvent{
+		configstoreTables.WebhookEventAlertBudgetThreshold,
+		configstoreTables.WebhookEventAlertSpendRate,
+		configstoreTables.WebhookEventAlertErrorRate,
+		configstoreTables.WebhookEventBudgetExceeded,
+	}, endpoint.Events)
+
+	names := webhookNamesInStore(t, store)
+	assert.NotContains(t, names, "invalid-event", "unknown webhook events must still be rejected")
+}
+
 func TestLoadWebhooksConfigWithoutSection(t *testing.T) {
 	initTestLogger()
 	store := createTestSQLiteConfigStore(t, t.TempDir())

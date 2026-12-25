@@ -54,7 +54,7 @@ const maxBodyBytes = 1 << 20 // 1 MiB
 // eventEnvelope mirrors the JSON body Bifrost delivers. Only a subset of Data
 // is populated for any given event; see the field comments.
 type eventEnvelope struct {
-	Event     string    `json:"event"`      // "async_job.completed" | "async_job.failed"
+	Event     string    `json:"event"`      // "async_job.completed" | "async_job.failed" | alert.* | "budget.exceeded"
 	CreatedAt time.Time `json:"created_at"` // when this delivery was rendered
 	Data      struct {
 		JobID           string          `json:"job_id"`

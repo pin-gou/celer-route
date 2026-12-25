@@ -159,6 +159,23 @@ func TestAsyncResultPath(t *testing.T) {
 	}
 }
 
+func TestRenderBudgetExceededPayload(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	body := RenderBudgetExceededPayload("team", "team-1", 150, 100, now)
+
+	envelope := decodeEnvelope(t, body)
+	assert.Equal(t, "budget.exceeded", envelope["event"])
+	assert.Equal(t, now.Format(time.RFC3339), envelope["created_at"])
+	data := envelope["data"].(map[string]any)
+	assert.Equal(t, "team", data["scope_type"])
+	assert.Equal(t, "team-1", data["scope_id"])
+	assert.Equal(t, tables.AlertMetricBudgetUsageAmount, data["metric"])
+	assert.Equal(t, float64(150), data["metric_value"])
+	assert.Equal(t, float64(100), data["threshold"])
+	assert.Contains(t, data["message"], "Budget exceeded")
+	assert.NotContains(t, envelope, "alert", "budget.exceeded is not tied to an alert rule")
+}
+
 func TestEventForJobStatus(t *testing.T) {
 	event, ok := EventForJobStatus(schemas.AsyncJobStatusCompleted)
 	require.True(t, ok)

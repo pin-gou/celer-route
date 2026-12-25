@@ -1366,7 +1366,11 @@
               "type": "string",
               "enum": [
                 "async_job.completed",
-                "async_job.failed"
+                "async_job.failed",
+                "alert.budget_threshold",
+                "alert.spend_rate",
+                "alert.error_rate",
+                "budget.exceeded"
               ]
             },
             "description": "Events this endpoint subscribes to."

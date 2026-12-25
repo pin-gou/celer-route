@@ -3,6 +3,7 @@ package webhooks
 import (
 	"context"
 	"crypto/hmac"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -397,6 +398,75 @@ func TestDeliverySuccessFlow(t *testing.T) {
 	expected, err := Sign(testSecret, "wh-1", time.Unix(ts, 0), received.body)
 	require.NoError(t, err)
 	assert.True(t, hmac.Equal([]byte(expected), []byte(received.headers.Get("webhook-signature"))))
+}
+
+func TestDeliveryBudgetExceededPayload(t *testing.T) {
+	var received struct {
+		mu      sync.Mutex
+		body    []byte
+		headers http.Header
+	}
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received.mu.Lock()
+		defer received.mu.Unlock()
+		requestBody, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+			http.Error(w, "read body", http.StatusInternalServerError)
+			return
+		}
+		received.body = requestBody
+		received.headers = r.Header.Clone()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer receiver.Close()
+
+	endpoint := testEndpoint("ep-budget", receiver.URL)
+	endpoint.Events = []tables.WebhookEvent{tables.WebhookEventBudgetExceeded}
+	f := newFixture(t, endpoint)
+
+	queued := f.dispatcher.EnqueueBudgetExceeded(context.Background(), tables.AlertScopeTeam, "team-1", 150, 100, []string{"ep-budget"})
+	require.Equal(t, 1, queued)
+	require.Equal(t, 1, f.configStore.jobCount())
+
+	f.configStore.mu.Lock()
+	var queuedJob *tables.TableWebhookJob
+	for _, job := range f.configStore.jobs {
+		copied := *job
+		queuedJob = &copied
+	}
+	f.configStore.mu.Unlock()
+	require.NotNil(t, queuedJob)
+	assert.Equal(t, tables.WebhookEventBudgetExceeded, queuedJob.Event)
+	assert.Equal(t, "budget.exceeded", queuedJob.AsyncJobID)
+	require.NotEmpty(t, queuedJob.PayloadJSON)
+
+	f.dispatcher.processDue(*queuedJob)
+
+	deliveries := f.logStore.deliveryList()
+	require.Len(t, deliveries, 1)
+	assert.Equal(t, logstore.WebhookDeliveryOutcomeDelivered, deliveries[0].Outcome)
+	assert.Equal(t, http.StatusAccepted, deliveries[0].StatusCode)
+
+	received.mu.Lock()
+	defer received.mu.Unlock()
+	assert.Equal(t, queuedJob.ID, received.headers.Get("webhook-id"))
+	assert.Equal(t, "budget.exceeded", received.headers.Get("X-Bifrost-Event"))
+	var ts int64
+	_, err := fmt.Sscanf(received.headers.Get("webhook-timestamp"), "%d", &ts)
+	require.NoError(t, err)
+	expected, err := Sign(testSecret, queuedJob.ID, time.Unix(ts, 0), received.body)
+	require.NoError(t, err)
+	assert.True(t, hmac.Equal([]byte(expected), []byte(received.headers.Get("webhook-signature"))))
+
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(received.body, &body))
+	assert.Equal(t, "budget.exceeded", body["event"])
+	data := body["data"].(map[string]any)
+	assert.Equal(t, "team", data["scope_type"])
+	assert.Equal(t, "team-1", data["scope_id"])
+	assert.Equal(t, float64(150), data["metric_value"])
+	assert.Equal(t, float64(100), data["threshold"])
 }
 
 func TestDeliveryRetryableFailureReschedules(t *testing.T) {

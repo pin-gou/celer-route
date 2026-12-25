@@ -157,11 +157,10 @@ func (s *RDBConfigStore) ListAlertRulesForScope(ctx context.Context, scopeType, 
 	return rules, nil
 }
 
-// CreateAlertEvent records a soft-threshold or async-emitted alert firing.
-// The id is minted server-side; the caller supplies everything else
-// (rule_id, scope_type/id, metric value, threshold, message). Used inline
-// by the AlertEvaluator on soft-threshold fires; the budget.exceeded
-// async job also calls this.
+// CreateAlertEvent records a soft-threshold alert firing. The id is minted
+// server-side; the caller supplies everything else (rule_id, scope_type/id,
+// metric value, threshold, message). Used inline by the AlertEvaluator on
+// soft-threshold fires.
 func (s *RDBConfigStore) CreateAlertEvent(ctx context.Context, event *tables.TableAlertEvent) error {
 	if event == nil {
 		return errors.New("alert event is required")
