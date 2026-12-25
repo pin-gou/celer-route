@@ -258,14 +258,21 @@ Step4 User 预算 / 限流 / user 作用域模型配置
 
 ## 目标 5：安全与资产防护——让上面这套东西能放心运营
 
-| 风险 | 处理 |
+目标 5 已收口（P0 脱敏 → P1 安全运营闭环 → P2 打磨与护栏），默认零新增配置/环境变量/数据库迁移：
+
+| 风险 / 缺口 | 处理 |
 |---|---|
-| 团队密钥 `allow_all_keys=true` 会回落到全局 key 池（跨团队偷吃成本） | 新建/更新团队 VK 时禁止 `allow_all_keys`；提供只读排查端点 + UI 横幅提示存量 |
-| Provider key 泄露只能删了重建，引用它的 VK 全失联 | `POST /api/providers/{provider}/keys/{key_id}/rotate` 原地换 Value、保留 KeyID/Name；拒绝掩码占位符/空值/新旧相同 |
-| 凭证出现在调试日志/打印里 | `SecretVar.GoString()` 脱敏；调试路径不再吐明文 |
-| IDOR / 越权、邀请接受缺事务、对账 apply 重复缩放 | 逐条修复，需要事务的进事务 |
-| Bedrock / MCP 出站 SSRF；单请求 panic 崩整个网关 | 补 SSRF 校验；provider 与 MCP client 全链路加 panic recover |
-| 数据库明文存储风险、固定盐 | 默认 `allow_plaintext_storage=false`，无 `encryption_key` 时拒绝启动；新增 `encryption_salt`（每部署可配）、`celer-route-admin admin re-encrypt` 迁移存量明文 |
+| 团队密钥 `allow_all_keys=true` 会回落到全局 key 池（跨团队偷吃成本） | 新建/更新团队 VK 时禁止 `allow_all_keys`；只读排查端点 `GET /api/governance/virtual-keys/unsafe-team-keys`（`team_id/offset/limit/note`）；虚拟密钥页横幅支持加载/错误态、按团队筛选、查看全部并直达编辑 Sheet，详情危险态改为警告徽标 + Edit 入口，团队详情共享密钥区只读风险提示；**不提供批量自动修复**（逐键人工确认） |
+| Provider key 泄露只能删了重建，引用它的 VK 全失联 | `POST /api/providers/{provider}/keys/{key_id}/rotate` 原地换 Value、保留 KeyID/Name，拒绝空/掩码/新旧相同；UI 展示 plain/env/vault 来源与 `config_hash` 同步提示、替换 env/vault 引用/旧值立即失效/不自动回滚后果；响应 additive `refresh_status` + `warnings` 不再静默成功；结构化 actor 日志（无持久化审计表） |
+| 凭证出现在调试日志/打印里 | `SecretVar` 实现全 `fmt` verb（值/指针）脱敏并保留 `GetValue()` 内部明文；JSON wire 不变 |
+| 存储加密姿态不可见、默认明文/固定盐 | `GET /api/config` additive 只读 `storage_encryption`（不含 key/salt）；安全设置页「存储加密」卡片显示加密状态/自定义 salt/残留明文行，并提供明文模式警示与 `admin re-encrypt --dry-run/--confirm` 命令/文档链接；默认 `allow_plaintext_storage=false`，无 `encryption_key` 拒绝启动；`encryption_salt`（base64，最小 16 bytes=128 bits、推荐 32 bytes，**设置后不可更换**，换 salt 使 `salt_version=1` 不可解）；`allow_plaintext_storage` 保持 env 覆盖 config 的既有优先级；配置 key 后重启自动加密存量明文，CLI `--dry-run` 计数/`--confirm` 离线受控迁移；`rotate-key` 保持 reserved/不支持 |
+| 成员密码基线与会话撤销缺口 | 邀请接受/重置接受/自助改密/管理员统一 `GetPasswordPolicyFailures`（12 位+大写+小写+数字+特殊字符，UI 同源行内错误）；重置接受事务与停用用户撤销 member 会话，重新启用不复活旧 cookie；disabled 用户发重置令牌 409 且不接受重置激活；旧 `sessions.user_id IS NULL` 会话自然过期；admin/member cookie `Secure` 统一 `X-Forwarded-Proto: https || ctx.IsTLS()` |
+| 成员创建 VK 201 泄露 provider key 元数据（R9） | `POST /api/member/virtual-keys` 201 收窄为一次性 `value` + 基础归属字段（`id/name/team_id/scope_team_id/team_name/is_active/expires_at/updated_at`），移除 `provider_configs[].keys`/`mcp_configs`/`config_hash`；admin API 不变，发布说明需标注该收窄 |
+| Bedrock / MCP 出站 SSRF；单请求 panic 崩整个网关 | Bedrock/MCP/webhook 出站 SSRF 拨号校验保持严格阻断（loopback/私有/CGNAT/link-local/元数据），MCP 连接错误与 UI/文档说明受控代理/allowlist/公网入口路径，**不新增 `allow_private_network` 字段**；MCP 五个 goroutine、`providers/utils/stream.go` 与 `FetchAndStoreLiveForKey` goroutine 外层 panic recover + 堆栈日志 + channel/waitgroup 收尾 |
+| 安全操作缺统一结构化日志 | provider rotate、成员 VK rotate/disable、用户停用/重置令牌/角色变更、邀请治理、管理员 VK 轮换/删除等写操作统一结构化 actor/目标/时间日志，不记录凭证/令牌/密码；**不新增审计表/审计中心** |
+| 官网缺安全专题与事实错误 | 官网新增静态加密、Provider 凭证轮换、成员安全、unsafe 团队密钥、MCP 严格 SSRF 文档；`dashboard-auth` 修正为 bcrypt 与 cookie/Bearer/Basic/temp token 认证方式；部署文档补齐必配加密字段与迁移流程 |
+
+**后续未实现边界**（显式延后，不阻塞前四条业务流程）：key/salt 轮换工具、MCP 内网放行字段、2FA/TOTP、登录失败锁定/限流、多管理员/RBAC 新资源、持久化审计表/审计中心、团队 owner 标准账单只读视图、成员端/团队 owner 告警中心。公网部署建议先在反向代理层做登录接口限流、网络隔离与 TLS 终止。
 
 多团队多成员之后，攻击面和误配置面都放大了；这些加固是前四条业务流程能上生产的前提。
 
@@ -305,6 +312,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置
 | 阶段 8 | 身份与成员体系体验闭环：`/invite/$token` 落地页、`/member/*` 独立门户、审批队列、成员自助账户与密钥、管理端用户编辑/重新启用、owner 分配与最后 owner 约束 |
 | 阶段 9 | 目标 3 分账闭环收口：cost 标准账单/团队定价档接入、对账使用能力状态与 manual/批次复用 + apply 缓存刷新/同步保护、价簿版本化与 Sync 预览去重、统一 UTC 窗口与维度/预测降级、`logs.cost_accuracy` 写入、导出与闲置 key/预算预测体验、E2E 与文档同步 |
 | 阶段 10 | 目标 4 告警闭环收口：金额/百分比/消费速率/错误率评估与冷却零写入、`resolved_at` 恢复、硬阈值 `budget.exceeded` 订阅+去重、Webhook 告警事件订阅表单、规则 CRUD 实体选择器与详情修复、全局事件中心/详情/真实投递结果/测试发送反馈、预算投影最新窗口/风险口径/手动采样、`user`/`model` scope 与团队预算只读互链、过时文案清理、E2E alerting smoke + local 运行时验证与文档同步 |
+| 阶段 11 | 目标 5 安全与资产防护收口：SecretVar 全 fmt 脱敏、MCP/后台 goroutine panic 恢复、存储加密姿态 API 与安全页只读卡片/明文警示、加密语义护栏与 re-encrypt 流程对齐、成员密码策略与重置/停用会话撤销、成员创建 VK 201 响应裁剪、unsafe 团队密钥 UI 修复闭环、Provider 凭证轮换来源/刷新结果/后果提示、Cookie Secure 统一、结构化 actor 日志与 MCP SSRF 运维指引、官网安全专题/文档修正、E2E 扩展 + local 运行时验证与文档同步（默认零新增配置/迁移） |
 
 ## 刻意取舍
 
@@ -322,8 +330,9 @@ Step4 User 预算 / 限流 / user 作用域模型配置
 6. **预算/额度继续按 actual 成本扣减**——不在目标 3 改动治理请求热路径，团队标准账单与成员/团队预算水位之间的
    口径边界在管理端报表与成员/团队 UI 中显式标注。
 
-仍未纳入本目标的边界：成员创建 VK 的 201 响应暂不裁剪 provider key 元数据（R9 留作目标 5 安全项）；
-存量 `allow_all_keys=true` 团队 VK 仍只提供只读排查端点，需逐 key 显式迁移；成员/团队 owner 标准账单视图、
-价簿 actor/reason 审计字段、对账结构化快照、外部 usage API 客户端与定时对账 ticker 留待后续目标/迁移评审。
+仍未纳入本目标的边界：成员创建 VK 的 201 响应**已裁剪**为一次性 `value` + 基础归属字段（移除 provider key 元数据，见目标 5）；
+存量 `allow_all_keys=true` 团队 VK 仍只提供只读排查端点 + UI 逐键修复闭环，不提供批量自动修复；
+成员/团队 owner 标准账单视图、价簿 actor/reason 审计字段、对账结构化快照、外部 usage API 客户端与定时对账 ticker 留待后续目标/迁移评审。
 目标 4 的未实现边界：Slack/SMTP 通道、严重度分级、成员/团队 owner 告警中心与新 RBAC 资源暂不实现（默认零新增迁移/配置）；
-告警事件不提供自动重投。
+告警事件不提供自动重投。目标 5 的未实现边界：key/salt 轮换工具、MCP `allow_private_network` 字段、2FA/登录限流/多管理员、
+持久化审计表/审计中心。

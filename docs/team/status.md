@@ -12,16 +12,16 @@
 | 表（`framework/configstore/tables/`） | 归属纬度 | 关键字段 | 写路径现状 |
 | --- | --- | --- | --- |
 | `governance_teams`（`team.go`） | 团队 | `customer_id`、`rate_limit_id`、`source_id`、`calendar_aligned`、`budgets` 关系 | 已实现：`/api/governance/teams` CRUD |
-| `users`（`user.go`） | 全局成员账号 | `email` 唯一、`password_hash`（邀请接受前为 nil）、`status`=pending/active/disabled、`role`=admin/member | 已实现：邀请接受时创建；`/api/governance/users` 管理（编辑资料/角色、重新启用、停用、重置密码令牌、删除级联）；成员自助 `PUT /api/member/me`、改密码、退出所有设备 |
+| `users`（`user.go`） | 全局成员账号 | `email` 唯一、`password_hash`（bcrypt，邀请接受前为 nil）、`status`=pending/active/disabled、`role`=admin/member | 已实现：邀请接受时创建；`/api/governance/users` 管理（编辑资料/角色、重新启用、停用、重置密码令牌、删除级联）；成员自助 `PUT /api/member/me`、改密码、退出所有设备；新设置密码统一策略（12 位+大小写+数字+特殊字符，bcrypt）；重置接受/停用撤销 member 会话、disabled 用户拒绝重置令牌（409）且不静默激活 |
 | `team_members`（`teammember.go`） | 用户 × 团队 | `(team_id,user_id)` 唯一；`role_in_team`=owner/admin/member；`status`=invited/active/removed | 已实现：邀请接受 `AcceptInvitationTx`（可授予 owner/admin/member）、`join_team` 审批（新建 active member；对 `removed` 行同事务恢复为 active member，`invited` 返回 409）、角色修改（owner/admin/member）、移除（软删）、成员自助退出团队 `DELETE /api/member/teams/{team_id}`（软删 + 停用团队作用域 VK）；成员门户提供退出团队按钮与确认弹窗；约束：最后一名 active owner 不可降级、移除或自助退出（409） |
 | `invitations`（`invitation.go`） | 团队邀请 | `team_id`、`email`、`token` 唯一、`role_in_team`、`status`、`expires_at`(7d)、`created_by_user_id` | 已实现：创建/列表/吊销、重发（轮换 token + 续期 7d）、公开拒绝 `POST /api/invitations/{token}/decline`、公开查询 + 接受；公开视图返回 `team_name` |
 | `key_requests`（`keyrequest.go`） | 用户 × 团队请求 | `kind`=join_team/extend_quota/add_vk、`status`=pending/approved/rejected/cancelled、`virtual_key_id`、`approved_by_user_id`、`budget_limit`、`reset_duration`（可空，迁移 `add_key_request_reset_duration_column`）、`decision_note` | 已实现：提交/我的/全量/approve/reject + 成员撤回 `POST /api/member/key-requests/{id}/cancel`；`GET /api/governance/key-requests`（及成员 `GET /api/member/key-requests`）支持 `kind` 服务端过滤，`keyRequestView` additive 返回 `reset_duration` / `team_name` / `virtual_key_name` |
 | `governance_virtual_keys`（`virtualkey.go`） | VK（归属：team / customer / user，三者互斥；另可带 `scope_team_id` 继承团队治理） | `team_id`、`customer_id`、`user_id`、`scope_team_id`、`is_active`、`expires_at`、`last_used_at`、`budgets`、`provider_configs` | 已实现：管理面 CRUD（含 `user_id` / `scope_team_id`）＋成员自助 `POST /api/member/virtual-keys`、轮换 `POST /api/member/virtual-keys/{id}/rotate`、停用 `POST /api/member/virtual-keys/{id}/disable` |
-| `sessions`（`sessions.go`） | admin / member 登录会话 | `token`、`kind`=admin/member、`user_id`（成员会话归属，可空，迁移 `add_session_user_id_column`）、`expires_at` | 已实现：admin 登录 + member 登录；成员登录写入 `user_id`，改密码与退出所有设备按 `kind=member AND user_id=?` 撤销 |
+| `sessions`（`sessions.go`） | admin / member 登录会话 | `token`、`kind`=admin/member、`user_id`（成员会话归属，可空，迁移 `add_session_user_id_column`）、`expires_at` | 已实现：admin 登录 + member 登录；成员登录写入 `user_id`，改密码、退出所有设备、管理员重置密码令牌接受与停用用户均按 `kind=member AND user_id=?` 撤销（重新启用不复用旧会话；admin 会话不受影响）；cookie `Secure` 统一按 `X-Forwarded-Proto: https || ctx.IsTLS()` |
 | `governance_budgets`（`budget.go`） | 可挂在 VK / Team / Customer / User 作用域模型配置 / ProviderConfig / ModelConfig 上 | `max_limit`、`current_usage`、`reset_duration`、`last_reset`、override 字段 | 已实现：CRUD、检查、用后回写 |
 | `governance_model_configs`（`modelconfig.go`） | 全局 / VK / 用户 / 团队作用域 | `scope`、`scope_id`、`model_name`、`provider`、`budgets`、`rate_limit_id` | 已实现：scoped 预算/限流检查；成员额度落在 `scope=user` + wildcard `model_name` 上 |
 | `team_model_policies`（`teammodelpolicy.go`） | 团队 × provider 模型策略 | `allowed_models`、`blacklisted_models`（黑名单优先；空白名单=全禁） | 已实现：管理面 CRUD + 请求门禁 + `/v1/models` 收窄 |
-| `config_keys`（`key.go`） | provider 密钥 | `provider`、`key_id`、`models`、`weight`、`budgets` | 已实现；凭证轮换 `POST /api/providers/{provider}/keys/{key_id}/rotate` |
+| `config_keys`（`key.go`） | provider 密钥 | `provider`、`key_id`、`models`、`weight`、`budgets`、`config_hash` | 已实现；凭证轮换 `POST /api/providers/{provider}/keys/{key_id}/rotate`（原地替换 Value、保留 KeyID/Name，additive 返回 `refresh_status`/`warnings`；结构化 actor 日志，无审计表） |
 
 ### 分账 / 告警
 
@@ -94,14 +94,22 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
 | `governance_virtual_keys.user_id` 的创建/更新写路径 | ✅ 已实现（管理面 CRUD + `POST /api/member/virtual-keys`） |
 | 成员自助创建 VK（继承团队套餐） | ✅ 已实现 |
 | 团队模型策略（D6 ACL）与 `/v1/models` 同步收窄 | ✅ 已实现 |
-| Provider key 凭证轮换 | ✅ 已实现 |
+| Provider key 凭证轮换 | ✅ 已实现：原地换 Value/保留 KeyID/Name，拒绝空/掩码/新旧相同；响应 additive `refresh_status`（refreshed/failed/skipped）+ `warnings`；UI 展示 plain/env/vault 来源、`config_hash` 同步提示与替换引用/旧值立即失效/不自动回滚后果；结构化 actor 日志（不新增审计表） |
+| 存储加密姿态 | ✅ 已实现：`GET /api/config` additive 只读 `storage_encryption`（enabled / plaintext_storage_allowed / custom_salt_configured + best-effort 明文行计数，绝不返回 key/salt）；安全设置页只读「存储加密」卡片、明文模式/明文行警示、`re-encrypt --dry-run/--confirm` 命令与文档链接 |
+| 加密语义护栏与 `re-encrypt` 流程 | ✅ 已实现：自定义 salt 设置后不可更换（旧 `salt_version=1` 密文不可解）；`rotate-key` 保持 reserved/不支持；16 bytes=128 bits 文案修正；`allow_plaintext_storage` env 覆盖 config 的优先级写入 schema/注释；配置 key 后重启自动加密存量明文，`--dry-run/--confirm` 用于离线/受控迁移；部署文档补齐必配字段 |
+| 成员密码策略与会话撤销 | ✅ 已实现：邀请接受/重置接受/自助改密/管理员统一 `GetPasswordPolicyFailures`（12 位+大小写+数字+特殊字符，UI 同源行内错误）；重置接受事务撤销 member 会话；停用/更新 status=disabled 原子撤销 member 会话且重新启用不复活；disabled 用户拒绝重置令牌（409）且不接受重置激活；旧 `user_id IS NULL` 成员会话自然过期 |
+| 存量 `allow_all_keys` 团队密钥修复闭环 | ✅ 已实现：只读端点 `GET /api/governance/virtual-keys/unsafe-team-keys`（`team_id/offset/limit/note`）；虚拟密钥横幅加载/错误态、按团队筛选、查看全部、直达编辑 Sheet；详情危险态警告徽标 + Edit 入口；团队详情共享密钥区只读风险提示；**仍无批量自动修复端点** |
+| 成员创建 VK 的 201 响应裁剪（R9） | ✅ 已实现：`POST /api/member/virtual-keys` 201 `virtual_key` 收窄为一次性 `value` + 基础字段，移除 `provider_configs[].keys`/`mcp_configs`/`config_hash`；admin API 不变 |
+| MCP/后台 goroutine panic 恢复 | ✅ 已实现：`core/mcp` 五个 goroutine、`providers/utils/stream.go` 与 `FetchAndStoreLiveForKey` goroutine 最外层 recover + 堆栈日志 + channel/waitgroup 收尾 |
+| MCP 严格 SSRF 与运维路径 | ✅ 已实现（R5）：保持严格阻断（loopback/私有/CGNAT/link-local/元数据），无 `allow_private_network` 字段；连接错误与 UI/文档给出受控代理/allowlist/公网入口指引 |
+| Cookie `Secure` 与结构化 actor 日志 | ✅ 已实现：admin/member cookie 统一 `X-Forwarded-Proto https || ctx.IsTLS()`；provider rotate、成员 VK rotate/disable、用户停用/重置令牌/角色变更/邀请治理等写操作统一结构化进程日志（无审计表/端点） |
 | 分账闭环（价簿 / 网关盈亏 / 对账 / 缓存节省 / 闲置 key / 预算预测） | ✅ 已实现（默认零新增迁移/配置；边界见下方未实现项与地雷 #5/#14/#15） |
 | 告警闭环（规则 / 事件 / 投递 / 投影） | ✅ 已实现：规则 CRUD 与实体选择器表单、Webhook `events` 订阅 `alert.budget_threshold`/`alert.spend_rate`/`alert.error_rate`/`budget.exceeded`、金额/百分比/消费速率/错误率评估、冷却零写入与 `resolved_at` 恢复、硬阈值 `budget.exceeded` 订阅+60m 去重、事件中心/详情（orphan 可查）、真实投递结果与测试发送反馈、预算投影窗口/风险/手动采样、`user`/`model` scope 语义、团队详情预算区只读告警/预测链接；`cache_miss_rate` 仍创建即 422；默认零新增迁移/配置（仅扩展既有 `webhooks[].events` 枚举） |
 | 告警未实现边界 | ❌ Slack/SMTP 通道未实现（`AlertChannel` 仅保留兼容字段，UI/README 已隐藏并标注仅支持 webhook）；严重度分级未实现（无 `severity` 列，UI 已移除）；成员端/团队 owner 告警中心与 RBAC 新资源未实现（当前告警面仅 admin，团队详情提供只读跳转）；事件投递失败重试/耗尽结果可查但不支持告警事件自动重投；无告警事件/快照保留清理策略 |
-| 存量 `allow_all_keys` 团队 VK 的批量迁移 | ❌ 未实现（刻意只提供只读排查端点，修复需逐 key 显式列 key） |
-| 成员创建 VK 的 201 响应裁剪 provider key 元数据（R9） | ❌ 未实现（保留 additive/兼容现状，留作目标 5 安全项） |
+| 存量 `allow_all_keys` 团队 VK 的批量迁移 | ❌ 未实现（刻意只提供只读排查端点 + UI 逐键修复闭环，不提供批量写端点） |
+| 未实现安全边界 | ❌ key/salt 轮换工具（`rotate-key` reserved/unsupported）、MCP `allow_private_network` 字段、2FA/TOTP、登录失败锁定/限流、多管理员/RBAC 新资源、持久化审计表/审计中心、团队 owner 标准账单只读视图、成员端/团队 owner 告警中心（均留后续独立安全立项/迁移评审） |
 | 团队 `cost-by-vk` 的 SQL 级 team 过滤 | ✅ 已实现：cost-by-vk 传入 `TeamIDs` 查询真实 VK 排行，不再先查全站再内存筛团队行 |
-| 成员/团队 owner 标准账单只读视图 | ❌ 未实现（默认只做 admin 标准账单；成员/团队侧保持只读 actual 并显式标注，留待目标 5 一起评审） |
+| 成员/团队 owner 标准账单只读视图 | ❌ 未实现（默认只做 admin 标准账单；成员/团队侧保持只读 actual 并显式标注，留待后续评审） |
 | 价簿 actor/reason 审计字段与对账结构化快照 | ❌ 未实现（需新增迁移，显式延后） |
 | 外部 usage API 凭据客户端 / 自动拉取 | ❌ 未实现（capabilities 明确 `usage_api_available=false`，UI 降级 invoice/manual；run 仅记录 pending/unsupported 批次） |
 | 后台定时对账 ticker | ❌ 未实现（仅 on-demand inline run + 可注册/入队 job；不隐式批量拉账单） |
@@ -161,6 +169,21 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
     gateway-delta accuracy 过滤也正常生效；待后续修复列表投影。
 16. **标准价列表前端筛选 debounce 解构缺陷（已知问题）**：`standardPricesTable` 把 `useDebouncedValue` 返回的字符串
     做了数组解构，筛选请求会只取首字符（如 `provider=e`）返回空列表；待后续修复（当前 E2E 未依赖该筛选）。
+17. **自定义 `encryption_salt` 设置后不可更换**：密文头 `salt_version=1` 只绑定当前自定义 salt，更换 salt 会使既有
+    `salt_version=1` 行全部不可解（旧 legacy 行仍走 `DefaultSalt`）；恢复路径只有回滚旧 salt 或清库重建，当前不提供 `rotate-key`。
+18. **`allow_plaintext_storage` 现有优先级为 env 覆盖 config**：`BIFROST_ALLOW_PLAINTEXT_STORAGE` 覆盖 `config.json`（未知值按
+    `false`）；`encryption_salt` 为 config 优先于 env；启动守卫保持不变，schema/注释/测试注释已一致。
+19. **成员创建 VK 201 响应已裁剪（兼容边界）**：`POST /api/member/virtual-keys` 201 只返回一次性 `value` + 基础归属字段，
+    不再返回 `provider_configs[].keys`/`mcp_configs`/`config_hash`；admin API 不变，发布说明/官网已标注。
+20. **重置/停用会话撤销与 disabled 重置边界**：重置密码令牌接受、停用用户（disable 或 status=disabled）均撤销该用户
+    member 会话；重新启用不复活旧 cookie；disabled 用户发重置令牌返回 409 且不接受重置激活；旧 `sessions.user_id IS NULL`
+    成员会话无法按用户撤销，自然过期；admin 会话不受影响。
+21. **Provider 轮换后果与刷新语义**：轮换写入存储值（替换 env/vault 引用、旧值立即失效、不自动回滚）；`refresh_status`
+    为 `refreshed|failed|skipped`，刷新失败只返回 warning 不致 HTTP 失败；结构化日志不含新旧凭证，无持久化审计表。
+22. **unsafe 端点仅只读、无批量修复**：`GET /api/governance/virtual-keys/unsafe-team-keys` 仅排查；UI 横幅「打开密钥」直达编辑
+    Sheet、详情危险态为警告徽标、团队详情共享密钥区只读提示；修复必须逐键显式选择 provider key。
+23. **加密启动自动迁移与 CLI 分工**：配置 `encryption_key` 后重启/打开 config store 会自动加密存量明文；CLI
+    `admin re-encrypt --dry-run` 只计数、`--confirm` 用于离线/受控窗口迁移（跳过启动自动迁移）。
 
 ## 6. 已知风险 / 待观察项
 
@@ -168,8 +191,9 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
   可能仍为 `allow_all_keys=true`，其流量会回落到全局 provider key 池（跨团队消耗）。
   运维侧应通过 `GET /api/governance/virtual-keys/unsafe-team-keys`（可按 `team_id` 过滤）
   逐一排查并补齐显式 provider key 列表；批量写迁移被刻意不提供。
-- **加密启动守卫**：未配置 `encryption_key` 且 `allow_plaintext_storage=false` 时服务拒绝启动；
-  存量明文数据用 `celer-route-admin admin re-encrypt --confirm` 迁移。
+- **加密启动守卫与明文模式警示**：未配置 `encryption_key` 且 `allow_plaintext_storage=false` 时服务拒绝启动；
+  配置 key 后重启会自动加密存量明文，也可用 `celer-route-admin admin re-encrypt --dry-run/--confirm` 核对与离线迁移；
+  本地 `prepare_env` 显式 `allow_plaintext_storage=true`，安全页会显示「明文模式」警示，生产不要保留该 opt-in。
 - **成员 `user_name` 不落日志**（只落 `user_id`）：报表基于 `user_id` 归因；
   若未来需要在日志列表直接展示姓名，需补解析且注意热路径开销。
 - **旧成员会话的撤销盲区**：`sessions.user_id` 列上线前的成员会话为 NULL，成员改密码/退出所有设备时不会被删除，

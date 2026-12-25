@@ -412,6 +412,33 @@ test.describe('Config Settings', () => {
       await expect(configSettingsPage.saveBtn).toBeVisible()
     })
 
+    test('should display storage encryption card with plaintext warning and docs link', async ({ configSettingsPage, page }) => {
+      const consoleErrors: string[] = []
+      const onConsole = (msg: import('@playwright/test').ConsoleMessage) => {
+        if (msg.type() === 'error') consoleErrors.push(msg.text())
+      }
+      page.on('console', onConsole)
+      try {
+        await expect(page.getByTestId('security-encryption-card')).toBeVisible()
+        await expect(page.getByTestId('security-encryption-status')).toBeVisible()
+        // Local prepare_env intentionally sets allow_plaintext_storage=true.
+        await expect(page.getByTestId('security-encryption-status')).toContainText(/Plaintext mode|明文模式/i)
+        await expect(page.getByTestId('security-encryption-warning')).toContainText(/re-encrypt/i)
+        await expect(page.getByTestId('security-encryption-docs-link')).toHaveAttribute('href', /features\/encryption/)
+        await expect(page).toHaveURL(/\/workspace\/config\/security/)
+      } finally {
+        page.off('console', onConsole)
+      }
+      const unexpected = consoleErrors.filter(
+        (text) =>
+          !text.includes('status code 403') &&
+          !text.includes('status of 403') &&
+          !text.includes('cannot be a descendant of') &&
+          !text.includes('cannot contain a nested')
+      )
+      expect(unexpected).toEqual([])
+    })
+
     test('should display enforce auth on inference switch', async ({ configSettingsPage }) => {
       const isVisible = await configSettingsPage.enforceAuthOnInferenceSwitch.isVisible().catch(() => false)
       if (!isVisible) {

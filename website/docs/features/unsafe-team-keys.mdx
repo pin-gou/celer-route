@@ -1,0 +1,46 @@
+---
+title: "存量不安全团队密钥"
+description: "排查团队归属且 allow_all_keys=true 的存量虚拟密钥、逐键修复流程与成员创建 VK 201 响应裁剪"
+sidebar_position: 8
+---
+
+# 存量不安全团队密钥
+
+团队归属的虚拟密钥若带有 `allow_all_keys=true`，流量可能回落到网关上全局 provider key 池，
+跨越团队边界消耗其他团队成本。新建/更新团队归属 VK 时已禁止 `allow_all_keys`，但历史存量仍可能存在。
+
+## 排查端点
+
+`GET /api/governance/virtual-keys/unsafe-team-keys`（admin 只读）：
+
+- 查询参数：`team_id`（按 `EffectiveTeamID()` 过滤）、`offset`、`limit`（服务端分页）；
+- 响应包含 `virtual_keys`、`count`、`total_count`、`limit`、`offset` 与 `note`（服务端修复说明）；
+- 仅返回只读排查结果，**不提供批量自动修复端点**。
+
+## Web UI 修复流程
+
+- **虚拟密钥页顶部横幅**（`/workspace/config/api-keys`）：
+  - 显示不安全团队密钥总数与风险说明；支持加载态与错误态（失败时显示重试，不再静默隐藏）；
+  - 支持按团队筛选，超过默认展示条数时可「查看全部」/「收起」；
+  - 每行「打开密钥」直接进入**编辑 Sheet**（`edit=1`），可按表单显式选择可用的 provider 密钥；
+  - 展示服务端修复指引：逐个显式修复，不提供批量自动修复以免静默中断业务流量。
+- **虚拟密钥详情 Sheet**：团队归属且 `allow_all_keys=true` 时显示**警告态**徽标（非绿色 success），
+  并提供「编辑」入口。
+- **团队详情 → 共享密钥区**：当该团队存在不安全密钥时显示只读风险提示与「编辑密钥」链接。
+
+## 设计取舍：不提供批量自动修复
+
+批量「修好全部」必须替运营者猜测每个密钥应允许的 provider key，猜错会静默停掉正常业务。
+因此保持逐键人工确认语义，复用既有 VK 更新端点提交显式 `provider_configs[].key_ids`。
+
+## 成员创建 VK 的 201 响应边界
+
+`POST /api/member/virtual-keys` 的 201 `virtual_key` 响应已收窄为一次性明文视图：
+
+- 仅包含 `value`（一次性明文）与基础归属字段：`id`、`name`、`team_id`、`scope_team_id`、
+  `team_name`、`is_active`、`expires_at`、`updated_at`；
+- **不再返回** `provider_configs[].keys` 元数据、`mcp_configs`、`config_hash` 等内部字段；
+- 列表/轮换/停用契约不变；admin API 仍可查看 provider 元数据。
+
+该响应收窄属于安全修复（避免成员门户/API 消费方看到团队共享 provider key 元数据），
+发布说明需标注兼容边界。

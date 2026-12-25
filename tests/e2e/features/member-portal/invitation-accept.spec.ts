@@ -16,7 +16,7 @@ test.describe("Member portal — invitation acceptance", () => {
 		const team = await createTeam(request, `E2E Invite Team ${Date.now()}`);
 		const email = uniqueEmail("invitee");
 		const displayName = "Invitee Member";
-		const password = "InviteePass123";
+		const password = "InviteePass123!";
 		const invitation = await createInvitation(request, team.id, email);
 
 		let userId: string | undefined;
@@ -96,7 +96,7 @@ test.describe("Member portal — invitation acceptance", () => {
 		try {
 			const invitation = await createInvitation(request, team.id, email);
 			const accepted = await acceptInvitationViaApi(request, invitation.token, {
-				password: "UsedInvitePass123",
+				password: "UsedInvitePass123!",
 				displayName: "Used Invite Member",
 			});
 			userId = accepted.user.id;
@@ -106,6 +106,57 @@ test.describe("Member portal — invitation acceptance", () => {
 			await expect(page.getByTestId("invite-accept-failure-title")).toHaveText(/used|已被使用/i);
 			await expect(page.getByTestId("invite-accept-form")).toHaveCount(0);
 		} finally {
+			await cleanupMemberFixtures(request, {
+				teamIds: [team.id],
+				userIds: userId ? [userId] : [],
+			});
+		}
+	});
+	test("shows inline password policy errors for weak passwords and accepts a strong one", async ({ page, request }) => {
+		await ensureAdminSession(request);
+		const team = await createTeam(request, `E2E Password Policy Team ${Date.now()}`);
+		const email = uniqueEmail("policy");
+		const invitation = await createInvitation(request, team.id, email);
+		let userId: string | undefined;
+		let acceptRequests = 0;
+		const onRequest = (req: import("@playwright/test").Request) => {
+			if (apiPath(req.url()) === `/api/invitations/${invitation.token}/accept` && req.method() === "POST") {
+				acceptRequests += 1;
+			}
+		};
+		page.on("request", onRequest);
+		try {
+			await page.goto(`/invite/${invitation.token}`);
+			await expect(page.getByTestId("invite-accept-form")).toBeVisible();
+			await expect(page.getByText(/12 characters|12 个字符/)).toBeVisible();
+
+			await page.getByTestId("invite-accept-display-name").fill("Policy Member");
+			await page.getByTestId("invite-accept-password").fill("short");
+			await page.getByTestId("invite-accept-confirm-password").fill("short");
+			await page.getByTestId("invite-accept-submit").click();
+
+			await expect(page.getByTestId("invite-accept-password-error")).toBeVisible();
+			await expect(page.getByTestId("invite-accept-password-error")).toContainText(/at least 12|至少.*12/i);
+			await expect(page.getByTestId("invite-accept-form")).toBeVisible();
+			// Client-side validation blocks submission — no network request is sent.
+			await page.waitForTimeout(300);
+			expect(acceptRequests).toBe(0);
+
+			const strongPassword = "PolicyPass123!";
+			await page.getByTestId("invite-accept-password").fill(strongPassword);
+			await page.getByTestId("invite-accept-confirm-password").fill(strongPassword);
+			const [acceptResponse] = await Promise.all([
+				page.waitForResponse(
+					(r) => apiPath(r.url()) === `/api/invitations/${invitation.token}/accept` && r.request().method() === "POST",
+				),
+				page.getByTestId("invite-accept-submit").click(),
+			]);
+			expect(acceptResponse.status()).toBe(201);
+			const acceptBody = (await acceptResponse.json()) as { user?: { id: string } };
+			userId = acceptBody.user?.id;
+			await expect(page.getByTestId("invite-accept-success")).toBeVisible();
+		} finally {
+			page.off("request", onRequest);
 			await cleanupMemberFixtures(request, {
 				teamIds: [team.id],
 				userIds: userId ? [userId] : [],

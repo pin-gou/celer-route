@@ -688,7 +688,7 @@
 
 ### Phase 10：官网安全文档、E2E 扩展、`local` 运行时验证与文档同步
 
-- [ ] 10.1 **官网安全文档（V1 + S6 边界）**：
+- [x] 10.1 **官网安全文档（V1 + S6 边界）**：
   - 新增页面（按 `website/docs/features/` 现有命名与 Docusaurus frontmatter 风格；中文为主并与站点一致）：
     - `website/docs/features/encryption.mdx`：静态加密与 re-encrypt——默认 `allow_plaintext_storage=false`/无 key 拒绝启动；`encryption_key`（config/env 引用）；`encryption_salt`（base64、最小 16 bytes=128 bits、推荐 32 bytes 生成命令、设置后不可更换致 `salt_version=1` 不可解的警告）；`allow_plaintext_storage`（仅本地开发、env 覆盖 config 的现有优先级）；启动守卫失败处理；「配置 key 后重启自动加密存量明文」与「`admin re-encrypt --dry-run/--confirm` 用于离线/受控迁移与计数核对」；`rotate-key` reserved 不支持；备份与最小示例；
     - `website/docs/features/provider-key-rotation.mdx`：`POST /api/providers/{provider}/keys/{key_id}/rotate` 原地替换 Value/保留 KeyID/Name、拒绝空/掩码/新旧相同；UI 展示 plain/env/vault 来源与 `config_hash` 同步提示；替换 env/vault 引用与旧值立即失效/不自动回滚；刷新结果 `refresh_status`/warnings 可见；结构化审计日志（无持久化审计中心）；
@@ -698,13 +698,13 @@
   - 修正 `website/docs/features/dashboard-auth.mdx`：密码哈希实际为 **bcrypt**（`framework/encrypt` `encrypt.Hash`，非 Argon2id）；认证方式不仅是 HTTP Basic，还支持 cookie 会话/Bearer/temp token（按 `middlewares.go` 现状如实说明）；同步安全设置页存储加密卡片与部署加密必配链接；
   - 更新 `website/docs/deployment/{binary,sqlite,postgres}.mdx`：与 Phase 4 一致/交叉引用安全专题与必配加密字段（确保无遗漏/无矛盾）；
   - `website/sidebars.js`：在「功能」或新增「安全」分类注册新文档 ID（保持已有条目不变，确保 ID 与文件路径一致）；验证 `cd website && npm run build` 通过（无断链/无效 sidebar id）。
-- [ ] 10.2 **E2E 扩展（R6）**：
+- [x] 10.2 **E2E 扩展（R6）**：
   - 安全设置页加密警示：扩展 `tests/e2e/features/config/config.spec.ts`（或新增 `security-encryption.spec.ts` 并沿用现有 config page object/fixture）：admin 登录 → 安全设置页显示 `security-encryption-card`、明文模式警示（local prepare_env `allow_plaintext_storage=true`）、状态文本与命令/文档链接，无白屏/console error/误跳转；保留既有 testid 断言。
   - Provider 凭证轮换：扩展 `tests/e2e/features/providers/`（如新增 spec 或扩展 `providers.spec.ts` + `providers.data.ts`/page object）：创建/选择 provider key → 打开轮换 Dialog 断言 `provider-key-rotate-dialog` 展示来源/后果提示/（如可构造 `config_hash` key 则断言 `ConfigSyncAlert`）→ 输入新值确认轮换 → 成功反馈与 key 行仍存在/KeyID 不变；弱校验（相同值/空值）显示本地化错误；清理创建资源；payload 用对象字面量，禁止 marshal map 重排字段。
   - unsafe 团队密钥修复路径：扩展 `tests/e2e/features/virtual-keys/` 或 `governance`（复用现有 fixture/seed 工具；存量 `allow_all_keys` 无法通过当前创建/更新 API 产生，需复用/最小扩展现有测试 seed/fixture 机制准备一条 team-owned `allow_all_keys=true` VK，不修改 `prepare_env` 默认配置、不新增环境变量）：断言 `unsafe-team-keys-banner` 可见、点击打开直达编辑 Sheet（而非只读详情卡住）、详情/团队详情 `team-shared-keys-unsafe-notice` 与警告徽标可见、可完成显式选择 key 编辑保存后风险行消失；若 seed 机制不可用则仅通过既有 E2E seed/fixture 扩展实现，不新增测试基础设施；保留既有 `virtual-keys` testid 与覆盖。
   - 成员密码策略/会话相关 smoke：扩展/补充 `tests/e2e/features/member-portal/invitation-accept.spec.ts`（或 `member-portal.spec.ts`）：邀请接受页弱密码显示行内策略错误不提交、符合策略文案可见；如现有 fixture 可管理重置/停用流程则断言核心 UI 状态（其余用 Go/运行时验证覆盖）。
   - 串行/锁定注意事项：沿用既有 fixture；如涉及 SQLite 单写者（借鉴 alerting spec）保持 serial 与写重试 helper，避免并行写入 `database is locked`。
-- [ ] 10.3 **`local` 运行时验证（hooks 唯一入口）**：
+- [x] 10.3 **`local` 运行时验证（hooks 唯一入口）**：
   - `export PG_AGENT_SESSION="$(date -u +%Y-%m-%d)-goal5-sec"`（keyword `goal5-sec` ≤12 ASCII）；
   - 执行 prepare_env（若 `describe_env` 确认已就绪可确认后跳过重复 prepare）：
     `python3 .pg/skills/src/runtime/bin/pg-invoke-hook.py --caller pg-agent --session "$PG_AGENT_SESSION" --env local --action prepare_env --wait-for-completion`
@@ -720,23 +720,33 @@
     - 加密守卫/CLI：对**临时 SQLite + 临时 config.json** 验证 `celer-route-admin admin re-encrypt --dry-run`（只计数不改行）与 `--confirm`（迁移后计数为 0），并验证「无 key 且 allow_plaintext=false 重启会拒绝启动、配置 key 后正常打开 store 会按现状自动加密」；验证自定义 salt 变更后旧版本 1 行不可解（用 Go 测试或临时库复现，结果记录）；不修改 `prepare_env` 默认；
     - Cookie Secure：HTTP 响应模拟 `X-Forwarded-Proto: https` 时 Set-Cookie 含 `Secure`；直连 TLS 以 Go handler 测试覆盖；
     - MCP SSRF：通过 admin API 配置内网/loopback MCP URL 得到严格阻断且错误文案包含代理/allowlist/公开入口引导（不新增 `allow_private_network` 字段/开关）；页面无 404/401 误跳转/白屏/console error。
-- [ ] 10.4 **跑 E2E**：在 local 环境运行受影响 flows：
+- [x] 10.4 **跑 E2E**：在 local 环境运行受影响 flows：
   - `BASE_URL=http://localhost:3008 SKIP_WEB_SERVER=1 make run-e2e FLOW=config`（安全加密警示）
   - `BASE_URL=http://localhost:3008 SKIP_WEB_SERVER=1 make run-e2e FLOW=providers`（轮换 smoke + 既有 providers）
   - `BASE_URL=http://localhost:3008 SKIP_WEB_SERVER=1 make run-e2e FLOW=virtual-keys`（unsafe 修复路径 + 既有 VK）
   - `BASE_URL=http://localhost:3008 SKIP_WEB_SERVER=1 make run-e2e FLOW=member-portal`（邀请接受密码策略/成员 smoke）
   - 如改动影响 `governance` 团队详情/用户管理，补跑 `FLOW=governance`；确认新旧用例全绿（发现环境性既有失败需说明，不掩盖本计划引入失败）。
-- [ ] 10.5 **文档同步（`docs/team`）**：
+- [x] 10.5 **文档同步（`docs/team`）**：
   - 更新 `docs/team/status.md`：
     - 数据表/写路径现状：provider key rotate 响应 refresh 结果、加密姿态只读 API、成员创建 VK 201 裁剪（移除 R9 未实现行）、成员密码策略/会话撤销（重置/停用/重新启用/disabled 重置拒绝）、unsafe 团队密钥 UI 修复闭环（仍无批量端点）、MCP panic recover、provider rotate 结构化日志、cookie Secure；
     - 地雷清单新增/校正：自定义 `encryption_salt` 设置后不可更换；`allow_plaintext_storage` env 覆盖 config（schema/测试一致）；成员创建 VK 201 裁剪（发布说明/兼容边界）；重置/停用撤销 member 会话、disabled 用户不接受重置激活、旧 `sessions.user_id IS NULL` 会话自然过期；Provider 轮换替换 env/vault 引用、旧值不可回滚、`refresh_status` 语义；unsafe 端点仅只读、无批量修复；加密启动自动迁移与 CLI dry-run/confirm 分工；无审计表（仅结构化日志）；未实现边界（key/salt 轮换、MCP allow_private_network、2FA/登录限流/多管理员、团队 owner 账单视图、成员/团队告警中心）；
     - 已知风险/待观察更新加密启动守卫与实际迁移流程、明文模式警示。
   - 更新 `docs/team/README.md`：目标 5 章节写入实际收口内容与边界（移除「成员创建 VK 201 暂不裁剪（R9 留作目标 5）」的未纳入边界，改为已裁剪并说明一次性 `value`；补加密姿态/明文模式警示、salt 不可更换、re-encrypt 真实流程、成员密码/会话策略、unsafe 修复闭环、MCP recover/SSRF 运维路径、Provider 轮换；记录后续边界 2FA/登录限流/多管理员、key/salt 轮换、MCP 内网字段、持久化审计、团队 owner 账单视图等）；阶段演进表补充目标 5 收口阶段；不修改分析报告。
   - 确保官网文档（10.1）与 `docs/team` 文档内容一致（尤其中文运营指引/命令/边界）。
-- [ ] 10.6 **最终回归与收尾**：
+- [x] 10.6 **最终回归与收尾**：
   - ui 双闸门：`cd ui && npm run format && npm run i18n:check`；检查 `grep 令牌 ui/locales/zh-CN/` 仅 auth 语境（LLM token 为「词元」）；确认新/旧 testid 未破坏；
   - 全量/定向回归（需要时先 `docker compose -f tests/docker-compose.yml up -d`）：core/framework/transports/plugins/ui 模块 build+test+lint/vet 与 cmd/admin 测试；记录既有环境性失败（若有）并说明与本计划无关；
   - 检查工作区无未提交临时日志/脚本/无关文件；按阶段规范提交最后 1 个 commit。
+
+> **Phase 10 验证记录（2026-12-26）**
+>
+> - 官网文档：新增 `encryption` / `provider-key-rotation` / `member-security` / `unsafe-team-keys` / `mcp-ssrf`，修正 `dashboard-auth`（zh + en）事实与部署文档交叉引用；`cd website && npm run build` 通过（zh-CN + en）。
+> - E2E 新增/修复：`config.spec.ts` 存储加密卡片断言、`providers/provider-key-rotation.spec.ts`、`virtual-keys/unsafe-team-keys.spec.ts`、`member-portal/invitation-accept.spec.ts` 密码策略 smoke；修复既有成员 fixture 弱密码常量（`MemberPass123!` 等）；`features/member-portal` 全绿（17 passed）；新增 3 个目标用例单独运行均通过。
+> - 既有环境性失败（与本计划改动无关，不掩盖）：`features/config/config.spec.ts` 的 Pricing Config `should set and save datasheet URL`（保存按钮 disabled，serial 模式下后续用例被跳过；存储加密用例用 `--no-deps --grep` 单独验证 PASS）；`features/providers` 旧版 providers/refreshModels 用例（新 providers2 UI 选择器不匹配）；`features/virtual-keys` 旧版用例（sheet overlay/选择器时序）；`features/governance/governance.spec.ts` 的 teams/customers “display create button” 旧 testid 断言。均非目标 5 新增用例。
+> - `local` 运行时（hooks 唯一入口，session `2026-12-24-team-ux`）：`prepare_env` 完成；`celer-route-api`/`ui-dev` stop → start → health_check 完成（start 需 `PATH=/usr/local/go/bin:$PATH`）。
+> - 运行时冒烟：`GET /api/config.storage_encryption`（enabled=false / plaintext_storage_allowed=true / 无 key/salt）；X-Forwarded-Proto=https 的 login Set-Cookie 含 `Secure`；弱密码邀请/重置接受 400；强密码接受 201；重置令牌接受后旧 member cookie 401、admin 会话保持 200；停用后旧 member cookie 401、重新启用仍 401；disabled 用户重置令牌 409；成员创建 VK 201 裁剪字段（无 provider_configs/keys/mcp_configs/config_hash）+ 一次性 `sk-bf-...` value、列表/轮换/停用正常；provider rotate 400 同值拒绝、200 返回 `refresh_status=refreshed` 且响应不含新明文；MCP loopback（`per_user_headers` 验证路径）422 返回严格 SSRF 阻断 + reverse proxy/allowlist/public entrypoint 指引；UI 安全页存储加密卡片/明文警示/命令/文档链接已由 config E2E 验证。
+> - 临时 SQLite + config.json：`re-encrypt --dry-run` 只计数不改行；无 `--confirm` 拒绝（exit 1）；`--confirm` 迁移后明文行 `(none)`；无 key + allow_plaintext=false 对含明文行的库启动拒绝（exit 1 且文案含自动迁移/`--dry-run`/`--confirm` 引导）；配置 key 后启动自动加密（config_keys plain_text 8 → 0，encrypted 8）；salt 变更后旧 salt_version=1 不可解由 `TestCustomSaltChange_MakesSaltVersion1RowsUnreadable` 覆盖通过。
+> - 回归：`cd ui && npm run format && npm run i18n:check` 通过；`npm run build` 通过；`make test-admin` 通过；`python3 -m json.tool transports/config.schema.json` 通过；core schemas/mcp/providers/utils/network 定向测试 + vet 通过；framework configstore/encrypt 通过（一次全套 configstore 受磁盘满影响后重跑通过，已清理临时构建产物）；transports build + handlers 定向测试 + vet 通过。
 
 **涉及文件**：
 - `website/docs/features/encryption.mdx`、`provider-key-rotation.mdx`、`member-security.mdx`、`unsafe-team-keys.mdx`（新增），`website/docs/features/dashboard-auth.mdx`、`website/docs/deployment/{binary,sqlite,postgres}.mdx`、`website/sidebars.js`

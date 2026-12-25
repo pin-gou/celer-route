@@ -121,7 +121,7 @@ Kubernetes Helm Chart 与详细示例将在后续 PR 中提供。在此之前请
 
 ## 存储加密（必读）
 
-celer-route 会对 config store 中的敏感列（提供商密钥、虚拟密钥、会话、OAuth 令牌等）做 AES-256-GCM 加密。**启用 config store 的部署必须提供 `encryption_key`**；否则启动守卫会拒绝启动，并在错误里打印存量明文行的分表计数与下一步指引（不会静默以明文运行）。
+celer-route 会对 config store 中的敏感列（提供商密钥、虚拟密钥、会话、OAuth 令牌等）做 AES-256-GCM 加密。完整原理、salt 不可更换警告、启动守卫与管理界面只读卡片说明见 [静态加密与 re-encrypt](../features/encryption)。**启用 config store 的部署必须提供 `encryption_key`**；否则启动守卫会拒绝启动，并在错误里打印存量明文行的分表计数与下一步指引（不会静默以明文运行）。
 
 最小配置是在 `config.json` 顶层加入：
 

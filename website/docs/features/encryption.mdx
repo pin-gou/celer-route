@@ -1,0 +1,93 @@
+---
+title: "静态加密与 re-encrypt"
+description: "配置 encryption_key / encryption_salt / allow_plaintext_storage，理解启动守卫、自动迁移与离线 re-encrypt 流程"
+sidebar_position: 5
+---
+
+# 静态加密与 re-encrypt
+
+celer-route 会对 config store 中的敏感列（提供商密钥、虚拟密钥、会话、OAuth 令牌等）
+做 AES-256-GCM 静态加密。加密姿态由部署期配置决定，管理界面「设置 → 安全 → 存储加密」
+只读展示当前状态、是否配置自定义 salt、残留明文行数与下一步命令。
+
+## 默认行为与启动守卫
+
+| 场景 | 结果 |
+|------|------|
+| 未配置 `encryption_key`，且 `allow_plaintext_storage=false`（默认） | **拒绝启动**，日志与错误提示会列出存量明文行的分表计数与下一步指引 |
+| 配置了 `encryption_key` | 敏感列加密存储；启动/打开 config store 时会自动把存量明文行批量加密 |
+| 未配置 `encryption_key`，但显式 `allow_plaintext_storage=true` | 允许启动并以明文存储敏感字段，同时打印警告；**仅用于本地开发/试用** |
+
+## 配置字段
+
+### `encryption_key`
+
+- 可以是任意字符串（`config.json` 的 `encryption_key`，支持 `env.<VAR>` 引用），也可只设置
+  环境变量 `BIFROST_ENCRYPTION_KEY`。
+- 通过 Argon2id 派生 32 字节 AES-256 密钥。
+- **一旦设置不可更换**（更换需清库重建）。
+- 建议生成后妥善保存：
+
+```bash
+export BIFROST_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+```
+
+### `encryption_salt`
+
+- 可选，base64 编码；最小 16 bytes（128 bits），推荐 32 bytes：
+
+```bash
+export BIFROST_ENCRYPTION_SALT="$(head -c 32 /dev/urandom | base64)"
+```
+
+- `config.json` 的 `encryption_salt` 优先于 `BIFROST_ENCRYPTION_SALT`；未设置时沿用历史 `DefaultSalt`。
+- 自定义 salt 仅影响新写入的 `salt_version=1` 密文。**设置并写出 `salt_version=1` 密文后不可更换**：
+  更换 salt 会使既有 `salt_version=1` 密文无法解密，恢复路径只有回滚旧 salt 或清库重建。
+- 当前版本不提供 `rotate-key` / key/salt 轮换工具（保持保留/不支持）；若未来需要无损轮换，
+  需另立 additive 迁移与元数据评审。
+
+### `allow_plaintext_storage`
+
+- 默认 `false`。
+- **当前实际优先级为环境变量 `BIFROST_ALLOW_PLAINTEXT_STORAGE` 覆盖 `config.json`**（未知值按 `false` 处理）。
+- 显式设为 `true` 才允许明文存储并打印警告；生产环境不要开启。
+
+最小 `config.json` 示例：
+
+```json
+{
+  "encryption_key": "env.BIFROST_ENCRYPTION_KEY",
+  "allow_plaintext_storage": false,
+  "config_store": {
+    "enabled": true,
+    "type": "sqlite",
+    "config": {
+      "path": "/app/data/config.db"
+    }
+  }
+}
+```
+
+## 启动守卫失败与存量明文迁移
+
+1. **先备份数据库**（SQLite 用 `.backup`，PostgreSQL 用 `pg_dump`；仍含明文敏感数据的备份按机密保护）。
+2. 配置 `encryption_key`（及可选 `encryption_salt`）。
+3. **重启服务即自动迁移**：配置 key 后，启动/打开 config store 会自动把存量明文行批量加密，无需手工命令。
+4. 如需离线/受控窗口迁移或先核对计数，使用 CLI（会跳过启动自动迁移、由命令自己驱动）：
+
+```bash
+celer-route-admin admin re-encrypt --dry-run   # 只打印分表明文行数，不写库
+celer-route-admin admin re-encrypt --confirm   # 在离线/受控窗口执行迁移
+```
+
+`--confirm` 是离线/受控迁移的确认闸门；`rotate-key` 子命令保持保留/不支持。
+
+## 管理界面与只读姿态 API
+
+- 安全设置页「存储加密」卡片展示：已启用（加密）/ 已启用但保留明文 opt-in / 明文模式 /
+  配置异常 / 未知；是否配置自定义 salt；残留明文行数与分表计数；以及上述 CLI 命令与本文档链接。
+- 这些字段属于部署期 `config.json` / CLI 选项，**不能在该页编辑**，也不参与保存 dirty 检查。
+- `GET /api/config` additive 返回只读 `storage_encryption` 对象：
+  `enabled`、`plaintext_storage_allowed`、`custom_salt_configured`（可为 `null`），
+  以及 best-effort 的 `plaintext_row_count` / `plaintext_rows_by_table`；**绝不返回 key/salt 内容**。
+  明文行计数失败时省略计数字段且不影响 200，页面显示「未知」而非假装 0。

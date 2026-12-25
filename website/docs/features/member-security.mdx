@@ -1,0 +1,66 @@
+---
+title: "成员登录与安全"
+description: "成员登录与管理员隔离、邀请/重置令牌、统一密码策略、会话撤销、停用与 cookie Secure 行为"
+sidebar_position: 7
+---
+
+# 成员登录与安全
+
+成员使用独立的 `/member` 登录入口与 `/api/member/*` API，与管理员仪表盘会话隔离。
+
+## 认证与会话隔离
+
+- **管理员**：登录 `/login`，写入 admin 会话 cookie（`token`）；管理面支持 cookie 会话、
+  Bearer 会话/兼容凭据、Basic 认证（有限场景）及受控临时令牌（`X-Bifrost-Temp-Token`，
+  需启用 temp token 认证）。
+- **成员**：登录 `/member`，写入成员会话 cookie（`bf_member_session`）；`/api/member/*`
+  只接受成员会话，admin cookie 不满足；成员 cookie 也不能访问管理端点。
+- 密码哈希使用 **bcrypt**；用户名与密码存放在 config store（SQLite / Postgres）。
+- 成员会话与管理员会话通过 `sessions.kind` 区分；成员会话记录 `user_id`。
+
+## 邀请与重置令牌
+
+- 管理员在团队下创建邀请，生成一次性链接 `/invite/<token>`（7 天有效）。
+- 邀请可在管理端复制、重发（轮换 token 并续期）、吊销；被邀请人也可在落地页拒绝。
+- 管理员「重置密码令牌」复用同一 `/invite/<token>` 接受流程。
+- 接受邀请/重置令牌在事务内完成；已被使用、已吊销、已过期或已拒绝的链接显示终态失败页。
+
+## 统一密码策略
+
+成员邀请接受、管理员重置密码令牌接受、成员自助改密与管理员密码统一使用同一策略
+（`framework/auth.GetPasswordPolicyFailures`，UI 同源校验）：
+
+- 至少 12 个字符；
+- 至少一个大写字母、一个小写字母、一个数字、一个特殊字符。
+
+后端强制校验（弱密码返回 400），前端同时显示行内策略错误。策略只约束**新设置**的密码，
+既有 bcrypt hash 继续可登录。
+
+## 会话撤销与账号生命周期
+
+| 动作 | 会话与账号行为 |
+|------|----------------|
+| 成员自助改密 | 删除该用户既有 member 会话（旧 cookie 401），admin 会话不受影响 |
+| 管理员重置密码令牌接受 | 事务内更新密码并撤销该用户既有 member 会话 |
+| 成员「退出所有设备」 | 删除该用户既有 member 会话 |
+| 管理员停用用户（disable 或更新 status=disabled） | 原子设置 `status=disabled` 并撤销该用户 member 会话；重新启用后旧 cookie 仍失效 |
+| 对 disabled 用户发重置令牌 | 返回 409，保持 disabled（需管理员显式重新启用） |
+| 对 disabled 用户使用既有邀请/重置接受 | 拒绝，不静默激活账号 |
+| 旧成员会话（`sessions.user_id IS NULL`） | 无法按用户撤销，保留最长 30 天自然过期；建议受影响的旧部署让成员重新登录 |
+
+## Cookie `Secure`
+
+管理端与成员端登录/清除 cookie 的 `Secure` 判定统一为
+`X-Forwarded-Proto: https` **或**直连 TLS（`ctx.IsTLS()`）；纯 HTTP 时不带 `Secure`。
+cookie 保持 HttpOnly、SameSite 与既有路径/过期语义。
+
+## 尚未实现的认证基线
+
+当前版本**未实现**：
+
+- 登录失败次数限制/限流/锁定；
+- 2FA/TOTP；
+- 多管理员/RBAC 新资源。
+
+部署建议：在公网暴露前通过反向代理做登录接口限流、网络隔离与 TLS 终止，并关注后续独立安全立项。
+临时令牌仅用于特定受控场景（如 MCP per-user OAuth），不等同于管理员/成员会话。

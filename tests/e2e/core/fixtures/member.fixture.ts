@@ -12,7 +12,7 @@ import { APIRequestContext, APIResponse, Browser, BrowserContext, Page, expect }
 const DEFAULT_ADMIN_USERNAME = "admin";
 const DEFAULT_ADMIN_PASSWORD = "CelerRoute-2026";
 
-export const MEMBER_PASSWORD = "MemberPass123";
+export const MEMBER_PASSWORD = "MemberPass123!";
 
 function randomSuffix(): string {
 	return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;

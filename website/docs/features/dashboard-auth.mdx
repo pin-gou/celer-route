@@ -8,14 +8,14 @@ sidebar_position: 3
 
 celer-route 的管理仪表盘（`http://<host>:8080`）默认无需登录即可访问。开启
 **仪表盘密码保护**后，打开仪表盘会先要求登录，`/api/*` 下的所有管理接口也会
-要求 HTTP Basic 认证——只有持有管理员凭据的人才能查看或修改设置。
+要求认证——只有持有管理员凭据或有效管理会话的人才能查看或修改设置。
 
 ## 工作方式
 
 | 环节 | 说明 |
 |------|------|
 | **登录页** | 开启后访问任意工作区页面都会跳转到登录页，输入用户名/密码后方可进入 |
-| **凭据存储** | 用户名与密码存放在配置存储（SQLite 或 Postgres）；密码以 Argon2id 哈希存储，绝不落盘明文 |
+| **凭据存储** | 用户名与密码存放在配置存储（SQLite 或 Postgres）；密码以 **bcrypt** 哈希存储（`framework/encrypt` 的 `encrypt.Hash`），绝不落盘明文 |
 | **密码策略** | 至少 12 个字符，须包含大写、小写、数字、特殊字符——Web UI 与 CLI 共用同一套策略 |
 | **两条路径** | 首次创建管理员只能用 CLI（或 setup_token）；创建完成后，日常改密码、开关认证都在 Web UI 完成 |
 
@@ -110,6 +110,20 @@ Flags:
 在 Docker 容器内通常无需任何 flag——CLI 默认用容器内的 `config.db`，直接
 `celer-route-admin admin reset` 即可。
 
+## 管理面认证方式
+
+管理面（`/api/*` 与仪表盘）的认证不限于某一种方式，按以下顺序判定：
+
+| 方式 | 说明 |
+|------|------|
+| Cookie 会话 | 浏览器登录 `/api/session/login` 后写入 HTTPOnly 会话 cookie（`token`），管理界面日常使用此路径 |
+| Bearer 会话 / 兼容凭据 | `Authorization: Bearer <session-token>` 校验会话；也兼容旧版 `username:password` base64 凭据（向后兼容） |
+| HTTP Basic | `Authorization: Basic ...` 校验管理员用户名 + 密码哈希（有限场景使用） |
+| 受控临时令牌 | `X-Bifrost-Temp-Token`（需启用 temp token 认证，按 method/path scope 校验），不等同于管理员会话 |
+
+WebSocket（管理面）可使用会话校验的短时 ticket/会话凭据。管理员与成员会话通过
+`sessions.kind` 隔离，互不满足对方端点。
+
 ## 安全说明
 
 - CLI **不打开**任何网络监听，只读写 `config.json` 声明的配置存储（SQLite 文件
@@ -126,5 +140,7 @@ Flags:
 - **想临时关闭登录** → Web UI 安全页关掉 **仪表盘密码保护** 开关
 - **CI 自动化初始化** → 用 `--username` + `--password-stdin` + `--yes` 三连，
   把密码通过 stdin 传入，不落命令行
+- **查看静态加密状态 / 配置 `encryption_key`** → 安全设置页「存储加密」卡片只读展示当前姿态；
+  部署必配字段与迁移流程见 [静态加密与 re-encrypt](./encryption)
 - **首次打开开关却看到 CLI 提示** → 正常，此时尚无管理员，按提示用 CLI 创建
   后刷新页面即可

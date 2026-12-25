@@ -25,6 +25,17 @@ export default {
     },
     {
       type: 'category',
+      label: '安全与资产防护',
+      items: [
+        'features/encryption',
+        'features/provider-key-rotation',
+        'features/member-security',
+        'features/unsafe-team-keys',
+        'features/mcp-ssrf',
+      ],
+    },
+    {
+      type: 'category',
       label: 'AI 客户端接入',
       items: ['clients/agent-setup'],
     },

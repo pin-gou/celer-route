@@ -14,12 +14,14 @@ import { GovernancePage } from "../../features/governance/pages/governance.page"
 import { MCPAuthConfigPage } from "../../features/mcp-auth-config/pages/mcp-auth-config.page";
 import { MCPSettingsPage } from "../../features/mcp-settings/pages/mcp-settings.page";
 import { ModelLimitsPage } from "../../features/model-limits/pages/model-limits.page";
+import { ensureAdminSession } from "./member.fixture";
 
 /**
  * Custom test fixtures type
  */
 type BifrostFixtures = {
 	closeDevProfiler: void;
+	ensureAdminAuth: void;
 	sidebarPage: SidebarPage;
 	providersPage: ProvidersPage;
 	virtualKeysPage: VirtualKeysPage;
@@ -65,6 +67,17 @@ export const test = base.extend<BifrostFixtures>({
 				},
 				{ noWaitAfter: true },
 			);
+			await use();
+		},
+		{ auto: true },
+	],
+
+	ensureAdminAuth: [
+		async ({ page }, use) => {
+			// Local environments enable dashboard auth by default. Establish an
+			// admin session via API before each test so existing admin flows keep
+			// working unchanged; when auth is disabled this helper is a no-op.
+			await ensureAdminSession(page.request);
 			await use();
 		},
 		{ auto: true },

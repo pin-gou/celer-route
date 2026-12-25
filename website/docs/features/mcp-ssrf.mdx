@@ -1,0 +1,45 @@
+---
+title: "MCP 严格 SSRF 阻断与运维路径"
+description: "MCP HTTP/SSE 出站严格阻断内网目标，以及使用受控代理、allowlist 或公网入口的接入方式"
+sidebar_position: 9
+---
+
+# MCP 严格 SSRF 阻断与运维路径
+
+本轮目标 5 保持 MCP HTTP/SSE 客户端的**严格 SSRF 阻断**，不新增 `allow_private_network`
+配置字段或放开开关。
+
+## 阻断范围
+
+MCP 出站连接使用 `SSRFSafeDialContext`，以下目标一律拒绝：
+
+- loopback（`127.0.0.0/8`、`::1`）
+- 私有网段（RFC1918 等私网 IPv4/IPv6）
+- CGNAT（`100.64.0.0/10`）
+- link-local（`169.254.0.0/16`、`fe80::/10`）
+- 云元数据地址（如 `169.254.169.254`）
+
+内网/本机 MCP server 被拒绝时，连接错误会包含可读指引：目标被严格 SSRF 策略阻断，
+需通过部署层受控代理、allowlist 或公网入口接入；MCP 配置表单也会显示同源提示。
+
+## 运维路径
+
+| 场景 | 建议路径 |
+|------|----------|
+| 内网 HTTP/SSE MCP server | 经部署层受控代理（反代/网关）暴露为公网可路由入口，或使用具备 allowlist 的出站代理 |
+| 本机 STDIO MCP server | 使用 `stdio` 连接类型（进程内启动，不走网络拨号） |
+| 云上元数据风险 | 保持默认严格阻断，不要尝试通过代理绕过元数据地址限制 |
+
+错误信息不会泄露内部 IP 策略细节以外的敏感内容；拨号策略保持不变。
+
+## 未来如需内网放行
+
+若后续确需支持内网 HTTP/SSE MCP，须遵守 `transports/config.schema.json` 作为唯一事实来源，
+另立评审后新增 additive 字段（例如 `mcp.client_configs[].allow_private_network`，boolean，
+默认 `false`，不配置=保持当前严格阻断；link-local/元数据地址始终阻断），并同步后端 struct、
+UI zod/表单与文档；本轮不实施。
+
+## 相关健壮性保护
+
+MCP 连接、健康检查重连、后台重连、agent 并行工具执行与 codemode 等 goroutine 均已在执行体
+最外层加入 panic recover + 堆栈日志 + channel/waitgroup 收尾，避免子 goroutine panic 拖垮整个网关进程。

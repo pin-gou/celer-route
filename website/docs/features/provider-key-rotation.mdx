@@ -1,0 +1,47 @@
+---
+title: "Provider 凭证轮换"
+description: "原地替换 Provider 密钥凭证、来源提示、config_hash 同步提醒、刷新结果与审计日志"
+sidebar_position: 6
+---
+
+# Provider 凭证轮换
+
+Provider 密钥（`config_keys`）泄露或过期时，可在不修改 KeyID/名称的前提下原地替换凭证，
+避免删除重建导致引用该密钥的虚拟密钥全部失联。
+
+## 接口行为
+
+`POST /api/providers/{provider}/keys/{key_id}/rotate`，请求体：
+
+```json
+{
+  "value": "新的明文凭证"
+}
+```
+
+- 原地替换 `Value`，保留 KeyID、Name 及该 key 的其他配置（权重、模型、启用状态等）。
+- 拒绝空值、脱敏预览占位符（必须粘贴明文新凭证）以及与当前凭证相同的新值。
+- 不支持 keyless provider（无凭证提供商）。
+- 成功后响应 additive 返回：
+  - `refresh_status`：`refreshed` | `failed` | `skipped`
+  - `warnings`：模型刷新失败时的可读原因（不包含新旧凭证）
+  - `key`：脱敏后的密钥视图
+- 刷新失败不会使接口失败（凭证已落库），但前端会显示警告，不再静默成功。
+
+## Web UI 操作
+
+在 Provider 详情 → 密钥 → 某一行点击「轮换凭证」：
+
+- 轮换 Dialog 展示**当前凭证来源**：`plain`（存储值）、`env`（环境变量引用）或 `vault`（Vault 引用）。
+- 明确提示后果：
+  - 新凭证将写入存储（是否加密取决于当前部署的存储加密设置）；
+  - 若当前凭证来自环境变量或 Vault 引用，轮换后会将该引用替换为存储值；
+  - 关联该 provider 的所有团队密钥立即使用新凭证，旧凭证立即失效；
+  - 轮换不支持自动回滚，原凭证值无法恢复。
+- 若该密钥带有 `config_hash`（由 config.json 托管同步），Dialog 会显示 `ConfigSyncAlert` 同步提示。
+- 成功/刷新失败/校验错误均使用本地化提示；失败时在 Dialog 内显示行内错误。
+
+## 审计日志
+
+轮换动作写结构化进程日志（管理员 actor、provider、key_id、UTC 时间、success/fail 与
+`refresh_status`），不包含新旧凭证值。当前版本**不提供持久化审计表或审计中心**。

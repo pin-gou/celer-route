@@ -8,15 +8,15 @@ description: "Set up a username/password for the celer-route admin dashboard: fi
 By default, the celer-route admin dashboard (`http://<host>:8080`) is open to
 anyone who can reach it. Once **dashboard password protection** is enabled,
 opening the dashboard redirects you to a login page, and every `/api/*`
-management endpoint requires HTTP Basic auth — only holders of the admin
-credentials can view or modify settings.
+management endpoint requires authentication — only holders of the admin
+credentials or a valid admin session can view or modify settings.
 
 ## How it works
 
 | Aspect | Description |
 |--------|-------------|
 | **Login page** | Once enabled, visiting any workspace page redirects to the login page; enter username and password to enter |
-| **Credential storage** | Username and password are stored in the config store (SQLite or Postgres); the password is hashed with Argon2id — cleartext is never written to disk |
+| **Credential storage** | Username and password are stored in the config store (SQLite or Postgres); the password is hashed with **bcrypt** (`encrypt.Hash` in `framework/encrypt`) — cleartext is never written to disk |
 | **Password policy** | At least 12 characters, including uppercase, lowercase, digits, and special characters — the Web UI and CLI share the same policy |
 | **Two paths** | The first admin must be created via the CLI (or `setup_token`); after that, day-to-day password changes and auth toggling happen in the Web UI |
 
@@ -121,6 +121,21 @@ Flags:
 Inside a Docker container, no flags are usually needed — the CLI defaults to
 the container's `config.db`. `celer-route-admin admin reset` is enough.
 
+## Management-plane authentication
+
+The management plane (`/api/*` and the dashboard) accepts several credential
+forms, checked in order:
+
+| Method | Description |
+|--------|-------------|
+| Cookie session | Logging in via `/api/session/login` writes an HTTPOnly session cookie (`token`); the dashboard uses this day to day |
+| Bearer session / legacy credential | `Authorization: Bearer <session-token>` validates the session; legacy `username:password` base64 credentials remain supported for backwards compatibility |
+| HTTP Basic | `Authorization: Basic ...` validates the admin username and password hash (limited use cases) |
+| Scoped temp token | `X-Bifrost-Temp-Token` (when temp token auth is enabled; validated per method/path scope), not equivalent to an admin session |
+
+Admin and member sessions are isolated through `sessions.kind` and never satisfy
+each other's endpoints.
+
 ## Security notes
 
 - The CLI **does not open** any network listener. It only reads/writes the
@@ -141,5 +156,6 @@ the container's `config.db`. `celer-route-admin admin reset` is enough.
   protection** switch off on the Web UI Security page
 - **CI auto-init** → combine `--username` + `--password-stdin` + `--yes` and
   pipe the password in via stdin, never the command line
+- **View storage encryption posture / configure `encryption_key`** → the read-only "Storage Encryption" card on the Security page shows the current posture; required deployment fields and migration steps are documented under Deployment
 - **First toggle and you see the CLI prompt** → expected; there is no admin
   yet, follow the prompt to create one via CLI and refresh the page
