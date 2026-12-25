@@ -72,7 +72,8 @@ export interface GatewayDeltaCoverage {
 	models_priced: number;
 	models_total: number;
 	priced_actual_cost: number;
-	total_actual_cost: number;
+	actual_cost_coverage_pct: number;
+	unpriced_actual_cost: number;
 }
 
 export interface GatewayDeltaResponse {
@@ -179,19 +180,28 @@ export interface CacheSavingsParams {
 	end?: string;
 }
 
+export interface CacheSavingsTracker {
+	hits: number;
+	misses: number;
+	hit_rate: number;
+	saved_input_tokens?: number;
+	saved_cost?: number;
+}
+
 export interface CacheSavingsResponse {
 	period: { start: string; end: string };
 	currency: string;
-	window: {
-		cache_hit_requests: number;
-		cache_hit_input_tokens: number;
-		estimated_savings: number;
-	};
-	process: {
-		cache_hits: number;
-		cache_misses: number;
-		hit_rate: number;
-	} | null;
+	hits: number;
+	direct_hits: number;
+	semantic_hits: number;
+	requests: number;
+	hit_rate: number;
+	saved_input_tokens: number;
+	estimated_saved_cost: number;
+	actual_cost: number;
+	prompt_tokens: number;
+	tracker?: CacheSavingsTracker | null;
+	note?: string;
 }
 
 // ── Budget projection ─────────────────────────────────────────────
@@ -291,8 +301,8 @@ export const reportsApi = baseApi.injectEndpoints({
 		getGatewayDelta: builder.query<GatewayDeltaResponse, GatewayDeltaParams | void>({
 			query: (params) => {
 				const out: Record<string, string> = {};
-				if (params?.start) out.start = params.start;
-				if (params?.end) out.end = params.end;
+				if (params?.start) out.start_time = params.start;
+				if (params?.end) out.end_time = params.end;
 				if (params?.accuracy) out.accuracy = params.accuracy;
 				return { url: "/reports/gateway-delta", params: out };
 			},
@@ -407,8 +417,8 @@ export const reportsApi = baseApi.injectEndpoints({
 // and headless export flows.
 export const buildGatewayDeltaExportUrl = (params: GatewayDeltaParams | void): string => {
 	const search = new URLSearchParams();
-	if (params?.start) search.set("start", params.start);
-	if (params?.end) search.set("end", params.end);
+	if (params?.start) search.set("start_time", params.start);
+	if (params?.end) search.set("end_time", params.end);
 	if (params?.accuracy) search.set("accuracy", params.accuracy);
 	const q = search.toString();
 	return `/api/reports/gateway-delta/export${q ? `?${q}` : ""}`;

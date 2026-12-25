@@ -369,12 +369,26 @@ func deltaFilters(start, end time.Time, accuracy string) logstore.SearchFilters 
 // `accuracy` query param.
 const costAccuracyAll = "all"
 
-// parseCostAccuracy reads and validates the `accuracy` query param. Returns
-// false (after writing a 400) when the value isn't a band we can produce.
+// legacyCostAccuracyAliases maps the pre-Phase-3 dashboard labels onto the
+// canonical cost_accuracy bands so old clients/scripts stop 400-ing on their
+// first request (K1). The mapping is additive; unknown values still hit the
+// 400 below.
+var legacyCostAccuracyAliases = map[string]string{
+	"auto":     costAccuracyAll,
+	"exact":    logstore.CostAccuracyProviderReported,
+	"snapshot": logstore.CostAccuracyGatewayEstimated,
+}
+
+// parseCostAccuracy reads, normalizes and validates the `accuracy` query
+// param. Returns the canonical value and false (after writing a 400) when the
+// value isn't a band we can produce.
 func parseCostAccuracy(ctx *fasthttp.RequestCtx) (string, bool) {
 	accuracy := strings.TrimSpace(string(ctx.QueryArgs().Peek("accuracy")))
 	if accuracy == "" {
 		return costAccuracyAll, true
+	}
+	if canonical, ok := legacyCostAccuracyAliases[accuracy]; ok {
+		return canonical, true
 	}
 	if accuracy != costAccuracyAll && !logstore.IsValidCostAccuracy(accuracy) {
 		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf(

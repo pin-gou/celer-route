@@ -175,6 +175,10 @@ func TestParseCostAccuracy(t *testing.T) {
 		{"provider_reported", "provider_reported", false},
 		{"gateway_estimated", "gateway_estimated", false},
 		{"unknown", "unknown", false},
+		// Legacy UI aliases map onto the canonical bands.
+		{"auto", costAccuracyAll, false},
+		{"exact", "provider_reported", false},
+		{"snapshot", "gateway_estimated", false},
 		{"provider-reported", "", true},
 		{"bogus", "", true},
 	}
@@ -264,6 +268,43 @@ func TestStandardPricerExactThenWildcard(t *testing.T) {
 	// A provider with no row at all reports "unpriced" rather than 0-cost.
 	if _, ok := pricer.price("anthropic", "claude", 1_000_000, 0, 0); ok {
 		t.Fatal("expected unpriced provider to report ok=false")
+	}
+}
+
+// TestGatewayDeltaLegacyAccuracyAliasesReturn200 pins K1: the old dashboard
+// values (auto/exact/snapshot) must normalize onto canonical bands and echo
+// the canonical value instead of failing the page's first request with 400.
+func TestGatewayDeltaLegacyAccuracyAliasesReturn200(t *testing.T) {
+	cases := map[string]string{
+		"":         costAccuracyAll,
+		"auto":     costAccuracyAll,
+		"exact":    logstore.CostAccuracyProviderReported,
+		"snapshot": logstore.CostAccuracyGatewayEstimated,
+	}
+	h := NewReportsGatewayDeltaHandler(nil, nil)
+	for in, want := range cases {
+		ctx := newReportsCtx()
+		if in != "" {
+			ctx.QueryArgs().Set("accuracy", in)
+		}
+		h.gatewayDelta(ctx)
+		if ctx.Response.StatusCode() != http.StatusOK {
+			t.Fatalf("accuracy=%q: status = %d, want 200: %s", in, ctx.Response.StatusCode(), ctx.Response.Body())
+		}
+		var body gatewayDeltaResponse
+		if err := json.Unmarshal(ctx.Response.Body(), &body); err != nil {
+			t.Fatalf("accuracy=%q: body is not JSON: %v", in, err)
+		}
+		if body.Accuracy != want {
+			t.Errorf("accuracy=%q: echoed %q, want %q", in, body.Accuracy, want)
+		}
+	}
+
+	ctx := newReportsCtx()
+	ctx.QueryArgs().Set("accuracy", "bogus")
+	h.gatewayDelta(ctx)
+	if ctx.Response.StatusCode() != http.StatusBadRequest {
+		t.Fatalf("accuracy=bogus: status = %d, want 400", ctx.Response.StatusCode())
 	}
 }
 

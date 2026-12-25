@@ -29,8 +29,8 @@ const dateFormatter = new Intl.DateTimeFormat(undefined, {
 // /workspace/reports/cache-savings — answers "how much did the semantic
 // cache save us in the window?" by combining the log-store window view
 // (cache hits + estimated savings) with the in-process tracker (since-boot
-// hit rate). When the semantic cache plugin isn't loaded, the process view
-// is null and only the window view renders.
+// hit rate). The backend returns flat window fields; tracker is optional
+// when the semantic cache plugin isn't loaded.
 export default function CacheSavingsView() {
 	const { t } = useTranslation("reports");
 	const { data, isLoading, isError, error, refetch, isFetching } = useGetCacheSavingsQuery();
@@ -72,6 +72,16 @@ export default function CacheSavingsView() {
 				</Card>
 			)}
 
+			{!isLoading && !isError && !data && (
+				<Card>
+					<CardContent className="py-6">
+						<p className="text-muted-foreground text-sm" data-testid="cache-savings-empty">
+							{t("empty")}
+						</p>
+					</CardContent>
+				</Card>
+			)}
+
 			{!isLoading && !isError && data && (
 				<>
 					<div className="grid grid-cols-1 gap-4 sm:grid-cols-3" data-testid="cache-savings-grid">
@@ -84,7 +94,7 @@ export default function CacheSavingsView() {
 							</CardHeader>
 							<CardContent>
 								<p className="text-2xl font-semibold" data-testid="cache-savings-hit-requests">
-									{formatNumber(data.window.cache_hit_requests)}
+									{formatNumber(data.hits)}
 								</p>
 							</CardContent>
 						</Card>
@@ -98,7 +108,7 @@ export default function CacheSavingsView() {
 							</CardHeader>
 							<CardContent>
 								<p className="text-2xl font-semibold" data-testid="cache-savings-hit-tokens">
-									{formatNumber(data.window.cache_hit_input_tokens)}
+									{formatNumber(data.saved_input_tokens)}
 								</p>
 							</CardContent>
 						</Card>
@@ -112,14 +122,60 @@ export default function CacheSavingsView() {
 							</CardHeader>
 							<CardContent>
 								<p className="text-2xl font-semibold text-green-600" data-testid="cache-savings-amount">
-									{formatCost(data.window.estimated_savings)}
+									{formatCost(data.estimated_saved_cost)}
 								</p>
 								<p className="text-muted-foreground mt-1 text-xs">{data.currency}</p>
 							</CardContent>
 						</Card>
 					</div>
 
-					{data.process && (
+					<Card data-testid="cache-savings-breakdown">
+						<CardHeader className="pb-2">
+							<CardTitle className="text-base">{t("cacheSavings.breakdownTitle")}</CardTitle>
+						</CardHeader>
+						<CardContent>
+							<div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+								<div>
+									<p className="text-muted-foreground text-xs">{t("cacheSavings.directHits")}</p>
+									<p className="text-xl font-semibold" data-testid="cache-savings-direct-hits">
+										{formatNumber(data.direct_hits)}
+									</p>
+								</div>
+								<div>
+									<p className="text-muted-foreground text-xs">{t("cacheSavings.semanticHits")}</p>
+									<p className="text-xl font-semibold" data-testid="cache-savings-semantic-hits">
+										{formatNumber(data.semantic_hits)}
+									</p>
+								</div>
+								<div>
+									<p className="text-muted-foreground text-xs">{t("cacheSavings.totalRequests")}</p>
+									<p className="text-xl font-semibold" data-testid="cache-savings-requests">
+										{formatNumber(data.requests)}
+									</p>
+								</div>
+								<div>
+									<p className="text-muted-foreground text-xs">{t("cacheSavings.hitRate")}</p>
+									<p className="text-xl font-semibold" data-testid="cache-savings-hit-rate">
+										{formatPercent(data.hit_rate)}
+									</p>
+								</div>
+								<div>
+									<p className="text-muted-foreground text-xs">{t("cacheSavings.actualCost")}</p>
+									<p className="text-xl font-semibold" data-testid="cache-savings-actual-cost">
+										{formatCost(data.actual_cost)}
+									</p>
+								</div>
+								<div>
+									<p className="text-muted-foreground text-xs">{t("cacheSavings.promptTokens")}</p>
+									<p className="text-xl font-semibold" data-testid="cache-savings-prompt-tokens">
+										{formatNumber(data.prompt_tokens)}
+									</p>
+								</div>
+							</div>
+						</CardContent>
+					</Card>
+
+					{data.tracker && (
 						<Card>
 							<CardHeader>
 								<CardTitle className="flex items-center gap-2 text-base">
@@ -133,22 +189,42 @@ export default function CacheSavingsView() {
 									<div>
 										<p className="text-muted-foreground text-xs">{t("cacheSavings.hits")}</p>
 										<p className="text-xl font-semibold" data-testid="cache-savings-process-hits">
-											{formatNumber(data.process.cache_hits)}
+											{formatNumber(data.tracker.hits)}
 										</p>
 									</div>
 									<div>
 										<p className="text-muted-foreground text-xs">{t("cacheSavings.misses")}</p>
 										<p className="text-xl font-semibold" data-testid="cache-savings-process-misses">
-											{formatNumber(data.process.cache_misses)}
+											{formatNumber(data.tracker.misses)}
 										</p>
 									</div>
 									<div>
 										<p className="text-muted-foreground text-xs">{t("cacheSavings.hitRate")}</p>
 										<p className="text-xl font-semibold" data-testid="cache-savings-process-rate">
-											{formatPercent(data.process.hit_rate)}
+											{formatPercent(data.tracker.hit_rate)}
 										</p>
 									</div>
 								</div>
+							</CardContent>
+						</Card>
+					)}
+
+					{!data.tracker && (
+						<Card>
+							<CardContent className="py-4">
+								<p className="text-muted-foreground text-sm" data-testid="cache-savings-no-tracker">
+									{t("cacheSavings.noTracker")}
+								</p>
+							</CardContent>
+						</Card>
+					)}
+
+					{data.note && (
+						<Card>
+							<CardContent className="py-4">
+								<p className="text-muted-foreground text-xs" data-testid="cache-savings-note">
+									{data.note}
+								</p>
 							</CardContent>
 						</Card>
 					)}

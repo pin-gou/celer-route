@@ -6,6 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { getErrorMessage, useGetGatewayDeltaQuery } from "@/lib/store";
 import type { GatewayDeltaResponse, GatewayDeltaRow } from "@/lib/store/apis/reportsApi";
+import { buildGatewayDeltaExportUrl } from "@/lib/store/apis/reportsApi";
 import { Link } from "@tanstack/react-router";
 import { ArrowLeft, ArrowUpRight, Download, Loader2, Scale } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -36,7 +37,7 @@ function deltaVariant(delta: number) {
 export default function GatewayDeltaView() {
 	const { t } = useTranslation("reports");
 	const [dimension, setDimension] = useState<Dimension>("provider");
-	const [accuracy, setAccuracy] = useState("auto");
+	const [accuracy, setAccuracy] = useState("all");
 	const [offset, setOffset] = useState(0);
 
 	const params = useMemo(() => ({ accuracy }), [accuracy]);
@@ -45,8 +46,8 @@ export default function GatewayDeltaView() {
 
 	const handleExport = () => {
 		if (!data) return;
-		const search = new URLSearchParams({ start: data.period.start, end: data.period.end, accuracy });
-		window.open(`/api/reports/gateway-delta/export?${search.toString()}`, "_blank", "noopener,noreferrer");
+		const url = buildGatewayDeltaExportUrl({ start: data.period.start, end: data.period.end, accuracy });
+		window.open(url, "_blank", "noopener,noreferrer");
 	};
 
 	const rows: GatewayDeltaRow[] = data ? (dimension === "provider" ? data.providers : data.models) : [];
@@ -74,9 +75,10 @@ export default function GatewayDeltaView() {
 							<SelectValue />
 						</SelectTrigger>
 						<SelectContent>
-							<SelectItem value="auto">{t("gatewayDelta.accuracy_auto")}</SelectItem>
-							<SelectItem value="exact">{t("gatewayDelta.accuracy_exact")}</SelectItem>
-							<SelectItem value="snapshot">{t("gatewayDelta.accuracy_snapshot")}</SelectItem>
+							<SelectItem value="all">{t("gatewayDelta.accuracy_all")}</SelectItem>
+							<SelectItem value="provider_reported">{t("gatewayDelta.accuracy_provider_reported")}</SelectItem>
+							<SelectItem value="gateway_estimated">{t("gatewayDelta.accuracy_gateway_estimated")}</SelectItem>
+							<SelectItem value="unknown">{t("gatewayDelta.accuracy_unknown")}</SelectItem>
 						</SelectContent>
 					</Select>
 					<Button variant="outline" size="sm" onClick={handleExport} disabled={!data} data-testid="gateway-delta-export">
@@ -234,7 +236,8 @@ function TotalStrip({ data }: { data: GatewayDeltaResponse }) {
 function CoverageStrip({ data }: { data: GatewayDeltaResponse }) {
 	const { t } = useTranslation("reports");
 	const cov = data.coverage;
-	const pct = cov.models_total > 0 ? ((cov.models_priced / cov.models_total) * 100).toFixed(1) : "0.0";
+	const modelPct = cov.models_total > 0 ? ((cov.models_priced / cov.models_total) * 100).toFixed(1) : "0.0";
+	const costPct = (cov.actual_cost_coverage_pct ?? 0).toFixed(1);
 	return (
 		<Card data-testid="gateway-delta-coverage">
 			<CardHeader>
@@ -242,9 +245,11 @@ function CoverageStrip({ data }: { data: GatewayDeltaResponse }) {
 				<CardDescription>{t("gatewayDelta.coverageDesc")}</CardDescription>
 			</CardHeader>
 			<CardContent className="text-sm">
-				<span className="font-mono">{pct}%</span>{" "}
+				<span className="font-mono" data-testid="gateway-delta-coverage-pct">
+					{costPct}%
+				</span>{" "}
 				<span className="text-muted-foreground">
-					({cov.models_priced}/{cov.models_total} {t("gatewayDelta.modelsPriced")})
+					({cov.models_priced}/{cov.models_total} {t("gatewayDelta.modelsPriced")} · {modelPct}%)
 				</span>
 			</CardContent>
 		</Card>
