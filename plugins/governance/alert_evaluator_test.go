@@ -9,6 +9,7 @@ import (
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // fakeAlertStore is the minimal AlertEvaluatorStore used by the unit
@@ -142,12 +143,18 @@ func TestAlertEvaluatorFiresOnSoftThreshold(t *testing.T) {
 	}
 	eval.EvaluateSoftThresholds(context.Background(), result)
 	assert.Equal(t, 1, store.createCalls, "exactly one event should be created")
+	require.Len(t, store.events, 1)
+	for _, ev := range store.events {
+		assert.InDelta(t, 81.0, ev.MetricValue, 0.0001, "percent metric must record the percentage value")
+		assert.Contains(t, ev.Message, "%", "percent message must carry the percent unit")
+	}
 }
 
-// TestAlertEvaluatorCooldownSkipsDuplicateFiring ensures that within
-// the rule's cooldown window, the second fire produces a "skipped"
-// event rather than a "pending" one.
-func TestAlertEvaluatorCooldownSkipsDuplicateFiring(t *testing.T) {
+// TestAlertEvaluatorCooldownHitWritesNoEvent pins the K2 fix: a cooldown
+// suppression must not write any event row (the old implementation wrote a
+// "skipped" row on every request, flooding the table and refreshing
+// triggered_at so the cooldown never expired under sustained traffic).
+func TestAlertEvaluatorCooldownHitWritesNoEvent(t *testing.T) {
 	store := newFakeAlertStore()
 	store.rules = []tables.TableAlertRule{
 		{
@@ -181,15 +188,104 @@ func TestAlertEvaluatorCooldownSkipsDuplicateFiring(t *testing.T) {
 		},
 	}
 	eval.EvaluateSoftThresholds(context.Background(), result)
-	// Two CreateAlertEvent calls — one for the pre-seeded "recent" was
-	// inserted by the test setup itself; the second call records the
-	// cooldown-skipped event from the evaluator.
+	assert.Equal(t, 0, store.createCalls, "cooldown suppression must not write any alert event")
+	assert.Len(t, store.events, 1, "only the pre-seeded event should exist")
+}
+
+// TestAlertEvaluatorCooldownExpiresUnderContinuousTraffic pins the second half
+// of K2: while requests keep hitting the same rule, the cooldown must expire
+// based on the last REAL firing, not on suppressed attempts. Pre-fix, each
+// suppressed request wrote a skipped event whose triggered_at refreshed the
+// cooldown window forever.
+func TestAlertEvaluatorCooldownExpiresUnderContinuousTraffic(t *testing.T) {
+	store := newFakeAlertStore()
+	store.rules = []tables.TableAlertRule{
+		{
+			ID:              "rule-1",
+			Name:            "team 80%",
+			ScopeType:       tables.AlertScopeTeam,
+			ScopeID:         "t1",
+			Metric:          tables.AlertMetricBudgetUsagePercent,
+			Comparison:      tables.AlertComparisonGTE,
+			Threshold:       80,
+			CooldownMinutes: 60,
+			Status:          tables.AlertStatusEnabled,
+		},
+	}
+	teamID := "t1"
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	eval := NewAlertEvaluator(store, noopLogger{}, nil)
+	eval.now = func() time.Time { return now }
+	result := &EvaluationResult{
+		Decision: DecisionAllow,
+		BudgetInfo: []*tables.TableBudget{
+			{ID: "budget-1", TeamID: &teamID, MaxLimit: 100, CurrentUsage: 85},
+		},
+	}
+
+	// t0: fires.
+	eval.EvaluateSoftThresholds(context.Background(), result)
 	assert.Equal(t, 1, store.createCalls)
-	for _, e := range store.events {
-		if e.ID == "recent" {
-			continue
-		}
-		assert.Equal(t, tables.AlertEventDeliveryStatusSkipped, e.DeliveryStatus)
+
+	// t0 + 30m: suppressed inside the 60m cooldown window, zero writes.
+	now = now.Add(30 * time.Minute)
+	eval.EvaluateSoftThresholds(context.Background(), result)
+	assert.Equal(t, 1, store.createCalls, "suppressed firing inside cooldown must not write")
+
+	// t0 + 70m: the real firing at t0 is now older than the 60m cooldown, so
+	// sustained traffic must trigger again.
+	now = now.Add(40 * time.Minute)
+	eval.EvaluateSoftThresholds(context.Background(), result)
+	assert.Equal(t, 2, store.createCalls, "cooldown must expire based on the last real firing")
+}
+
+// TestAlertEvaluatorAmountMetricUsesCurrentUsage pins S3: budget_usage_amount
+// compares rule.Threshold against the monetary CurrentUsage value, not against
+// the 0-100 percentage of max. A rule at $500 must fire at $600 usage and stay
+// quiet at $400, even when the percentage would tell a different story.
+func TestAlertEvaluatorAmountMetricUsesCurrentUsage(t *testing.T) {
+	store := newFakeAlertStore()
+	store.rules = []tables.TableAlertRule{
+		{
+			ID:              "rule-amount",
+			Name:            "amount 500",
+			ScopeType:       tables.AlertScopeTeam,
+			ScopeID:         "t1",
+			Metric:          tables.AlertMetricBudgetUsageAmount,
+			Comparison:      tables.AlertComparisonGTE,
+			Threshold:       500,
+			CooldownMinutes: 60,
+			Status:          tables.AlertStatusEnabled,
+		},
+	}
+	teamID := "t1"
+	eval := NewAlertEvaluator(store, noopLogger{}, nil)
+
+	// $400 usage (20% of $2000) is below the $500 threshold → no event.
+	below := &EvaluationResult{
+		Decision: DecisionAllow,
+		BudgetInfo: []*tables.TableBudget{
+			{ID: "budget-1", TeamID: &teamID, MaxLimit: 2000, CurrentUsage: 400},
+		},
+	}
+	eval.EvaluateSoftThresholds(context.Background(), below)
+	assert.Equal(t, 0, store.createCalls, "amount metric must not fire below the monetary threshold")
+
+	// $600 usage (30% of $2000) is above the $500 threshold → fires with the
+	// monetary value, not 30.
+	above := &EvaluationResult{
+		Decision: DecisionAllow,
+		BudgetInfo: []*tables.TableBudget{
+			{ID: "budget-1", TeamID: &teamID, MaxLimit: 2000, CurrentUsage: 600},
+		},
+	}
+	eval.EvaluateSoftThresholds(context.Background(), above)
+	assert.Equal(t, 1, store.createCalls, "amount metric must fire above the monetary threshold")
+	require.Len(t, store.events, 1)
+	for _, ev := range store.events {
+		assert.InDelta(t, 600.0, ev.MetricValue, 0.0001, "event metric_value must be the monetary amount")
+		assert.Equal(t, string(tables.WebhookEventAlertBudgetThreshold), ev.Event)
+		assert.Contains(t, ev.Message, "$", "amount message must carry the currency unit")
 	}
 }
 
@@ -199,14 +295,14 @@ func TestAlertEvaluatorDisabledRuleSkipped(t *testing.T) {
 	store := newFakeAlertStore()
 	store.rules = []tables.TableAlertRule{
 		{
-			ID:        "rule-1",
-			ScopeType: tables.AlertScopeTeam,
-			ScopeID:   "t1",
-			Metric:    tables.AlertMetricBudgetUsagePercent,
-			Comparison: tables.AlertComparisonGTE,
-			Threshold: 80,
+			ID:              "rule-1",
+			ScopeType:       tables.AlertScopeTeam,
+			ScopeID:         "t1",
+			Metric:          tables.AlertMetricBudgetUsagePercent,
+			Comparison:      tables.AlertComparisonGTE,
+			Threshold:       80,
 			CooldownMinutes: 60,
-			Status:    tables.AlertStatusDisabled,
+			Status:          tables.AlertStatusDisabled,
 		},
 	}
 	teamID := "t1"
@@ -230,14 +326,21 @@ func TestAlertEvaluatorIgnoresErrorRateAndCacheMissRules(t *testing.T) {
 		{
 			ID:        "rule-err",
 			ScopeType: tables.AlertScopeTeam, ScopeID: "t1",
-			Metric: tables.AlertMetricErrorRate,
+			Metric:     tables.AlertMetricErrorRate,
+			Comparison: tables.AlertComparisonGTE, Threshold: 5,
+			CooldownMinutes: 60, Status: tables.AlertStatusEnabled,
+		},
+		{
+			ID:        "rule-spend",
+			ScopeType: tables.AlertScopeTeam, ScopeID: "t1",
+			Metric:     tables.AlertMetricSpendRate,
 			Comparison: tables.AlertComparisonGTE, Threshold: 5,
 			CooldownMinutes: 60, Status: tables.AlertStatusEnabled,
 		},
 		{
 			ID:        "rule-cache",
 			ScopeType: tables.AlertScopeTeam, ScopeID: "t1",
-			Metric: tables.AlertMetricCacheMissRate,
+			Metric:     tables.AlertMetricCacheMissRate,
 			Comparison: tables.AlertComparisonGTE, Threshold: 5,
 			CooldownMinutes: 60, Status: tables.AlertStatusEnabled,
 		},

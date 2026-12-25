@@ -10,9 +10,9 @@ import (
 
 // AlertEventDeliveryStatus mirrors the webhook delivery outcomes so an event
 // row can answer "did this fire arrive at its target" without joining the
-// delivery history table. The "skipped" value is for cooldown-suppressed
-// soft-threshold hits where we still want a row (helps rate-of-fire reports)
-// but no actual delivery was attempted.
+// delivery history table. "skipped" means the firing was recorded but no
+// subscribed endpoint was available for delivery; cooldown-suppressed hits
+// write no row at all.
 const (
 	AlertEventDeliveryStatusPending   = "pending"
 	AlertEventDeliveryStatusDelivered = "delivered"
@@ -30,19 +30,19 @@ const (
 // budget.exceeded event emitted by the async job may or may not have one
 // depending on whether any channel succeeded.
 type TableAlertEvent struct {
-	ID                string    `gorm:"primaryKey;type:varchar(36)" json:"id"`
-	RuleID            string    `gorm:"type:varchar(36);not null;index:idx_alert_events_rule" json:"rule_id"`
-	ScopeType         string    `gorm:"type:varchar(32);not null;index:idx_alert_events_scope" json:"scope_type"`
-	ScopeID           string    `gorm:"type:varchar(255);not null;default:'';index:idx_alert_events_scope" json:"scope_id"`
-	Event             string    `gorm:"type:varchar(64);not null;index:idx_alert_events_event" json:"event"`
-	MetricValue       float64   `gorm:"type:decimal(20,6);not null" json:"metric_value"`
-	Threshold         float64   `gorm:"type:decimal(20,6);not null" json:"threshold"`
-	Message           string    `gorm:"type:text" json:"message"`
-	DeliveryStatus    string    `gorm:"type:varchar(16);not null;default:'pending'" json:"delivery_status"`
-	WebhookDeliveryID string    `gorm:"type:varchar(36);null;index" json:"webhook_delivery_id,omitempty"`
-	TriggeredAt       time.Time `gorm:"index;not null" json:"triggered_at"`
+	ID                string     `gorm:"primaryKey;type:varchar(36)" json:"id"`
+	RuleID            string     `gorm:"type:varchar(36);not null;index:idx_alert_events_rule" json:"rule_id"`
+	ScopeType         string     `gorm:"type:varchar(32);not null;index:idx_alert_events_scope" json:"scope_type"`
+	ScopeID           string     `gorm:"type:varchar(255);not null;default:'';index:idx_alert_events_scope" json:"scope_id"`
+	Event             string     `gorm:"type:varchar(64);not null;index:idx_alert_events_event" json:"event"`
+	MetricValue       float64    `gorm:"type:decimal(20,6);not null" json:"metric_value"`
+	Threshold         float64    `gorm:"type:decimal(20,6);not null" json:"threshold"`
+	Message           string     `gorm:"type:text" json:"message"`
+	DeliveryStatus    string     `gorm:"type:varchar(16);not null;default:'pending'" json:"delivery_status"`
+	WebhookDeliveryID string     `gorm:"type:varchar(36);null;index" json:"webhook_delivery_id,omitempty"`
+	TriggeredAt       time.Time  `gorm:"index;not null" json:"triggered_at"`
 	ResolvedAt        *time.Time `json:"resolved_at,omitempty"`
-	CreatedAt         time.Time `gorm:"not null" json:"created_at"`
+	CreatedAt         time.Time  `gorm:"not null" json:"created_at"`
 }
 
 // TableName sets the backing table.

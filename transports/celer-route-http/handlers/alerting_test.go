@@ -1,12 +1,17 @@
 package handlers
 
 import (
+	"context"
+	"encoding/json"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/valyala/fasthttp"
 )
 
 // TestComputeBudgetProjectionStableZeroRate covers the "no projection"
@@ -90,4 +95,72 @@ func TestSafePercentZeroMax(t *testing.T) {
 	assert.Equal(t, 0.0, safePercent(50, 0))
 	assert.Equal(t, 0.0, safePercent(50, -10))
 	assert.Equal(t, 75.0, safePercent(75, 100))
+}
+
+// newAlertingHandlerTestStore builds a real sqlite-backed configstore so the
+// handler tests exercise the full create/update validation path (table hook +
+// handler 422 gate) rather than a mock.
+func newAlertingHandlerTestStore(t *testing.T) configstore.ConfigStore {
+	t.Helper()
+	store, err := configstore.NewConfigStore(context.Background(), &configstore.Config{
+		Enabled: true,
+		Type:    configstore.ConfigStoreTypeSQLite,
+		Config:  &configstore.SQLiteConfig{Path: filepath.Join(t.TempDir(), "alerting.db")},
+	}, testLogger{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	return store
+}
+
+// TestAlertRuleHandlerRejectsUnavailableMetrics verifies that creating or
+// updating a rule with spend_rate / error_rate / cache_miss_rate returns 422
+// with a readable message and no internal phase code.
+func TestAlertRuleHandlerRejectsUnavailableMetrics(t *testing.T) {
+	store := newAlertingHandlerTestStore(t)
+	h := NewAlertingHandler(store, nil, nil)
+	ctx := context.Background()
+
+	// Seed a valid rule first so update has a target.
+	existing := &tables.TableAlertRule{
+		Name:            "base",
+		ScopeType:       tables.AlertScopeGlobal,
+		Metric:          tables.AlertMetricBudgetUsagePercent,
+		Threshold:       80,
+		Comparison:      tables.AlertComparisonGTE,
+		CooldownMinutes: 60,
+		Status:          tables.AlertStatusEnabled,
+	}
+	require.NoError(t, store.CreateAlertRule(ctx, existing))
+
+	for _, metric := range []string{
+		tables.AlertMetricSpendRate,
+		tables.AlertMetricErrorRate,
+		tables.AlertMetricCacheMissRate,
+	} {
+		t.Run("create_"+metric, func(t *testing.T) {
+			body := `{"name":"r","scope_type":"global","metric":"` + metric + `","threshold":5,"comparison":"gte","cooldown_minutes":60,"status":"enabled"}`
+			reqCtx := newWebhookRequestCtx(body, nil)
+			h.createAlertRule(reqCtx)
+			assert.Equal(t, fasthttp.StatusUnprocessableEntity, reqCtx.Response.StatusCode(), "body: %s", reqCtx.Response.Body())
+			var payload map[string]any
+			require.NoError(t, json.Unmarshal(reqCtx.Response.Body(), &payload))
+			errField, _ := payload["error"].(map[string]any)
+			message, _ := errField["message"].(string)
+			assert.Contains(t, message, "not available", "message should explain metric unavailable: %s", message)
+			assert.NotContains(t, message, "P1", "message must not leak internal phase code")
+		})
+
+		t.Run("update_"+metric, func(t *testing.T) {
+			body := `{"name":"r","scope_type":"global","metric":"` + metric + `","threshold":5,"comparison":"gte","cooldown_minutes":60,"status":"enabled"}`
+			reqCtx := newWebhookRequestCtx(body, map[string]string{"id": existing.ID})
+			h.updateAlertRule(reqCtx)
+			assert.Equal(t, fasthttp.StatusUnprocessableEntity, reqCtx.Response.StatusCode(), "body: %s", reqCtx.Response.Body())
+			var payload map[string]any
+			require.NoError(t, json.Unmarshal(reqCtx.Response.Body(), &payload))
+			errField, _ := payload["error"].(map[string]any)
+			message, _ := errField["message"].(string)
+			assert.Contains(t, message, "not available", "message should explain metric unavailable: %s", message)
+			assert.NotContains(t, message, "P1", "message must not leak internal phase code")
+		})
+	}
 }

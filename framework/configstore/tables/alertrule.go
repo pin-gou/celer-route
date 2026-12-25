@@ -37,10 +37,11 @@ var ValidAlertScopes = []string{
 	AlertScopeModel,
 }
 
-// AlertMetric enumerates the metric axis the rule evaluates. The first three
-// are P0 (live); cache_miss_rate is P1 and rejected at create-time per
-// 02-alerting/data-model.md §1 — the UI hides it and the backend returns 422
-// so callers learn early.
+// AlertMetric enumerates the metric axis the rule evaluates. Only
+// budget_usage_percent and budget_usage_amount are evaluated today;
+// spend_rate / error_rate / cache_miss_rate stay in the canonical enum for
+// forward compatibility but are rejected at create/update time (422) so
+// callers cannot persist a rule that would never fire.
 const (
 	AlertMetricBudgetUsagePercent = "budget_usage_percent"
 	AlertMetricBudgetUsageAmount  = "budget_usage_amount"
@@ -49,9 +50,9 @@ const (
 	AlertMetricCacheMissRate      = "cache_miss_rate"
 )
 
-// ValidAlertMetrics is the canonical metric set; AlertMetricCacheMissRate is
-// present so the enum surface is complete, but BeforeSave refuses to persist
-// a rule with it until 04-security CacheStatsTracker lands.
+// ValidAlertMetrics is the canonical metric set; metrics without an
+// evaluator are still listed so the enum contract is stable, but
+// AlertMetricDisabledReason refuses persistence for them.
 var ValidAlertMetrics = []string{
 	AlertMetricBudgetUsagePercent,
 	AlertMetricBudgetUsageAmount,
@@ -60,11 +61,33 @@ var ValidAlertMetrics = []string{
 	AlertMetricCacheMissRate,
 }
 
-// IsAlertMetricP1Only reports whether the metric is reserved for the P1
-// phase. Phase-3 callers MUST refuse persistence with these metrics so the
-// UI never sees a half-built rule.
+// AlertMetricDisabledReason returns a user-facing reason when the metric has
+// no evaluator yet, or "" when the metric is available. Keep this the single
+// source of truth for both the table hook and the HTTP handler so the
+// rejection message never drifts between layers.
+func AlertMetricDisabledReason(metric string) string {
+	normalized := strings.ToLower(strings.TrimSpace(metric))
+	switch normalized {
+	case AlertMetricSpendRate, AlertMetricErrorRate, AlertMetricCacheMissRate:
+		return fmt.Sprintf(
+			"alert rule metric %q is not available yet; supported metrics are %s and %s",
+			normalized, AlertMetricBudgetUsagePercent, AlertMetricBudgetUsageAmount,
+		)
+	default:
+		return ""
+	}
+}
+
+// IsAlertMetricDisabled reports whether the metric is rejected until its
+// evaluator lands.
+func IsAlertMetricDisabled(metric string) bool {
+	return AlertMetricDisabledReason(metric) != ""
+}
+
+// IsAlertMetricP1Only is kept as an alias for older callers; prefer
+// IsAlertMetricDisabled / AlertMetricDisabledReason.
 func IsAlertMetricP1Only(metric string) bool {
-	return metric == AlertMetricCacheMissRate
+	return IsAlertMetricDisabled(metric)
 }
 
 // AlertComparison is the threshold direction. "lte" is supplied so future
@@ -113,19 +136,19 @@ type AlertChannel struct {
 // Channels are persisted as a JSON blob rather than a join table because the
 // set is small (typically 1-3) and the shape varies by channel type.
 type TableAlertRule struct {
-	ID              string    `gorm:"primaryKey;type:varchar(36)" json:"id"`
-	Name            string    `gorm:"type:varchar(255);not null" json:"name"`
-	ScopeType       string    `gorm:"type:varchar(32);not null;index:idx_alert_rules_scope" json:"scope_type"`
-	ScopeID         string    `gorm:"type:varchar(255);not null;default:'';index:idx_alert_rules_scope" json:"scope_id"`
-	Metric          string    `gorm:"type:varchar(64);not null" json:"metric"`
-	Threshold       float64   `gorm:"type:decimal(20,6);not null" json:"threshold"`
-	Comparison      string    `gorm:"type:varchar(8);not null;default:'gte'" json:"comparison"`
-	CooldownMinutes int       `gorm:"not null;default:60" json:"cooldown_minutes"`
-	Status          string    `gorm:"type:varchar(16);not null;default:'enabled'" json:"status"`
-	ChannelsJSON    string    `gorm:"type:text;not null;default:'[]'" json:"-"`
+	ID              string         `gorm:"primaryKey;type:varchar(36)" json:"id"`
+	Name            string         `gorm:"type:varchar(255);not null" json:"name"`
+	ScopeType       string         `gorm:"type:varchar(32);not null;index:idx_alert_rules_scope" json:"scope_type"`
+	ScopeID         string         `gorm:"type:varchar(255);not null;default:'';index:idx_alert_rules_scope" json:"scope_id"`
+	Metric          string         `gorm:"type:varchar(64);not null" json:"metric"`
+	Threshold       float64        `gorm:"type:decimal(20,6);not null" json:"threshold"`
+	Comparison      string         `gorm:"type:varchar(8);not null;default:'gte'" json:"comparison"`
+	CooldownMinutes int            `gorm:"not null;default:60" json:"cooldown_minutes"`
+	Status          string         `gorm:"type:varchar(16);not null;default:'enabled'" json:"status"`
+	ChannelsJSON    string         `gorm:"type:text;not null;default:'[]'" json:"-"`
 	Channels        []AlertChannel `gorm:"-" json:"channels"`
-	CreatedAt       time.Time `gorm:"index;not null" json:"created_at"`
-	UpdatedAt       time.Time `gorm:"index;not null" json:"updated_at"`
+	CreatedAt       time.Time      `gorm:"index;not null" json:"created_at"`
+	UpdatedAt       time.Time      `gorm:"index;not null" json:"updated_at"`
 }
 
 // TableName sets the backing table.
@@ -189,8 +212,8 @@ func (r *TableAlertRule) BeforeSave(tx *gorm.DB) error {
 	if !containsString(ValidAlertMetrics, r.Metric) {
 		return fmt.Errorf("alert rule metric %q is not supported", r.Metric)
 	}
-	if IsAlertMetricP1Only(r.Metric) {
-		return fmt.Errorf("alert rule metric %q is reserved for a future release (P1)", r.Metric)
+	if reason := AlertMetricDisabledReason(r.Metric); reason != "" {
+		return errors.New(reason)
 	}
 	switch r.Comparison {
 	case AlertComparisonGTE, AlertComparisonLTE:

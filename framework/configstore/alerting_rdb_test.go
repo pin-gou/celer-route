@@ -2,7 +2,6 @@ package configstore
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -94,27 +93,35 @@ func TestAlertRuleCreateRoundtrip(t *testing.T) {
 	assert.Nil(t, gone)
 }
 
-// TestAlertRuleCreateRejectsCacheMissRate locks in the P1 block at the
-// store layer as well — a regression in the table hook would otherwise
-// let a config-file import smuggle in the metric and the API layer
-// would not catch it (the API only sees what the store accepts).
-func TestAlertRuleCreateRejectsCacheMissRate(t *testing.T) {
+// TestAlertRuleCreateRejectsUnavailableMetrics locks in the store-layer block
+// for every metric that has no evaluator yet (cache_miss_rate, spend_rate,
+// error_rate). A regression in the table hook would otherwise let a config
+// import smuggle in a rule that is accepted but can never fire.
+func TestAlertRuleCreateRejectsUnavailableMetrics(t *testing.T) {
 	store := newAlertingTestStore(t)
 	ctx := context.Background()
-	rule := &tables.TableAlertRule{
-		Name:            "p1",
-		ScopeType:       tables.AlertScopeGlobal,
-		Metric:          tables.AlertMetricCacheMissRate,
-		Comparison:      tables.AlertComparisonGTE,
-		Threshold:       10,
-		CooldownMinutes: 60,
-		Status:          tables.AlertStatusEnabled,
+	metrics := []string{
+		tables.AlertMetricCacheMissRate,
+		tables.AlertMetricSpendRate,
+		tables.AlertMetricErrorRate,
 	}
-	err := store.CreateAlertRule(ctx, rule)
-	require.Error(t, err)
-	assert.True(t,
-		strings.Contains(err.Error(), "P1") || strings.Contains(err.Error(), "reserved"),
-		"error should reference P1 block: %v", err)
+	for _, metric := range metrics {
+		t.Run(metric, func(t *testing.T) {
+			rule := &tables.TableAlertRule{
+				Name:            "unavailable",
+				ScopeType:       tables.AlertScopeGlobal,
+				Metric:          metric,
+				Comparison:      tables.AlertComparisonGTE,
+				Threshold:       10,
+				CooldownMinutes: 60,
+				Status:          tables.AlertStatusEnabled,
+			}
+			err := store.CreateAlertRule(ctx, rule)
+			require.Error(t, err, "metric %s must be rejected at create time", metric)
+			assert.Contains(t, err.Error(), "not available", "error should explain the metric is unavailable: %v", err)
+			assert.NotContains(t, err.Error(), "P1", "error must not leak internal phase codes: %v", err)
+		})
+	}
 }
 
 // TestListAlertRulesForScopeMixed covers the AlertEvaluator lookup:
@@ -256,7 +263,7 @@ func TestAlertEventDeliveryStatusUpdate(t *testing.T) {
 	ctx := context.Background()
 	e := &tables.TableAlertEvent{
 		RuleID: "r1", ScopeType: tables.AlertScopeTeam, ScopeID: "t1",
-		Event:     string(tables.WebhookEventAlertBudgetThreshold),
+		Event:       string(tables.WebhookEventAlertBudgetThreshold),
 		TriggeredAt: time.Now().UTC(),
 	}
 	require.NoError(t, store.CreateAlertEvent(ctx, e))
@@ -265,6 +272,53 @@ func TestAlertEventDeliveryStatusUpdate(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, got)
 	assert.Equal(t, tables.AlertEventDeliveryStatusDelivered, got.DeliveryStatus)
+}
+
+// TestLatestAlertEventForRuleIgnoresSkippedEvents pins the K2 store contract:
+// cooldown is advanced only by real firing events. A skipped row must never be
+// returned as the "latest firing", otherwise legacy skipped rows would keep
+// suppressing future firings.
+func TestLatestAlertEventForRuleIgnoresSkippedEvents(t *testing.T) {
+	store := newAlertingTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	skipped := &tables.TableAlertEvent{
+		RuleID:         "r1",
+		ScopeType:      tables.AlertScopeTeam,
+		ScopeID:        "t1",
+		Event:          string(tables.WebhookEventAlertBudgetThreshold),
+		MetricValue:    81,
+		Threshold:      80,
+		Message:        "suppressed",
+		DeliveryStatus: tables.AlertEventDeliveryStatusSkipped,
+		TriggeredAt:    now.Add(-30 * time.Second),
+	}
+	require.NoError(t, store.CreateAlertEvent(ctx, skipped))
+
+	// Only-skipped in window → no real firing found.
+	latest, err := store.LatestAlertEventForRule(ctx, "r1", tables.AlertScopeTeam, "t1", now.Add(-time.Minute))
+	require.NoError(t, err)
+	assert.Nil(t, latest, "skipped events must not advance the cooldown")
+
+	// A real firing is still returned even when a newer skipped row exists.
+	real := &tables.TableAlertEvent{
+		RuleID:         "r1",
+		ScopeType:      tables.AlertScopeTeam,
+		ScopeID:        "t1",
+		Event:          string(tables.WebhookEventAlertBudgetThreshold),
+		MetricValue:    85,
+		Threshold:      80,
+		Message:        "real",
+		DeliveryStatus: tables.AlertEventDeliveryStatusDelivered,
+		TriggeredAt:    now.Add(-2 * time.Minute),
+	}
+	require.NoError(t, store.CreateAlertEvent(ctx, real))
+
+	latest, err = store.LatestAlertEventForRule(ctx, "r1", tables.AlertScopeTeam, "t1", now.Add(-5*time.Minute))
+	require.NoError(t, err)
+	require.NotNil(t, latest)
+	assert.Equal(t, real.ID, latest.ID, "latest real firing must be returned, not the skipped row")
 }
 
 // _ ensures unused imports don't sneak in via future refactors.

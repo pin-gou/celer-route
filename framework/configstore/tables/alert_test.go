@@ -46,26 +46,54 @@ func TestTableAlertRuleBeforeSaveNormalises(t *testing.T) {
 	}
 }
 
-// TestTableAlertRuleRejectsCacheMissRate locks in the P1 block: a rule
-// with metric=cache_miss_rate must be rejected at save time so the API
-// layer never has to chase after a 422 on a rule that someone tried to
-// smuggle in via config-file import.
-func TestTableAlertRuleRejectsCacheMissRate(t *testing.T) {
-	rule := &TableAlertRule{
-		Name:            "p1 cache miss",
-		ScopeType:       AlertScopeGlobal,
-		Metric:          AlertMetricCacheMissRate,
-		Threshold:       10,
-		Comparison:      AlertComparisonGTE,
-		CooldownMinutes: 60,
-		Status:          AlertStatusEnabled,
+// TestTableAlertRuleRejectsUnavailableMetrics locks in the save-time block
+// for every metric that has no evaluator yet (cache_miss_rate, spend_rate,
+// error_rate). The error must be user-facing and must not leak internal
+// phase codes.
+func TestTableAlertRuleRejectsUnavailableMetrics(t *testing.T) {
+	for _, metric := range []string{
+		AlertMetricCacheMissRate,
+		AlertMetricSpendRate,
+		AlertMetricErrorRate,
+	} {
+		t.Run(metric, func(t *testing.T) {
+			rule := &TableAlertRule{
+				Name:            "unavailable",
+				ScopeType:       AlertScopeGlobal,
+				Metric:          metric,
+				Threshold:       10,
+				Comparison:      AlertComparisonGTE,
+				CooldownMinutes: 60,
+				Status:          AlertStatusEnabled,
+			}
+			err := rule.BeforeSave(nil)
+			if err == nil {
+				t.Fatalf("BeforeSave accepted unavailable metric %s", metric)
+			}
+			if !strings.Contains(err.Error(), "not available") {
+				t.Fatalf("BeforeSave error should explain metric is unavailable, got: %v", err)
+			}
+			if strings.Contains(err.Error(), "P1") {
+				t.Fatalf("BeforeSave error must not leak internal phase code, got: %v", err)
+			}
+		})
 	}
-	err := rule.BeforeSave(nil)
-	if err == nil {
-		t.Fatalf("BeforeSave accepted cache_miss_rate — P1 metric should be rejected")
+}
+
+// TestTableAlertRuleUnavailableMetricHelper covers the helper shared by the
+// table hook and the HTTP handler: cache_miss_rate / spend_rate / error_rate
+// are disabled now, while budget_usage_percent / budget_usage_amount stay
+// available.
+func TestTableAlertRuleUnavailableMetricHelper(t *testing.T) {
+	for _, metric := range []string{AlertMetricCacheMissRate, AlertMetricSpendRate, AlertMetricErrorRate} {
+		if !IsAlertMetricP1Only(metric) {
+			t.Fatalf("metric %s should be reported as unavailable", metric)
+		}
 	}
-	if !strings.Contains(err.Error(), "P1") {
-		t.Fatalf("BeforeSave error should mention P1, got: %v", err)
+	for _, metric := range []string{AlertMetricBudgetUsagePercent, AlertMetricBudgetUsageAmount} {
+		if IsAlertMetricP1Only(metric) {
+			t.Fatalf("metric %s should remain available", metric)
+		}
 	}
 }
 

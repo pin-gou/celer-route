@@ -146,11 +146,6 @@ func (e *AlertEvaluator) EnqueueBudgetExceeded(ctx context.Context, budget *conf
 
 // evaluateOne fans a single (scope, budget) pair through the rule matcher.
 func (e *AlertEvaluator) evaluateOne(ctx context.Context, scopeType, scopeID string, budget *configstoreTables.TableBudget) {
-	max := budget.EffectiveMaxLimit()
-	if max <= 0 {
-		return
-	}
-	percent := budget.CurrentUsage / max * 100
 	// G6/C-4: route the rule lookup through the in-process TTL cache so the
 	// hot path doesn't hit the DB on every request. evaluateOne is called
 	// once per (budget × scope) pair, and most pairs hit the same scope
@@ -162,15 +157,17 @@ func (e *AlertEvaluator) evaluateOne(ctx context.Context, scopeType, scopeID str
 		e.logger.Warn("alert: list rules for %s/%s failed: %v", scopeType, scopeID, err)
 		return
 	}
+	max := budget.EffectiveMaxLimit()
 	for i := range rules {
 		rule := &rules[i]
-		if !ruleMetricMatches(rule, scopeType, budget) {
+		spec, value, ok := metricObservationFor(rule, budget)
+		if !ok {
 			continue
 		}
-		if !rule.ShouldFire(percent) {
+		if !rule.ShouldFire(value) {
 			continue
 		}
-		e.fireAndEnqueue(ctx, rule, scopeType, scopeID, percent, max, budget)
+		e.fireAndEnqueue(ctx, rule, scopeType, scopeID, value, max, spec)
 	}
 }
 
@@ -182,9 +179,9 @@ func (e *AlertEvaluator) fireAndEnqueue(
 	ctx context.Context,
 	rule *configstoreTables.TableAlertRule,
 	scopeType, scopeID string,
-	percent float64,
+	value float64,
 	max float64,
-	budget *configstoreTables.TableBudget,
+	spec alertMetricSpec,
 ) {
 	now := e.now()
 	cooldownStart := now.Add(-rule.CooldownDuration())
@@ -192,22 +189,10 @@ func (e *AlertEvaluator) fireAndEnqueue(
 	if err != nil {
 		e.logger.Warn("alert: cooldown lookup for rule %s failed: %v", rule.ID, err)
 	} else if last != nil {
-		// Suppressed by cooldown: still record the "skipped" event so the
-		// rate-of-fire reports stay honest, but do not enqueue.
-		skipped := &configstoreTables.TableAlertEvent{
-			RuleID:         rule.ID,
-			ScopeType:      scopeType,
-			ScopeID:        scopeID,
-			Event:          eventForMetric(rule.Metric),
-			MetricValue:    percent,
-			Threshold:      rule.Threshold,
-			Message:        fmt.Sprintf("%s suppressed by cooldown (last fired %s)", rule.Name, last.TriggeredAt.Format(time.RFC3339)),
-			DeliveryStatus: configstoreTables.AlertEventDeliveryStatusSkipped,
-			TriggeredAt:    now,
-		}
-		if err := e.store.CreateAlertEvent(ctx, skipped); err != nil {
-			e.logger.Warn("alert: write suppressed event for rule %s failed: %v", rule.ID, err)
-		}
+		// Suppressed by cooldown: return without writing anything. The
+		// cooldown is advanced only by real firing events (the store query
+		// excludes skipped rows), so suppressed traffic must not refresh
+		// triggered_at or flood alert_events.
 		return
 	}
 
@@ -215,10 +200,10 @@ func (e *AlertEvaluator) fireAndEnqueue(
 		RuleID:         rule.ID,
 		ScopeType:      scopeType,
 		ScopeID:        scopeID,
-		Event:          eventForMetric(rule.Metric),
-		MetricValue:    percent,
+		Event:          spec.event,
+		MetricValue:    value,
 		Threshold:      rule.Threshold,
-		Message:        fmt.Sprintf("%s fired: %.2f%% of $%.4f (threshold %.2f)", rule.Name, percent, max, rule.Threshold),
+		Message:        spec.message(rule, max, value),
 		DeliveryStatus: configstoreTables.AlertEventDeliveryStatusPending,
 		TriggeredAt:    now,
 	}
@@ -296,26 +281,82 @@ func budgetsToAlertScopes(budget *configstoreTables.TableBudget) []alertScope {
 	return out
 }
 
-// ruleMetricMatches limits evaluation to the metrics the inline path can
-// compute without an extra store round-trip. error_rate and cache_miss_rate
-// need rolling-window sources we don't have on this path; they will go via
-// their own sidekiq jobs in P1.
-func ruleMetricMatches(rule *configstoreTables.TableAlertRule, scopeType string, _ *configstoreTables.TableBudget) bool {
-	switch rule.Metric {
-	case configstoreTables.AlertMetricBudgetUsagePercent,
-		configstoreTables.AlertMetricBudgetUsageAmount:
-		return true
+// alertMetricSpec is the single source of truth for how one metric is
+// observed, compared, messaged and turned into a webhook event. Keeping the
+// value computation, unit-aware message and event name in one place stops
+// ruleMetricMatches / ShouldFire / eventForMetric from drifting apart.
+type alertMetricSpec struct {
+	event   string
+	value   func(budget *configstoreTables.TableBudget, max float64) (float64, bool)
+	message func(rule *configstoreTables.TableAlertRule, max, value float64) string
+}
+
+var budgetUsagePercentSpec = alertMetricSpec{
+	event: string(configstoreTables.WebhookEventAlertBudgetThreshold),
+	value: func(budget *configstoreTables.TableBudget, max float64) (float64, bool) {
+		if max <= 0 {
+			return 0, false
+		}
+		return budget.CurrentUsage / max * 100, true
+	},
+	message: func(rule *configstoreTables.TableAlertRule, max, value float64) string {
+		return fmt.Sprintf("%s fired: %.2f%% of $%.4f (threshold %.2f%%)", rule.Name, value, max, rule.Threshold)
+	},
+}
+
+var budgetUsageAmountSpec = alertMetricSpec{
+	event: string(configstoreTables.WebhookEventAlertBudgetThreshold),
+	value: func(budget *configstoreTables.TableBudget, _ float64) (float64, bool) {
+		return budget.CurrentUsage, true
+	},
+	message: func(rule *configstoreTables.TableAlertRule, max, value float64) string {
+		return fmt.Sprintf("%s fired: $%.2f used of $%.2f (threshold $%.2f)", rule.Name, value, max, rule.Threshold)
+	},
+}
+
+// alertMetricSpecFor returns the evaluator spec for metrics the inline path
+// can compute without an extra store round-trip. spend_rate / error_rate /
+// cache_miss_rate are rejected at write time and have no inline spec yet.
+func alertMetricSpecFor(metric string) (alertMetricSpec, bool) {
+	switch metric {
+	case configstoreTables.AlertMetricBudgetUsagePercent:
+		return budgetUsagePercentSpec, true
+	case configstoreTables.AlertMetricBudgetUsageAmount:
+		return budgetUsageAmountSpec, true
 	default:
-		return false
+		return alertMetricSpec{}, false
 	}
+}
+
+// metricObservationFor resolves the metric's spec, observed value and unit
+// from a budget. Both ruleMetricMatches and evaluateOne go through here so
+// availability and semantics cannot diverge.
+func metricObservationFor(rule *configstoreTables.TableAlertRule, budget *configstoreTables.TableBudget) (alertMetricSpec, float64, bool) {
+	spec, ok := alertMetricSpecFor(rule.Metric)
+	if !ok {
+		return alertMetricSpec{}, 0, false
+	}
+	value, ok := spec.value(budget, budget.EffectiveMaxLimit())
+	if !ok {
+		return alertMetricSpec{}, 0, false
+	}
+	return spec, value, true
+}
+
+// ruleMetricMatches limits evaluation to the metrics the inline path can
+// compute without an extra store round-trip.
+func ruleMetricMatches(rule *configstoreTables.TableAlertRule, _ string, budget *configstoreTables.TableBudget) bool {
+	_, _, ok := metricObservationFor(rule, budget)
+	return ok
 }
 
 // eventForMetric maps the rule's metric to the webhook event the dispatch
 // will fire. Centralised so the inline path and the async job agree.
 func eventForMetric(metric string) string {
+	if spec, ok := alertMetricSpecFor(metric); ok {
+		return spec.event
+	}
 	switch metric {
-	case configstoreTables.AlertMetricBudgetUsageAmount:
-		return string(configstoreTables.WebhookEventAlertBudgetThreshold)
 	case configstoreTables.AlertMetricSpendRate:
 		return string(configstoreTables.WebhookEventAlertSpendRate)
 	case configstoreTables.AlertMetricErrorRate:

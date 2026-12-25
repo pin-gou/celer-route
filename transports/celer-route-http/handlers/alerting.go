@@ -90,18 +90,18 @@ func (h *AlertingHandler) RegisterRoutes(r *router.Router, middlewares ...schema
 // alertRuleRequest is the caller-editable shape for create + update. The
 // id is server-minted on create; comparison defaults to gte and status to
 // enabled when blank. The metric field is validated server-side (see
-// tables.IsAlertMetricP1Only) so the P1-only metric returns 422 even if
-// the UI somehow sends it.
+// tables.AlertMetricDisabledReason) so metrics without an evaluator return
+// 422 even if the UI somehow sends them.
 type alertRuleRequest struct {
-	Name            string                  `json:"name"`
-	ScopeType       string                  `json:"scope_type"`
-	ScopeID         string                  `json:"scope_id"`
-	Metric          string                  `json:"metric"`
-	Threshold       float64                 `json:"threshold"`
-	Comparison      string                  `json:"comparison"`
-	CooldownMinutes int                     `json:"cooldown_minutes"`
-	Status          string                  `json:"status"`
-	Channels        []tables.AlertChannel   `json:"channels"`
+	Name            string                `json:"name"`
+	ScopeType       string                `json:"scope_type"`
+	ScopeID         string                `json:"scope_id"`
+	Metric          string                `json:"metric"`
+	Threshold       float64               `json:"threshold"`
+	Comparison      string                `json:"comparison"`
+	CooldownMinutes int                   `json:"cooldown_minutes"`
+	Status          string                `json:"status"`
+	Channels        []tables.AlertChannel `json:"channels"`
 }
 
 func (r *alertRuleRequest) toTable(id string) *tables.TableAlertRule {
@@ -129,8 +129,8 @@ func (h *AlertingHandler) createAlertRule(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
 		return
 	}
-	if tables.IsAlertMetricP1Only(req.Metric) {
-		SendError(ctx, fasthttp.StatusUnprocessableEntity, "metric cache_miss_rate is reserved for a future release")
+	if reason := tables.AlertMetricDisabledReason(req.Metric); reason != "" {
+		SendError(ctx, fasthttp.StatusUnprocessableEntity, reason)
 		return
 	}
 	rule := req.toTable(uuid.NewString())
@@ -162,8 +162,8 @@ func (h *AlertingHandler) updateAlertRule(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
 		return
 	}
-	if tables.IsAlertMetricP1Only(req.Metric) {
-		SendError(ctx, fasthttp.StatusUnprocessableEntity, "metric cache_miss_rate is reserved for a future release")
+	if reason := tables.AlertMetricDisabledReason(req.Metric); reason != "" {
+		SendError(ctx, fasthttp.StatusUnprocessableEntity, reason)
 		return
 	}
 	merged := req.toTable(id)
@@ -219,9 +219,9 @@ func (h *AlertingHandler) listAlertRules(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	SendJSON(ctx, map[string]any{
-		"rules": rules,
-		"total": total,
-		"limit": params.Limit,
+		"rules":  rules,
+		"total":  total,
+		"limit":  params.Limit,
 		"offset": params.Offset,
 	})
 }
@@ -247,8 +247,8 @@ func (h *AlertingHandler) getAlertRule(ctx *fasthttp.RequestCtx) {
 		Limit:  10,
 	})
 	SendJSON(ctx, map[string]any{
-		"rule":           rule,
-		"recent_events":  recent,
+		"rule":          rule,
+		"recent_events": recent,
 	})
 }
 
@@ -436,13 +436,13 @@ func (h *AlertingHandler) budgetProjection(ctx *fasthttp.RequestCtx) {
 			return
 		}
 		SendJSON(ctx, map[string]any{
-			"budget_id":   budget.ID,
-			"used_amount": budget.CurrentUsage,
-			"max_amount":  budget.EffectiveMaxLimit(),
-			"usage_percent": safePercent(budget.CurrentUsage, budget.EffectiveMaxLimit()),
-			"risk_level":   riskLevel(safePercent(budget.CurrentUsage, budget.EffectiveMaxLimit()), 0),
+			"budget_id":      budget.ID,
+			"used_amount":    budget.CurrentUsage,
+			"max_amount":     budget.EffectiveMaxLimit(),
+			"usage_percent":  safePercent(budget.CurrentUsage, budget.EffectiveMaxLimit()),
+			"risk_level":     riskLevel(safePercent(budget.CurrentUsage, budget.EffectiveMaxLimit()), 0),
 			"has_projection": false,
-			"reason":       "no budget snapshots available yet; projection will populate after the first hourly sample",
+			"reason":         "no budget snapshots available yet; projection will populate after the first hourly sample",
 		})
 		return
 	}
@@ -453,14 +453,14 @@ func (h *AlertingHandler) budgetProjection(ctx *fasthttp.RequestCtx) {
 	}
 	projection := computeBudgetProjection(samples)
 	SendJSON(ctx, map[string]any{
-		"budget_id":   id,
-		"used_amount": latest.UsedAmount,
-		"max_amount":  latest.MaxAmount,
-		"usage_percent": safePercent(latest.UsedAmount, latest.MaxAmount),
-		"sampled_at":  latest.SampledAt,
-		"sample_count": len(samples),
-		"projection":  projection,
-		"risk_level":  projection.Risk,
+		"budget_id":      id,
+		"used_amount":    latest.UsedAmount,
+		"max_amount":     latest.MaxAmount,
+		"usage_percent":  safePercent(latest.UsedAmount, latest.MaxAmount),
+		"sampled_at":     latest.SampledAt,
+		"sample_count":   len(samples),
+		"projection":     projection,
+		"risk_level":     projection.Risk,
 		"has_projection": projection.RatePerHour > 0,
 	})
 }

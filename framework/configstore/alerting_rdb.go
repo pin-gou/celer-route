@@ -180,7 +180,8 @@ func (s *RDBConfigStore) CreateAlertEvent(ctx context.Context, event *tables.Tab
 // UpdateAlertEventDeliveryStatus marks the recorded event state once the
 // webhook enqueue returns. Used by the AlertEvaluator's inline path after
 // EnqueueAlertEvent completes so the API list reflects "delivered/skipped"
-// promptly. Skipped is used when the cooldown suppressed the enqueue.
+// promptly. Skipped means no subscribed endpoint was available for delivery;
+// cooldown-suppressed hits no longer write a row at all.
 //
 // We use UpdateColumn (not Update / Save) so GORM skips the row's
 // BeforeSave hook. Update / Save would load a freshly-zeroed struct
@@ -259,15 +260,18 @@ func (s *RDBConfigStore) ListAlertEvents(ctx context.Context, params AlertEvents
 	return events, total, nil
 }
 
-// LatestAlertEventForRule returns the most-recent event for a (rule_id,
-// scope_type, scope_id) tuple — used by the cooldown check on the inline
-// path so we avoid a second write when one is already in the cooldown
-// window. Returns (nil, nil) when no event has fired yet.
+// LatestAlertEventForRule returns the most-recent REAL firing event for a
+// (rule_id, scope_type, scope_id) tuple — used by the cooldown check on the
+// inline path so we avoid a second write when one is already in the cooldown
+// window. delivery_status=skipped rows are excluded because the cooldown must
+// only be advanced by real trigger events: legacy skipped rows must never
+// keep suppressing future firings. Returns (nil, nil) when no event has fired
+// yet.
 func (s *RDBConfigStore) LatestAlertEventForRule(ctx context.Context, ruleID, scopeType, scopeID string, since time.Time) (*tables.TableAlertEvent, error) {
 	var event tables.TableAlertEvent
 	err := s.DB().WithContext(ctx).
-		Where("rule_id = ? AND scope_type = ? AND scope_id = ? AND triggered_at >= ?",
-			ruleID, scopeType, scopeID, since).
+		Where("rule_id = ? AND scope_type = ? AND scope_id = ? AND triggered_at >= ? AND delivery_status <> ?",
+			ruleID, scopeType, scopeID, since, tables.AlertEventDeliveryStatusSkipped).
 		Order("triggered_at DESC, id DESC").
 		First(&event).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {

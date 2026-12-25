@@ -142,14 +142,14 @@
 
 ### Phase 1：软阈值指标语义与冷却修复（P0 · S3 + S2 gate + K2 后端）
 
-- [ ] 1.1 **red before green**：先补/改测试——
+- [x] 1.1 **red before green**：先补/改测试——
   - `plugins/governance/alert_evaluator_test.go`：`budget_usage_amount` 阈值按 `CurrentUsage` 金额比较（如 threshold=$500，usage=$600 触发/$400 不触发），事件 `MetricValue` 为金额；`budget_usage_percent` 仍按百分比；`spend_rate` / `error_rate` 规则在 P0 阶段不触发且按 422 语义拒绝创建（见 1.4）；冷却命中时不写任何 `skipped` 事件（用计数 fake store 断言 `CreateAlertEvent` 调用次数为 0）；持续流量下冷却窗口到期后能再次触发（`LatestAlertEventForRule` 不再被 skipped 刷新）；先确认失败原因符合预期
   - `framework/configstore` 测试：`LatestAlertEventForRule` 排除 `delivery_status=skipped`（或仅看真实触发事件），覆盖 only-skipped 场景返回 nil
   - `framework/configstore/tables` 测试：`IsAlertMetricP1Only`/校验对新禁用的 `spend_rate`/`error_rate` 语义（见 1.4）
-- [ ] 1.2 `plugins/governance/alert_evaluator.go`：重构 `evaluateOne` / `fireAndEnqueue` 计算「按指标取值」——`budget_usage_percent` 用 `CurrentUsage/max*100`，`budget_usage_amount` 用 `CurrentUsage`（金额），事件 `MetricValue`/`Message` 按对应指标单位输出；`ruleMetricMatches` 与指标语义共用同一映射，避免两处漂移；去除冷却分支里 `CreateAlertEvent` 的 `skipped` 写入（冷却命中直接 `return`，热路径零写入）；`upsert`/消息里的金额文案（后续本地化在 P2 处理）
-- [ ] 1.3 `framework/configstore/alerting_rdb.go`：`LatestAlertEventForRule` 查询条件排除 `delivery_status = skipped`（只考虑真实触发事件；若既有冷却语义需按 rule+scope 过滤保持一致），补注释说明冷却只由真实触发事件推进
-- [ ] 1.4 `framework/configstore/tables/alertrule.go` + `transports/celer-route-http/handlers/alerting.go`：P0 阶段将 `spend_rate` / `error_rate` 纳入创建/更新时显式 422 拒绝（与 `cache_miss_rate` 同策略，抽取统一 `AlertMetricDisabledNow(reason)` 或等价 helper，错误信息面向用户、去掉内部阶段代号）；handler 响应 code/message 清晰可本地化；保留 canonical 枚举供 P1 开放；同步受影响既有测试（原断言 error_rate 被 inline 忽略的用例改为「创建即拒绝」或 P1 开放后的新语义，避免旧断言遗留）
-- [ ] 1.5 更新 `plugins/governance/alertwebhook_test.go`（若冷却/投递相关断言受影响）与 `framework/configstore/alerting_rdb_test.go`；确保既有 `budget_usage_percent` 与投递路径不回归
+- [x] 1.2 `plugins/governance/alert_evaluator.go`：重构 `evaluateOne` / `fireAndEnqueue` 计算「按指标取值」——`budget_usage_percent` 用 `CurrentUsage/max*100`，`budget_usage_amount` 用 `CurrentUsage`（金额），事件 `MetricValue`/`Message` 按对应指标单位输出；`ruleMetricMatches` 与指标语义共用同一映射，避免两处漂移；去除冷却分支里 `CreateAlertEvent` 的 `skipped` 写入（冷却命中直接 `return`，热路径零写入）；`upsert`/消息里的金额文案（后续本地化在 P2 处理）
+- [x] 1.3 `framework/configstore/alerting_rdb.go`：`LatestAlertEventForRule` 查询条件排除 `delivery_status = skipped`（只考虑真实触发事件；若既有冷却语义需按 rule+scope 过滤保持一致），补注释说明冷却只由真实触发事件推进
+- [x] 1.4 `framework/configstore/tables/alertrule.go` + `transports/celer-route-http/handlers/alerting.go`：P0 阶段将 `spend_rate` / `error_rate` 纳入创建/更新时显式 422 拒绝（与 `cache_miss_rate` 同策略，抽取统一 `AlertMetricDisabledNow(reason)` 或等价 helper，错误信息面向用户、去掉内部阶段代号）；handler 响应 code/message 清晰可本地化；保留 canonical 枚举供 P1 开放；同步受影响既有测试（原断言 error_rate 被 inline 忽略的用例改为「创建即拒绝」或 P1 开放后的新语义，避免旧断言遗留）
+- [x] 1.5 更新 `plugins/governance/alertwebhook_test.go`（若冷却/投递相关断言受影响）与 `framework/configstore/alerting_rdb_test.go`；确保既有 `budget_usage_percent` 与投递路径不回归
 
 **涉及文件**：
 - `plugins/governance/alert_evaluator.go`、`alert_evaluator_test.go`、`alertwebhook_test.go`
