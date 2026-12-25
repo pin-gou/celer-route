@@ -249,30 +249,30 @@
 
 ### Phase 3：加密姿态可见性与安全设置页「存储加密」卡片（P1 · S1 + T3 最小面）
 
-- [ ] 3.1 **red before green**：在 `transports/celer-route-http/handlers/config_test.go` 新增/扩展 `GET /api/config` 测试（先失败）：
+- [x] 3.1 **red before green**：在 `transports/celer-route-http/handlers/config_test.go` 新增/扩展 `GET /api/config` 测试（先失败）：
   - 响应包含 additive `storage_encryption` 对象：`enabled`、`plaintext_storage_allowed`、`custom_salt_configured`、明文行总数/分表（有 store 且计数成功时），且**不包含**任何 `encryption_key`/`encryption_salt` 值或密钥 bytes/base64；
   - 覆盖 `encrypt` 启用/未启用 + 明文 opt-in、带/不带自定义 salt、CountPlaintextRows 成功（返回非零表）/失败（不使 `GET /api/config` 失败、省略计数或标明不可用）、ConfigStore=nil 场景；
   - 覆盖 `from_db=true` 与默认路径均带 `storage_encryption`；
   - 使用现有 stub store/type assertion 方式，保持既有 config handler 测试不回归。
-- [ ] 3.2 `transports/celer-route-http/handlers/config.go`：实现只读姿态提取（建议 helper 如 `buildStorageEncryptionView(ctx)`）：
+- [x] 3.2 `transports/celer-route-http/handlers/config.go`：实现只读姿态提取（建议 helper 如 `buildStorageEncryptionView(ctx)`）：
   - `enabled = encrypt.IsEnabled()`；`plaintext_storage_allowed = encrypt.AllowPlaintextStorage()`；`custom_salt_configured = st := encrypt.State(); st != nil && len(st.CustomKey) > 0`；
   - 仅当 `h.store.ConfigStore != nil` 且支持 `CountPlaintextRows(context.Context) (configstore.PlaintextRowCounts, error)`（接口断言或既有接口方法，nil-safe）时 best-effort 计数：成功则输出 `plaintext_row_count`（总数）与 `plaintext_rows_by_table`（仅非零表）；失败则 warn 日志并省略计数（不返回 500）；
   - 响应字段命名固定为 `storage_encryption` 顶层对象（与 `is_db_connected` 等同级）：`enabled` / `plaintext_storage_allowed` / `custom_salt_configured` optional(nullable) / 可选 `plaintext_row_count`、`plaintext_rows_by_table`；**绝不返回 key/salt 内容**；不修改 `PUT /api/config` 或 `CoreConfig` 的 client_config。
-- [ ] 3.3 UI 类型与安全页卡片：
+- [x] 3.3 UI 类型与安全页卡片：
   - `ui/lib/types/config.ts` 新增 `StorageEncryptionStatus` 接口与 `BifrostConfig.storage_encryption?: StorageEncryptionStatus`（字段与后端一致，计数可选）；
   - `ui/app/workspace/config/views/securityView.tsx` 在页面顶部/现有卡片前新增只读「存储加密（Storage Encryption）」Card（不改动既有表单保存逻辑与既有 testid）：
     - 状态徽标/文本：已启用（加密）/ 已启用但保留明文 opt-in / 明文模式 / 未知/异常；展示是否配置自定义 salt（不显示值）；
     - 警示 `Alert`：`!enabled && plaintext_storage_allowed`（明文模式警示，提示本地/开发供用、生产应配置 `encryption_key` 并用 `admin re-encrypt` 迁移）、`plaintext_row_count > 0`（列出分表计数并提示运行 `celer-route-admin admin re-encrypt --dry-run` 核对与 `--confirm` 迁移/或配置 key 后重启自动迁移）、`enabled && plaintext_storage_allowed`（建议移除 opt-in）、`!enabled && !plaintext_storage_allowed`（启动守卫异常说明）；
     - 说明这些字段属于部署期 `config.json`/CLI，不能在此页编辑（只读）；给出下一步命令与文档链接（链接目标为 Phase 10 落的官网安全/部署文档路径；若站点链接 helper 已有则复用）；
     - 新增 `data-testid`：`security-encryption-card`、`security-encryption-status`、`security-encryption-warning`、`security-encryption-plaintext-count`、`security-encryption-docs-link`；保留全部既有 testid。
-- [ ] 3.4 i18n：`ui/locales/en/config.json`、`ui/locales/zh-CN/config.json` 补齐存储加密卡片/状态/警示/命令/文档链接文案，en/zh 键集一致（LLM token 译「词元」，auth token 译「令牌」）。
-- [ ] 3.5 vitest：新增 `ui/src/__tests__/components/config/securityViewEncryption.test.tsx`（目录不存在则创建），覆盖：
+- [x] 3.4 i18n：`ui/locales/en/config.json`、`ui/locales/zh-CN/config.json` 补齐存储加密卡片/状态/警示/命令/文档链接文案，en/zh 键集一致（LLM token 译「词元」，auth token 译「令牌」）。
+- [x] 3.5 vitest：新增 `ui/src/__tests__/components/config/securityViewEncryption.test.tsx`（目录不存在则创建），覆盖：
   - 加载显示加密卡片与状态（enabled、custom salt）；
   - `allow_plaintext_storage=true` / `!enabled` 时显示明文模式警示与 `admin re-encrypt --dry-run/--confirm` 命令文案；
   - `plaintext_row_count>0` 显示分表计数/警示；
   - `storage_encryption` 缺失/计数省略时显示未知/降级不崩溃；
   - 既有安全页用例（若存在）不回归。
-- [ ] 3.6 **provider-harness 豁免说明**：仅 admin API/UI 展示，无 `core/` 或 provider wire 改动。
+- [x] 3.6 **provider-harness 豁免说明**：仅 admin API/UI 展示，无 `core/` 或 provider wire 改动。
 
 **涉及文件**：
 - `transports/celer-route-http/handlers/config.go`、`transports/celer-route-http/handlers/config_test.go`

@@ -600,6 +600,40 @@
 		"restartWarning": "Need to restart celer-route to apply changes.",
 		"close": "Close",
 		"viewDocs": "View docs",
+		"storageEncryption": {
+			"title": "Storage Encryption",
+			"description": "Read-only status of how sensitive data is stored at rest. These settings come from deployment-time config.json and CLI options.",
+			"statusLabel": "Status",
+			"saltLabel": "Custom salt",
+			"plaintextRowsLabel": "Plaintext rows",
+			"statusEnabled": "Encryption enabled",
+			"statusEnabledPlaintextOptIn": "Encryption enabled (plaintext storage opt-in still on)",
+			"statusPlaintext": "Plaintext mode",
+			"statusGuardMisconfigured": "Configuration error",
+			"statusUnknown": "Unknown",
+			"saltConfigured": "Configured",
+			"saltNotConfigured": "Using default salt",
+			"saltUnknown": "Unknown",
+			"plaintextRowsUnknown": "Unknown",
+			"plaintextRowsValue": "{{count}} rows",
+			"nextStepsTitle": "Next steps",
+			"nextStepsDesc": "These settings cannot be edited on this page. Update config.json or run the CLI commands below, then restart the server.",
+			"commandDryRunLabel": "Verify plaintext rows",
+			"commandConfirmLabel": "Migrate plaintext rows offline",
+			"docsLink": "Read the storage encryption guide",
+			"warnings": {
+				"unknownTitle": "Encryption status is unavailable",
+				"unknownDesc": "The server did not return storage encryption status. Verify the server version and your admin session.",
+				"plaintextModeTitle": "Plaintext storage is enabled",
+				"plaintextModeDesc": "Sensitive data (provider keys, sessions, and other secrets) is stored in plaintext. This is intended for local development only. For production, configure encryption_key in config.json (or BIFROST_ENCRYPTION_KEY) and migrate existing rows with celer-route-admin admin re-encrypt.",
+				"plaintextRowsTitle": "Plaintext rows still exist",
+				"plaintextRowsDesc": "{{count}} sensitive rows are still stored in plaintext ({{breakdown}}). Run celer-route-admin admin re-encrypt --dry-run to verify the counts, then use --confirm to migrate them offline, or configure encryption_key and restart the server to migrate them automatically.",
+				"optInTitle": "Remove the plaintext storage opt-in",
+				"optInDesc": "Encryption is enabled, but allow_plaintext_storage=true is still set. Remove the opt-in from config.json (or unset BIFROST_ALLOW_PLAINTEXT_STORAGE) so plaintext writes are rejected.",
+				"guardTitle": "Encryption is not configured",
+				"guardDesc": "The server should refuse to start in this state. Configure encryption_key in config.json (or BIFROST_ENCRYPTION_KEY), or set allow_plaintext_storage=true only for local development."
+			}
+		},
 		"toast": {
 			"settingsUpdated": "Security settings updated successfully."
 		}

@@ -600,6 +600,40 @@
 		"restartWarning": "需要重启 celer-route 才能使更改生效。",
 		"close": "关闭",
 		"viewDocs": "查看文档",
+		"storageEncryption": {
+			"title": "存储加密",
+			"description": "敏感数据静态存储方式的只读状态。这些设置来自部署期的 config.json 与 CLI 选项。",
+			"statusLabel": "状态",
+			"saltLabel": "自定义盐",
+			"plaintextRowsLabel": "明文行",
+			"statusEnabled": "已启用（加密）",
+			"statusEnabledPlaintextOptIn": "已启用但保留明文 opt-in",
+			"statusPlaintext": "明文模式",
+			"statusGuardMisconfigured": "配置异常",
+			"statusUnknown": "未知",
+			"saltConfigured": "已配置",
+			"saltNotConfigured": "使用默认盐",
+			"saltUnknown": "未知",
+			"plaintextRowsUnknown": "未知",
+			"plaintextRowsValue": "{{count}} 行",
+			"nextStepsTitle": "下一步",
+			"nextStepsDesc": "这些设置无法在本页编辑。请修改 config.json 或运行下方 CLI 命令，然后重启服务。",
+			"commandDryRunLabel": "核对明文行",
+			"commandConfirmLabel": "离线迁移明文行",
+			"docsLink": "阅读存储加密文档",
+			"warnings": {
+				"unknownTitle": "无法获取加密状态",
+				"unknownDesc": "服务端未返回存储加密状态。请确认服务端版本与管理员会话。",
+				"plaintextModeTitle": "已开启明文存储",
+				"plaintextModeDesc": "敏感数据（提供商密钥、会话及其他凭证）以明文存储。仅适用于本地开发；生产环境应配置 config.json 中的 encryption_key（或 BIFROST_ENCRYPTION_KEY），并使用 celer-route-admin admin re-encrypt 迁移存量数据。",
+				"plaintextRowsTitle": "仍存在明文行",
+				"plaintextRowsDesc": "仍有 {{count}} 行敏感数据以明文存储（{{breakdown}}）。请运行 celer-route-admin admin re-encrypt --dry-run 核对计数，再用 --confirm 离线迁移；或配置 encryption_key 后重启服务自动迁移。",
+				"optInTitle": "建议移除明文存储 opt-in",
+				"optInDesc": "已启用加密，但仍设置了 allow_plaintext_storage=true。请从 config.json 移除该 opt-in（或取消 BIFROST_ALLOW_PLAINTEXT_STORAGE），使明文写入被拒绝。",
+				"guardTitle": "尚未配置加密",
+				"guardDesc": "此状态下服务本应拒绝启动。请配置 config.json 中的 encryption_key（或 BIFROST_ENCRYPTION_KEY）；仅本地开发可设置 allow_plaintext_storage=true。"
+			}
+		},
 		"toast": {
 			"settingsUpdated": "安全设置更新成功。"
 		}

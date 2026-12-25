@@ -764,10 +764,23 @@ export interface PluginSpanFilter {
 	plugins: string[];
 }
 
+/** Read-only storage encryption posture derived by the server from runtime state. */
+export interface StorageEncryptionStatus {
+	enabled: boolean;
+	plaintext_storage_allowed: boolean;
+	/** Nullable: null/undefined when encryption state is uninitialized (no key configured). */
+	custom_salt_configured?: boolean | null;
+	/** Best-effort plaintext row count; omitted when counting is unavailable. */
+	plaintext_row_count?: number;
+	/** Best-effort per-table breakdown (only non-zero tables); omitted when counting is unavailable. */
+	plaintext_rows_by_table?: Record<string, number>;
+}
+
 export interface BifrostConfig {
 	client_config: CoreConfig;
 	framework_config: FrameworkConfig;
 	auth_config?: AuthConfig;
+	storage_encryption?: StorageEncryptionStatus;
 	/** Present only while no admin account exists yet. True when the operator
 	 *  configured a bootstrap setup_token (config.json / BIFROST_SETUP_TOKEN) that
 	 *  the first PUT /api/config must include; false means the HTTP path cannot

@@ -1,4 +1,4 @@
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
@@ -12,7 +12,7 @@ import { parseArrayFromText } from "@/lib/utils/array";
 import { getPasswordPolicyFailures, validateOrigins } from "@/lib/utils/validation";
 import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { AlertTriangle, ChevronDown, Globe, KeyRound, Network, ShieldCheck } from "lucide-react";
+import { AlertTriangle, ChevronDown, Database, ExternalLink, Globe, KeyRound, Network, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -22,6 +22,7 @@ export default function SecurityView() {
 	const hasSettingsUpdateAccess = useRbac(RbacResource.Settings, RbacOperation.Update);
 	const { data: bifrostConfig } = useGetCoreConfigQuery({ fromDB: true });
 	const config = bifrostConfig?.client_config;
+	const encryption = bifrostConfig?.storage_encryption;
 	const [updateCoreConfig, { isLoading }] = useUpdateCoreConfigMutation();
 	const [localConfig, setLocalConfig] = useState<CoreConfig>(DefaultCoreConfig);
 	const showPasswordSection = true;
@@ -116,6 +117,86 @@ export default function SecurityView() {
 			dualCredentialConflictBehaviorChanged
 		);
 	}, [config, localConfig, authConfig, bifrostConfig, showPasswordSection, isFirstTimeSetup]);
+
+	const encryptionStatusLabel = !encryption
+		? t("security.storageEncryption.statusUnknown")
+		: encryption.enabled
+			? encryption.plaintext_storage_allowed
+				? t("security.storageEncryption.statusEnabledPlaintextOptIn")
+				: t("security.storageEncryption.statusEnabled")
+			: encryption.plaintext_storage_allowed
+				? t("security.storageEncryption.statusPlaintext")
+				: t("security.storageEncryption.statusGuardMisconfigured");
+
+	const customSaltLabel = useMemo(() => {
+		if (!encryption || encryption.custom_salt_configured === null || encryption.custom_salt_configured === undefined) {
+			return t("security.storageEncryption.saltUnknown");
+		}
+		return encryption.custom_salt_configured
+			? t("security.storageEncryption.saltConfigured")
+			: t("security.storageEncryption.saltNotConfigured");
+	}, [encryption, t]);
+
+	const plaintextRowsBreakdown = useMemo(() => {
+		const byTable = encryption?.plaintext_rows_by_table;
+		if (!byTable) return "";
+		return Object.entries(byTable)
+			.filter(([, count]) => count > 0)
+			.sort(([a], [b]) => a.localeCompare(b))
+			.map(([table, count]) => `${table}=${count}`)
+			.join(", ");
+	}, [encryption]);
+
+	const plaintextRowsText = useMemo(() => {
+		const count = encryption?.plaintext_row_count;
+		if (count === undefined) return t("security.storageEncryption.plaintextRowsUnknown");
+		const base = t("security.storageEncryption.plaintextRowsValue", { count });
+		return plaintextRowsBreakdown ? `${base} (${plaintextRowsBreakdown})` : base;
+	}, [encryption, plaintextRowsBreakdown, t]);
+
+	const encryptionWarnings = useMemo(() => {
+		const warnings: Array<{ key: string; title: string; description: string }> = [];
+		if (!encryption) {
+			warnings.push({
+				key: "unknown",
+				title: t("security.storageEncryption.warnings.unknownTitle"),
+				description: t("security.storageEncryption.warnings.unknownDesc"),
+			});
+			return warnings;
+		}
+		if (!encryption.enabled && encryption.plaintext_storage_allowed) {
+			warnings.push({
+				key: "plaintextMode",
+				title: t("security.storageEncryption.warnings.plaintextModeTitle"),
+				description: t("security.storageEncryption.warnings.plaintextModeDesc"),
+			});
+		}
+		if (encryption.plaintext_row_count !== undefined && encryption.plaintext_row_count > 0) {
+			warnings.push({
+				key: "plaintextRows",
+				title: t("security.storageEncryption.warnings.plaintextRowsTitle"),
+				description: t("security.storageEncryption.warnings.plaintextRowsDesc", {
+					count: encryption.plaintext_row_count,
+					breakdown: plaintextRowsBreakdown,
+				}),
+			});
+		}
+		if (encryption.enabled && encryption.plaintext_storage_allowed) {
+			warnings.push({
+				key: "optIn",
+				title: t("security.storageEncryption.warnings.optInTitle"),
+				description: t("security.storageEncryption.warnings.optInDesc"),
+			});
+		}
+		if (!encryption.enabled && !encryption.plaintext_storage_allowed) {
+			warnings.push({
+				key: "guard",
+				title: t("security.storageEncryption.warnings.guardTitle"),
+				description: t("security.storageEncryption.warnings.guardDesc"),
+			});
+		}
+		return warnings;
+	}, [encryption, plaintextRowsBreakdown, t]);
 
 	const needsRestart = useMemo(() => {
 		if (!config) return false;
@@ -225,6 +306,70 @@ export default function SecurityView() {
 			</div>
 
 			<div className="space-y-6">
+				{/* Storage Encryption (read-only deployment posture) */}
+				<Card className="py-0" data-testid="security-encryption-card">
+					<CardHeader className="flex flex-row items-center gap-2 px-5 py-4">
+						<Database className="text-muted-foreground size-4" />
+						<div>
+							<h3 className="text-sm font-semibold tracking-tight">{t("security.storageEncryption.title")}</h3>
+							<p className="text-muted-foreground text-xs">{t("security.storageEncryption.description")}</p>
+						</div>
+					</CardHeader>
+					<CardContent className="space-y-4 px-5 pb-5">
+						<div className="grid gap-3 sm:grid-cols-3">
+							<div className="space-y-0.5">
+								<p className="text-muted-foreground text-xs">{t("security.storageEncryption.statusLabel")}</p>
+								<p data-testid="security-encryption-status" className="text-sm font-medium">
+									{encryptionStatusLabel}
+								</p>
+							</div>
+							<div className="space-y-0.5">
+								<p className="text-muted-foreground text-xs">{t("security.storageEncryption.saltLabel")}</p>
+								<p className="text-sm font-medium">{customSaltLabel}</p>
+							</div>
+							<div className="space-y-0.5">
+								<p className="text-muted-foreground text-xs">{t("security.storageEncryption.plaintextRowsLabel")}</p>
+								<p data-testid="security-encryption-plaintext-count" className="text-sm font-medium">
+									{plaintextRowsText}
+								</p>
+							</div>
+						</div>
+
+						{encryptionWarnings.length > 0 ? (
+							<div className="space-y-2" data-testid="security-encryption-warning">
+								{encryptionWarnings.map((warning) => (
+									<Alert key={warning.key} variant="warning">
+										<AlertTriangle className="h-4 w-4" />
+										<AlertTitle>{warning.title}</AlertTitle>
+										<AlertDescription>{warning.description}</AlertDescription>
+									</Alert>
+								))}
+							</div>
+						) : null}
+
+						<div className="space-y-2 rounded-sm border p-4">
+							<p className="text-sm font-medium">{t("security.storageEncryption.nextStepsTitle")}</p>
+							<p className="text-muted-foreground text-xs">{t("security.storageEncryption.nextStepsDesc")}</p>
+							<div className="space-y-1 text-xs">
+								<p className="text-muted-foreground">{t("security.storageEncryption.commandDryRunLabel")}</p>
+								<code className="bg-muted block rounded px-2 py-1 font-mono text-xs">celer-route-admin admin re-encrypt --dry-run</code>
+								<p className="text-muted-foreground">{t("security.storageEncryption.commandConfirmLabel")}</p>
+								<code className="bg-muted block rounded px-2 py-1 font-mono text-xs">celer-route-admin admin re-encrypt --confirm</code>
+							</div>
+							<a
+								href="https://pin-gou.github.io/celer-route/features/encryption"
+								target="_blank"
+								rel="noopener noreferrer"
+								data-testid="security-encryption-docs-link"
+								className="inline-flex items-center gap-1 text-xs font-medium underline"
+							>
+								{t("security.storageEncryption.docsLink")}
+								<ExternalLink className="size-3" />
+							</a>
+						</div>
+					</CardContent>
+				</Card>
+
 				{/* Password Protect the Dashboard */}
 				<Card className="py-0">
 					<CardHeader className="flex flex-row items-center gap-2 px-5 py-4">

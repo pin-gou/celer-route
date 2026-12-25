@@ -113,6 +113,47 @@ func (h *ConfigHandler) getVersion(ctx *fasthttp.RequestCtx) {
 	SendJSON(ctx, version)
 }
 
+// buildStorageEncryptionView returns the read-only encryption posture surfaced
+// on GET /api/config as the additive storage_encryption object. It derives
+// everything from the runtime encryption state and never includes key or salt
+// material. Plaintext row counting is best-effort: when the config store is
+// absent or CountPlaintextRows fails, the count fields are omitted so the
+// endpoint stays 200 and the UI can show an unknown state.
+func (h *ConfigHandler) buildStorageEncryptionView(ctx context.Context) map[string]any {
+	view := map[string]any{
+		"enabled":                   encrypt.IsEnabled(),
+		"plaintext_storage_allowed": encrypt.AllowPlaintextStorage(),
+		// Nullable: null means encryption state is not initialized (no key
+		// configured), so whether a custom salt is in effect is unknown.
+		"custom_salt_configured": nil,
+	}
+	if state := encrypt.State(); state != nil {
+		view["custom_salt_configured"] = len(state.CustomKey) > 0
+	}
+	if h.store != nil && h.store.ConfigStore != nil {
+		if counter, ok := h.store.ConfigStore.(interface {
+			CountPlaintextRows(context.Context) (configstore.PlaintextRowCounts, error)
+		}); ok {
+			counts, err := counter.CountPlaintextRows(ctx)
+			if err != nil {
+				logger.Warn("failed to count plaintext rows for storage_encryption posture: %v", err)
+			} else {
+				var total int64
+				byTable := make(map[string]int64)
+				for table, count := range counts {
+					total += count
+					if count > 0 {
+						byTable[table] = count
+					}
+				}
+				view["plaintext_row_count"] = total
+				view["plaintext_rows_by_table"] = byTable
+			}
+		}
+	}
+	return view
+}
+
 // getConfig handles GET /config - Get the current configuration
 func (h *ConfigHandler) getConfig(ctx *fasthttp.RequestCtx) {
 	mapConfig := make(map[string]any)
@@ -203,6 +244,9 @@ func (h *ConfigHandler) getConfig(ctx *fasthttp.RequestCtx) {
 	mapConfig["is_cache_connected"] = h.store.VectorStore != nil
 	mapConfig["is_logs_connected"] = h.store.LogsStore != nil
 	mapConfig["is_object_storage_connected"] = h.store.LogsStoreConfig != nil && h.store.LogsStoreConfig.ObjectStorage != nil
+	// Read-only encryption posture (additive, deployment-derived). Never
+	// includes encryption_key/encryption_salt values.
+	mapConfig["storage_encryption"] = h.buildStorageEncryptionView(ctx)
 	// Effective application log level/output style (persisted override applied
 	// over the boot-time default). Omitted when the config manager doesn't expose
 	// them (e.g. tests with a stub manager) so the UI can fall back to the values
