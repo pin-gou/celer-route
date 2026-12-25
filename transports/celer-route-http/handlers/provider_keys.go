@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/bytedance/sonic"
 	"github.com/google/uuid"
@@ -428,6 +429,26 @@ type RotateProviderKeyRequest struct {
 	Value string `json:"value"`
 }
 
+// Provider key rotation refresh outcomes. The credential is already persisted
+// when these are reported, so refresh_status and warnings are additive result
+// fields rather than HTTP errors.
+const (
+	KeyRefreshStatusRefreshed = "refreshed"
+	KeyRefreshStatusFailed    = "failed"
+	KeyRefreshStatusSkipped   = "skipped"
+)
+
+// RotateProviderKeyResponse is the success body of the rotation endpoint.
+// refresh_status reports whether the model catalog refresh ran; warnings carry
+// the readable refresh failure reason when it failed. Neither field ever
+// includes the old/new credential.
+type RotateProviderKeyResponse struct {
+	Message       string       `json:"message"`
+	Key           *schemas.Key `json:"key"`
+	RefreshStatus string       `json:"refresh_status"`
+	Warnings      []string     `json:"warnings,omitempty"`
+}
+
 // rotateProviderKey handles
 // POST /api/providers/{provider}/keys/{key_id}/rotate.
 //
@@ -457,32 +478,32 @@ func (h *ProviderHandler) rotateProviderKey(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	if strings.TrimSpace(payload.Value) == "" {
-		SendError(ctx, fasthttp.StatusBadRequest, "value is required")
+		SendError(ctx, fasthttp.StatusBadRequest, "value is required: paste the new credential")
 		return
 	}
 	if schemas.NewSecretVar(payload.Value).IsMaskedPlaceholder() {
-		SendError(ctx, fasthttp.StatusBadRequest, "rotation requires the new credential in plaintext")
+		SendError(ctx, fasthttp.StatusBadRequest, "masked previews cannot be rotated: paste the new credential in plaintext")
 		return
 	}
 
 	providerConfig, err := h.inMemoryStore.GetProviderConfigRaw(provider)
 	if err != nil {
 		if errors.Is(err, lib.ErrNotFound) {
-			SendError(ctx, fasthttp.StatusNotFound, "Provider not found")
+			SendError(ctx, fasthttp.StatusNotFound, "Provider not found; refresh the provider list and try again")
 			return
 		}
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to get provider config: %v", err))
 		return
 	}
 	if providerConfig.CustomProviderConfig != nil && providerConfig.CustomProviderConfig.IsKeyLess {
-		SendError(ctx, fasthttp.StatusBadRequest, "Cannot rotate keys on a keyless provider")
+		SendError(ctx, fasthttp.StatusBadRequest, "Cannot rotate keys on a keyless provider; this provider does not use credentials")
 		return
 	}
 
 	oldRawKey, err := h.inMemoryStore.GetProviderKeyRaw(provider, keyID)
 	if err != nil {
 		if errors.Is(err, lib.ErrNotFound) {
-			SendError(ctx, fasthttp.StatusNotFound, "Provider key not found")
+			SendError(ctx, fasthttp.StatusNotFound, "Provider key not found; refresh the key list and try again")
 			return
 		}
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to get provider key: %v", err))
@@ -492,7 +513,7 @@ func (h *ProviderHandler) rotateProviderKey(ctx *fasthttp.RequestCtx) {
 	// bug (e.g. it re-submitted the value it read back). Reject it explicitly
 	// instead of no-op'ing so the caller learns the rotation did not happen.
 	if oldRawKey.Value.GetValue() == payload.Value {
-		SendError(ctx, fasthttp.StatusBadRequest, "new value must differ from the current credential")
+		SendError(ctx, fasthttp.StatusBadRequest, "new value must differ from the current credential: enter a different key")
 		return
 	}
 
@@ -505,16 +526,29 @@ func (h *ProviderHandler) rotateProviderKey(ctx *fasthttp.RequestCtx) {
 	if err := h.inMemoryStore.UpdateProviderKey(ctx, provider, keyID, rotatedKey); err != nil {
 		logger.Warn("Failed to rotate key %s for provider %s: %v", keyID, provider, err)
 		if errors.Is(err, lib.ErrNotFound) {
-			SendError(ctx, fasthttp.StatusNotFound, "Provider key not found")
+			SendError(ctx, fasthttp.StatusNotFound, "Provider key not found; refresh the key list and try again")
 			return
 		}
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to rotate provider key: %v", err))
 		return
 	}
 
+	refreshStatus := KeyRefreshStatusSkipped
+	var warnings []string
+	var refreshErr error
 	if providerConfig.CustomProviderConfig == nil || !providerConfig.CustomProviderConfig.IsKeyLess {
-		if err := h.modelsManager.OnKeyUpdated(ctx, provider, rotatedKey); err != nil {
-			logger.Warn("Catalog refresh failed for provider %s after key rotation: %v", provider, err)
+		if h.modelsManager == nil {
+			refreshStatus = KeyRefreshStatusSkipped
+		} else if err := h.modelsManager.OnKeyUpdated(ctx, provider, rotatedKey); err != nil {
+			refreshErr = err
+			refreshStatus = KeyRefreshStatusFailed
+			warnings = append(warnings, fmt.Sprintf("credential saved, but model refresh failed: %v", err))
+		} else if rotatedKey.Enabled != nil && !*rotatedKey.Enabled {
+			// OnKeyUpdated intentionally skips the upstream fetch for disabled
+			// keys; surface that so the UI does not imply validation happened.
+			refreshStatus = KeyRefreshStatusSkipped
+		} else {
+			refreshStatus = KeyRefreshStatusRefreshed
 		}
 	}
 
@@ -524,13 +558,21 @@ func (h *ProviderHandler) rotateProviderKey(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	// Audit trail: who rotated which key. The credential itself never enters
-	// the log — only the identifiers.
-	logger.Info("Rotated provider key %s for provider %s (operator=%s)", keyID, provider, h.rotateOperator(ctx))
+	// Audit trail: who rotated which key, when, and whether the catalog refresh
+	// succeeded. The credential itself never enters the log — only identifiers
+	// and the refresh error reason.
+	operator := h.rotateOperator(ctx)
+	rotatedAt := time.Now().UTC().Format(time.RFC3339)
+	logger.Info("event=provider_key.rotate actor=%s provider=%s key_id=%s refresh_status=%s at=%s", operator, provider, keyID, refreshStatus, rotatedAt)
+	if refreshErr != nil {
+		logger.Warn("event=provider_key.rotate.refresh_failed actor=%s provider=%s key_id=%s at=%s error=%q", operator, provider, keyID, rotatedAt, refreshErr.Error())
+	}
 
-	SendJSON(ctx, map[string]any{
-		"message": "Provider key rotated",
-		"key":     redactedKey,
+	SendJSON(ctx, RotateProviderKeyResponse{
+		Message:       "Provider key rotated",
+		Key:           redactedKey,
+		RefreshStatus: refreshStatus,
+		Warnings:      warnings,
 	})
 }
 

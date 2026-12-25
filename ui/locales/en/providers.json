@@ -256,10 +256,16 @@
 			"keylessNotice": "This provider does not require an API key. Key management is not applicable.",
 			"table": {
 				"name": "Name",
+				"source": "Source",
 				"weight": "Weight",
 				"status": "Status",
 				"enabled": "Enabled",
 				"test": "Test"
+			},
+			"source": {
+				"plainText": "Plaintext (stored)",
+				"env": "Environment variable",
+				"vault": "Vault secret"
 			},
 			"status": {
 				"active": "Active",
@@ -302,14 +308,29 @@
 			"rotate": {
 				"title": "Rotate provider credential",
 				"description": "Replace the stored credential of this key. The key's identity (ID and name) is preserved, so every virtual key that references it keeps working.",
+				"sourceLabel": "Current credential source",
 				"valueLabel": "New credential",
 				"valuePlaceholder": "Paste the new API key",
-				"warning": "All team keys that reference this provider key will immediately use the new credential.",
+				"warning": "All team keys that reference this provider key will immediately use the new credential, and the old credential stops working immediately.",
+				"storedNotice": "The new credential is written to storage (encrypted or plaintext depending on this deployment's storage encryption setting).",
+				"replaceRefNotice": "If the current credential comes from an environment variable or Vault reference, rotation replaces that reference with the stored value.",
+				"noRollbackNotice": "Rotation cannot be rolled back automatically; the previous credential cannot be recovered.",
 				"confirm": "Rotate",
 				"cancel": "Cancel",
 				"success": "Provider credential rotated",
-				"successHint": "All team keys that reference this provider key now use the new credential.",
-				"failed": "Failed to rotate provider credential"
+				"successHint": "The new credential is stored and team keys that reference this provider key now use it. The old credential is no longer valid.",
+				"successSkippedHint": "The new credential is stored. Model refresh was skipped for this key.",
+				"refreshFailedTitle": "Provider credential rotated, but model refresh failed",
+				"refreshFailedHint": "The credential was saved, but the model catalog refresh failed. Check the model list or refresh models manually.",
+				"failed": "Failed to rotate provider credential",
+				"errors": {
+					"valueRequired": "New credential is required. Paste the new credential.",
+					"maskedPlaceholder": "Masked previews cannot be rotated. Paste the new credential in plaintext.",
+					"sameValue": "The new credential must differ from the current credential. Enter a different key.",
+					"keyless": "This provider does not use credentials, so keys cannot be rotated.",
+					"notFound": "Provider key not found. Refresh the key list and try again.",
+					"providerNotFound": "Provider not found. Refresh the provider list and try again."
+				}
 			},
 			"toast": {
 				"keyEnabled": "Key enabled",

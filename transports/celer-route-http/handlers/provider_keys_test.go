@@ -3,8 +3,10 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	bifrost "github.com/pin-gou/celer-route/core"
@@ -715,5 +717,220 @@ func TestRotateProviderKey_PreservesVirtualKeyKeyAssociation(t *testing.T) {
 	}
 	if _, ok := store.keys["key-1"]; !ok {
 		t.Fatalf("rotation replaced the key id; VK provider configs would orphan")
+	}
+}
+
+// --- Phase 8 (R3/R4/K4): rotation refresh status + warnings ---------------
+
+type rotateResponseBody struct {
+	Message       string      `json:"message"`
+	Key           schemas.Key `json:"key"`
+	RefreshStatus string      `json:"refresh_status"`
+	Warnings      []string    `json:"warnings"`
+}
+
+func decodeRotateResponse(t *testing.T, ctx *fasthttp.RequestCtx) rotateResponseBody {
+	t.Helper()
+	var resp rotateResponseBody
+	if err := json.Unmarshal(ctx.Response.Body(), &resp); err != nil {
+		t.Fatalf("decode rotate response: %v (body=%s)", err, ctx.Response.Body())
+	}
+	return resp
+}
+
+// rotateCaptureLogger records log lines so the rotation audit trail can be
+// asserted without depending on stdout. It embeds mockLogger for the methods
+// required by the schemas.Logger interface.
+type rotateCaptureLogger struct {
+	mockLogger
+	mu    sync.Mutex
+	infos []string
+	warns []string
+}
+
+func (l *rotateCaptureLogger) Info(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.infos = append(l.infos, fmt.Sprintf(format, args...))
+}
+
+func (l *rotateCaptureLogger) Warn(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.warns = append(l.warns, fmt.Sprintf(format, args...))
+}
+
+func (l *rotateCaptureLogger) snapshot() (infos, warns []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.infos...), append([]string(nil), l.warns...)
+}
+
+func TestRotateProviderKey_RefreshedStatusOnSuccess(t *testing.T) {
+	const oldSecret = "sk-oldcredential0123456789"
+	oldKey := schemas.Key{ID: "key-1", Name: "primary", Value: *schemas.NewSecretVar(oldSecret)}
+	store := newRotateTestStore(oldKey)
+	h := rotateHandlerForTest(t, store, oldKey)
+	modelsManager := &mockModelsManager{}
+	h.modelsManager = modelsManager
+
+	const newSecret = "sk-newcredential9876543210"
+	ctx := rotateCtx("openai", "key-1", `{"value":"`+newSecret+`"}`)
+	h.rotateProviderKey(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	resp := decodeRotateResponse(t, ctx)
+	if resp.RefreshStatus != "refreshed" {
+		t.Fatalf("refresh_status got %q, want refreshed", resp.RefreshStatus)
+	}
+	if len(resp.Warnings) != 0 {
+		t.Fatalf("successful refresh should not emit warnings, got %v", resp.Warnings)
+	}
+	if len(modelsManager.onKeyUpdatedCalls) != 1 ||
+		modelsManager.onKeyUpdatedCalls[0].provider != "openai" ||
+		modelsManager.onKeyUpdatedCalls[0].keyID != "key-1" {
+		t.Fatalf("OnKeyUpdated calls got %+v, want one call for openai/key-1", modelsManager.onKeyUpdatedCalls)
+	}
+	if strings.Contains(string(ctx.Response.Body()), newSecret) || strings.Contains(string(ctx.Response.Body()), oldSecret) {
+		t.Fatalf("response leaked a plaintext credential: %s", ctx.Response.Body())
+	}
+}
+
+func TestRotateProviderKey_FailedRefreshReturnsWarning(t *testing.T) {
+	const oldSecret = "sk-oldcredential0123456789"
+	oldKey := schemas.Key{ID: "key-1", Name: "primary", Value: *schemas.NewSecretVar(oldSecret)}
+	store := newRotateTestStore(oldKey)
+	h := rotateHandlerForTest(t, store, oldKey)
+	modelsManager := &mockModelsManager{onKeyUpdatedErr: errors.New("catalog unavailable")}
+	h.modelsManager = modelsManager
+
+	const newSecret = "sk-newcredential9876543210"
+	ctx := rotateCtx("openai", "key-1", `{"value":"`+newSecret+`"}`)
+	h.rotateProviderKey(ctx)
+
+	// The credential is already persisted, so the status stays 200 but the
+	// refresh failure must be surfaced in the additive response fields.
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200 even when refresh fails, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if got := storedValue(store, "key-1"); got != newSecret {
+		t.Fatalf("rotated credential should be persisted, got %q", got)
+	}
+	resp := decodeRotateResponse(t, ctx)
+	if resp.RefreshStatus != "failed" {
+		t.Fatalf("refresh_status got %q, want failed", resp.RefreshStatus)
+	}
+	if len(resp.Warnings) == 0 || !strings.Contains(strings.Join(resp.Warnings, " "), "catalog unavailable") {
+		t.Fatalf("warnings should include the refresh failure reason, got %v", resp.Warnings)
+	}
+	body := string(ctx.Response.Body())
+	if strings.Contains(body, newSecret) || strings.Contains(body, oldSecret) {
+		t.Fatalf("response leaked a plaintext credential: %s", body)
+	}
+}
+
+func TestRotateProviderKey_SkippedStatusForDisabledKey(t *testing.T) {
+	const oldSecret = "sk-oldcredential0123456789"
+	oldKey := schemas.Key{
+		ID: "key-1", Name: "primary", Value: *schemas.NewSecretVar(oldSecret),
+		Enabled: bifrost.Ptr(false),
+	}
+	store := newRotateTestStore(oldKey)
+	h := rotateHandlerForTest(t, store, oldKey)
+	modelsManager := &mockModelsManager{}
+	h.modelsManager = modelsManager
+
+	const newSecret = "sk-newcredential9876543210"
+	ctx := rotateCtx("openai", "key-1", `{"value":"`+newSecret+`"}`)
+	h.rotateProviderKey(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	resp := decodeRotateResponse(t, ctx)
+	if resp.RefreshStatus != "skipped" {
+		t.Fatalf("disabled key refresh_status got %q, want skipped", resp.RefreshStatus)
+	}
+	if len(resp.Warnings) != 0 {
+		t.Fatalf("skipped refresh should not emit warnings, got %v", resp.Warnings)
+	}
+	if len(modelsManager.onKeyUpdatedCalls) != 1 {
+		t.Fatalf("disabled key rotation should still invalidate the key config, got %d calls", len(modelsManager.onKeyUpdatedCalls))
+	}
+}
+
+func TestRotateProviderKey_SkippedStatusWhenModelsManagerMissing(t *testing.T) {
+	const oldSecret = "sk-oldcredential0123456789"
+	oldKey := schemas.Key{ID: "key-1", Name: "primary", Value: *schemas.NewSecretVar(oldSecret)}
+	store := newRotateTestStore(oldKey)
+	h := rotateHandlerForTest(t, store, oldKey)
+	h.modelsManager = nil
+
+	ctx := rotateCtx("openai", "key-1", `{"value":"sk-newcredential9876543210"}`)
+	h.rotateProviderKey(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	resp := decodeRotateResponse(t, ctx)
+	if resp.RefreshStatus != "skipped" {
+		t.Fatalf("missing models manager refresh_status got %q, want skipped", resp.RefreshStatus)
+	}
+}
+
+func TestRotateProviderKey_RejectsSameValue(t *testing.T) {
+	const oldSecret = "sk-oldcredential0123456789"
+	oldKey := schemas.Key{ID: "key-1", Name: "primary", Value: *schemas.NewSecretVar(oldSecret)}
+	store := newRotateTestStore(oldKey)
+	h := rotateHandlerForTest(t, store, oldKey)
+
+	ctx := rotateCtx("openai", "key-1", `{"value":"`+oldSecret+`"}`)
+	h.rotateProviderKey(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
+		t.Fatalf("want 400, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if !strings.Contains(string(ctx.Response.Body()), "must differ") {
+		t.Fatalf("expected same-value error to explain the conflict, got %s", ctx.Response.Body())
+	}
+	if got := storedValue(store, "key-1"); got != oldSecret {
+		t.Fatalf("same-value rotation must not modify the store, value=%q", got)
+	}
+}
+
+func TestRotateProviderKey_StructuredAuditLogWithoutCredential(t *testing.T) {
+	const oldSecret = "sk-oldcredential0123456789"
+	oldKey := schemas.Key{ID: "key-1", Name: "primary", Value: *schemas.NewSecretVar(oldSecret)}
+	store := newRotateTestStore(oldKey)
+	h := rotateHandlerForTest(t, store, oldKey)
+	modelsManager := &mockModelsManager{onKeyUpdatedErr: errors.New("catalog unavailable")}
+	h.modelsManager = modelsManager
+
+	capture := &rotateCaptureLogger{}
+	SetLogger(capture)
+	t.Cleanup(func() { SetLogger(&mockLogger{}) })
+
+	const newSecret = "sk-newcredential9876543210"
+	ctx := rotateCtx("openai", "key-1", `{"value":"`+newSecret+`"}`)
+	ctx.SetUserValue(schemas.IsLocalAdminContextKey, true)
+	h.rotateProviderKey(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	infos, warns := capture.snapshot()
+	all := strings.Join(append(infos, warns...), "\n")
+	for _, want := range []string{"event=provider_key.rotate", "actor=local-admin", "provider=openai", "key_id=key-1", "at="} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("audit log missing %q:\n%s", want, all)
+		}
+	}
+	if len(warns) == 0 || !strings.Contains(warns[0], "catalog unavailable") {
+		t.Fatalf("refresh failure log should include the error reason, got %v", warns)
+	}
+	if strings.Contains(all, oldSecret) || strings.Contains(all, newSecret) {
+		t.Fatalf("audit log leaked a plaintext credential:\n%s", all)
 	}
 }

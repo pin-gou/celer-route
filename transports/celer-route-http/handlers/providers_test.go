@@ -35,6 +35,8 @@ type mockModelsManager struct {
 	refreshKeyCalls      []providerKeyRef
 	refreshProviderCalls []schemas.ModelProvider
 	refreshErr           error
+	onKeyUpdatedCalls    []providerKeyRef
+	onKeyUpdatedErr      error
 	deleteModelCalls     []modelDeleteRef
 	renameModelCalls     []modelRenameRef
 }
@@ -84,8 +86,9 @@ func (m *mockModelsManager) OnKeyAdded(_ context.Context, _ schemas.ModelProvide
 	return nil
 }
 
-func (m *mockModelsManager) OnKeyUpdated(_ context.Context, _ schemas.ModelProvider, _ schemas.Key) error {
-	return nil
+func (m *mockModelsManager) OnKeyUpdated(_ context.Context, provider schemas.ModelProvider, key schemas.Key) error {
+	m.onKeyUpdatedCalls = append(m.onKeyUpdatedCalls, providerKeyRef{provider: provider, keyID: key.ID})
+	return m.onKeyUpdatedErr
 }
 
 func (m *mockModelsManager) OnKeyDeleted(_ context.Context, _ schemas.ModelProvider, _ string) error {

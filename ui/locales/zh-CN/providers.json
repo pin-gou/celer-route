@@ -256,10 +256,16 @@
 			"keylessNotice": "此提供商无需 API 密钥，密钥管理不适用。",
 			"table": {
 				"name": "名称",
+				"source": "来源",
 				"weight": "权重",
 				"status": "状态",
 				"enabled": "已启用",
 				"test": "测试"
+			},
+			"source": {
+				"plainText": "明文存储",
+				"env": "环境变量",
+				"vault": "Vault 密钥"
 			},
 			"status": {
 				"active": "活跃",
@@ -302,14 +308,29 @@
 			"rotate": {
 				"title": "轮换 Provider 凭证",
 				"description": "替换该密钥已保存的凭证。密钥 ID 与名称保持不变，因此引用它的所有虚拟密钥无需修改。",
+				"sourceLabel": "当前凭证来源",
 				"valueLabel": "新凭证",
 				"valuePlaceholder": "粘贴新的密钥",
-				"warning": "关联该 provider 的所有团队密钥将立即使用新凭证。",
+				"warning": "关联该 provider 的所有团队密钥将立即使用新凭证，旧凭证立即失效。",
+				"storedNotice": "新凭证将写入存储（是否加密取决于当前部署的存储加密设置）。",
+				"replaceRefNotice": "若当前凭证来自环境变量或 Vault 引用，轮换后会将该引用替换为存储值。",
+				"noRollbackNotice": "轮换不支持自动回滚，原凭证值无法恢复。",
 				"confirm": "轮换",
 				"cancel": "取消",
 				"success": "Provider 凭证已轮换",
-				"successHint": "关联该 provider 的所有团队密钥现已使用新凭证。",
-				"failed": "轮换 Provider 凭证失败"
+				"successHint": "新凭证已写入，关联该 provider 的团队密钥现已使用新凭证，旧凭证已失效。",
+				"successSkippedHint": "新凭证已写入；已跳过该密钥的模型刷新。",
+				"refreshFailedTitle": "Provider 凭证已轮换，但模型刷新失败",
+				"refreshFailedHint": "凭证已写入，但模型目录刷新失败。请检查模型列表或手动刷新模型。",
+				"failed": "轮换 Provider 凭证失败",
+				"errors": {
+					"valueRequired": "必须提供新凭证，请粘贴新的凭证。",
+					"maskedPlaceholder": "脱敏占位符不能用于轮换，请粘贴明文形式的新凭证。",
+					"sameValue": "新凭证不能与当前凭证相同，请输入不同的凭证。",
+					"keyless": "该提供商无需凭证，无法轮换密钥。",
+					"notFound": "未找到该提供商密钥，请刷新密钥列表后重试。",
+					"providerNotFound": "未找到该提供商，请刷新提供商列表后重试。"
+				}
 			},
 			"toast": {
 				"keyEnabled": "密钥已启用",

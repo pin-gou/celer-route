@@ -1,4 +1,7 @@
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfigSyncAlert } from "@/components/ui/configSyncAlert";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { getErrorMessage } from "@/lib/store";
@@ -11,9 +14,19 @@ import {
 	useRotateProviderKeyMutation,
 	useUpdateProviderKeyMutation,
 } from "@/lib/store/apis/providersApi";
-import { ModelProvider } from "@/lib/types/config";
+import { ModelProvider, ModelProviderKey } from "@/lib/types/config";
 import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
-import { AlertCircle, CheckCircle2, KeyRound, PencilIcon, PlusIcon, RefreshCwIcon, SearchIcon, TrashIcon } from "lucide-react";
+import {
+	AlertCircle,
+	AlertTriangle,
+	CheckCircle2,
+	KeyRound,
+	PencilIcon,
+	PlusIcon,
+	RefreshCwIcon,
+	SearchIcon,
+	TrashIcon,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -39,6 +52,64 @@ interface KeysTabProps {
 const PAGE_SIZE = 10;
 
 type HealthFilter = "all" | "active" | "error";
+
+type CredentialSourceKind = "plain_text" | "env" | "vault";
+
+interface CredentialSourceInfo {
+	kind: CredentialSourceKind;
+	ref?: string;
+}
+
+// resolveCredentialSource derives where a key's credential comes from without
+// ever reading or rendering the resolved plaintext value. Explicit SecretVar.type
+// wins; older payloads without type fall back to the ref prefix.
+function resolveCredentialSource(key: ModelProviderKey): CredentialSourceInfo {
+	const value = key.value;
+	const ref = value?.ref?.trim();
+	if (value?.type === "env" || value?.type === "vault") {
+		return { kind: value.type, ref: ref || undefined };
+	}
+	if (value?.type === "plain_text") {
+		return { kind: "plain_text" };
+	}
+	if (ref) {
+		if (ref.startsWith("vault.")) return { kind: "vault", ref };
+		if (ref.startsWith("env.")) return { kind: "env", ref };
+	}
+	return { kind: "plain_text" };
+}
+
+const ROTATE_ERROR_MAPPINGS: ReadonlyArray<{ match: string; key: string }> = [
+	{ match: "value is required", key: "providers2.keysTab.rotate.errors.valueRequired" },
+	{ match: "plaintext", key: "providers2.keysTab.rotate.errors.maskedPlaceholder" },
+	{ match: "must differ", key: "providers2.keysTab.rotate.errors.sameValue" },
+	{ match: "keyless", key: "providers2.keysTab.rotate.errors.keyless" },
+	{ match: "provider key not found", key: "providers2.keysTab.rotate.errors.notFound" },
+	{ match: "provider not found", key: "providers2.keysTab.rotate.errors.providerNotFound" },
+];
+
+function localizeRotateErrorMessage(rawMessage: string, t: (key: string) => string): string {
+	const normalized = rawMessage.toLowerCase();
+	const mapping = ROTATE_ERROR_MAPPINGS.find((entry) => normalized.includes(entry.match));
+	return mapping ? t(mapping.key) : rawMessage;
+}
+
+function CredentialSourceDisplay({ source, testId }: { source: CredentialSourceInfo; testId?: string }) {
+	const { t } = useTranslation("providers");
+	const labelKey = source.kind === "plain_text" ? "plainText" : source.kind;
+	return (
+		<span data-testid={testId} className="inline-flex min-w-0 items-center gap-1">
+			<Badge variant={source.kind === "plain_text" ? "secondary" : "outline"} className="shrink-0 text-[10px]">
+				{t(`providers2.keysTab.source.${labelKey}`)}
+			</Badge>
+			{source.ref && (
+				<code className="text-muted-foreground max-w-[180px] truncate font-mono text-[10px]" title={source.ref}>
+					{source.ref}
+				</code>
+			)}
+		</span>
+	);
+}
 
 export function KeysTab({ provider }: KeysTabProps) {
 	const { t } = useTranslation("providers");
@@ -67,6 +138,10 @@ export function KeysTab({ provider }: KeysTabProps) {
 	const [deleteConfirmKeyId, setDeleteConfirmKeyId] = useState<string | null>(null);
 	const [rotateKeyId, setRotateKeyId] = useState<string | null>(null);
 	const [rotateValue, setRotateValue] = useState("");
+	const [rotateError, setRotateError] = useState<string | null>(null);
+	const [rotateRefreshWarning, setRotateRefreshWarning] = useState<string | null>(null);
+	const rotateKey = rotateKeyId ? keys.find((k) => k.id === rotateKeyId) : undefined;
+	const rotateSource = rotateKey ? resolveCredentialSource(rotateKey) : undefined;
 
 	const isKeyHealthy = (key: (typeof keys)[number]) => {
 		if (key.enabled === false) return false;
@@ -243,14 +318,38 @@ export function KeysTab({ provider }: KeysTabProps) {
 
 	const handleRotateKey = async () => {
 		if (!rotateKeyId || !rotateValue.trim()) return;
+		setRotateError(null);
+		setRotateRefreshWarning(null);
 		try {
-			await rotateProviderKey({ provider: provider.name, keyId: rotateKeyId, value: rotateValue.trim() }).unwrap();
-			toast.success(t("providers2.keysTab.rotate.success"), { description: t("providers2.keysTab.rotate.successHint") });
+			const result = await rotateProviderKey({
+				provider: provider.name,
+				keyId: rotateKeyId,
+				value: rotateValue.trim(),
+			}).unwrap();
+			if (result.refresh_status === "failed") {
+				const description = result.warnings?.length ? result.warnings.join(" ") : t("providers2.keysTab.rotate.refreshFailedHint");
+				setRotateRefreshWarning(description);
+				toast.warning(t("providers2.keysTab.rotate.refreshFailedTitle"), { description });
+			} else if (result.refresh_status === "skipped") {
+				toast.success(t("providers2.keysTab.rotate.success"), {
+					description: t("providers2.keysTab.rotate.successSkippedHint"),
+				});
+			} else {
+				toast.success(t("providers2.keysTab.rotate.success"), { description: t("providers2.keysTab.rotate.successHint") });
+			}
 			setRotateKeyId(null);
 			setRotateValue("");
 		} catch (err) {
-			toast.error(t("providers2.keysTab.rotate.failed"), { description: getErrorMessage(err) });
+			const localized = localizeRotateErrorMessage(getErrorMessage(err), (key) => String(t(key)));
+			setRotateError(localized);
+			toast.error(t("providers2.keysTab.rotate.failed"), { description: localized });
 		}
+	};
+
+	const closeRotateDialog = () => {
+		setRotateKeyId(null);
+		setRotateValue("");
+		setRotateError(null);
 	};
 
 	const isBulkBusy = batchUpdating !== null || batchDeleting || batchRetesting;
@@ -365,6 +464,13 @@ export function KeysTab({ provider }: KeysTabProps) {
 				</div>
 			</div>
 
+			{rotateRefreshWarning && (
+				<Alert variant="warning" data-testid="provider-key-rotate-refresh-warning" className="m-3">
+					<AlertTriangle className="h-4 w-4" />
+					<AlertDescription>{rotateRefreshWarning}</AlertDescription>
+				</Alert>
+			)}
+
 			{/* Keys table */}
 			{isLoading ? (
 				<div className="text-muted-foreground flex h-24 items-center justify-center text-xs">{t("providers2.keysTab.loading")}</div>
@@ -388,6 +494,7 @@ export function KeysTab({ provider }: KeysTabProps) {
 										/>
 									</th>
 									<th className="px-2 py-2 font-medium">{t("providers2.keysTab.table.name")}</th>
+									<th className="w-32 px-2 py-2 font-medium">{t("providers2.keysTab.table.source")}</th>
 									<th className="w-20 px-2 py-2 font-medium">{t("providers2.keysTab.table.weight")}</th>
 									<th className="w-24 px-2 py-2 font-medium">{t("providers2.keysTab.table.status")}</th>
 									<th className="w-20 px-2 py-2 font-medium">{t("providers2.keysTab.table.enabled")}</th>
@@ -418,6 +525,9 @@ export function KeysTab({ provider }: KeysTabProps) {
 													)}
 													<span className="truncate">{key.name}</span>
 												</span>
+											</td>
+											<td className="px-2 py-2">
+												<CredentialSourceDisplay source={resolveCredentialSource(key)} testId={`provider-key-source-${key.id}`} />
 											</td>
 											<td className="px-2 py-2 font-mono">{key.weight}</td>
 											<td className="px-2 py-2">
@@ -482,6 +592,7 @@ export function KeysTab({ provider }: KeysTabProps) {
 																	onClick={() => {
 																		setRotateKeyId(key.id);
 																		setRotateValue("");
+																		setRotateError(null);
 																	}}
 																	className="text-muted-foreground hover:text-foreground rounded p-1 transition-colors"
 																	data-testid={`provider-key-rotate-${key.id}`}
@@ -554,10 +665,7 @@ export function KeysTab({ provider }: KeysTabProps) {
 			<Dialog
 				open={!!rotateKeyId}
 				onOpenChange={(next) => {
-					if (!next) {
-						setRotateKeyId(null);
-						setRotateValue("");
-					}
+					if (!next) closeRotateDialog();
 				}}
 			>
 				<DialogContent data-testid="provider-key-rotate-dialog">
@@ -565,21 +673,50 @@ export function KeysTab({ provider }: KeysTabProps) {
 						<DialogTitle>{t("providers2.keysTab.rotate.title")}</DialogTitle>
 						<DialogDescription>{t("providers2.keysTab.rotate.description")}</DialogDescription>
 					</DialogHeader>
-					<div className="space-y-2">
-						<Label htmlFor="provider-key-rotate-value">{t("providers2.keysTab.rotate.valueLabel")}</Label>
-						<Input
-							id="provider-key-rotate-value"
-							type="password"
-							autoComplete="new-password"
-							value={rotateValue}
-							onChange={(e) => setRotateValue(e.target.value)}
-							placeholder={t("providers2.keysTab.rotate.valuePlaceholder")}
-							data-testid="provider-key-rotate-input"
-						/>
-						<p className="text-muted-foreground text-xs">{t("providers2.keysTab.rotate.warning")}</p>
+					<div className="space-y-3">
+						{rotateSource && (
+							<div data-testid="provider-key-rotate-source" className="flex flex-wrap items-center gap-2 text-xs">
+								<span className="text-muted-foreground">{t("providers2.keysTab.rotate.sourceLabel")}</span>
+								<CredentialSourceDisplay source={rotateSource} />
+							</div>
+						)}
+						<Alert variant="warning" data-testid="provider-key-rotate-warning">
+							<AlertTriangle className="h-4 w-4" />
+							<AlertDescription>
+								<p>{t("providers2.keysTab.rotate.warning")}</p>
+								<ul className="list-disc space-y-0.5 pl-4">
+									<li>{t("providers2.keysTab.rotate.storedNotice")}</li>
+									<li>{t("providers2.keysTab.rotate.replaceRefNotice")}</li>
+									<li>{t("providers2.keysTab.rotate.noRollbackNotice")}</li>
+								</ul>
+							</AlertDescription>
+						</Alert>
+						<div className="space-y-2">
+							<Label htmlFor="provider-key-rotate-value">{t("providers2.keysTab.rotate.valueLabel")}</Label>
+							<Input
+								id="provider-key-rotate-value"
+								type="password"
+								autoComplete="new-password"
+								value={rotateValue}
+								onChange={(e) => setRotateValue(e.target.value)}
+								placeholder={t("providers2.keysTab.rotate.valuePlaceholder")}
+								data-testid="provider-key-rotate-input"
+							/>
+							{rotateKey?.config_hash && (
+								<div data-testid="provider-key-rotate-config-sync">
+									<ConfigSyncAlert />
+								</div>
+							)}
+							{rotateError && (
+								<Alert variant="destructive" data-testid="provider-key-rotate-error">
+									<AlertCircle className="h-4 w-4" />
+									<AlertDescription>{rotateError}</AlertDescription>
+								</Alert>
+							)}
+						</div>
 					</div>
 					<DialogFooter>
-						<Button variant="ghost" onClick={() => setRotateKeyId(null)} data-testid="provider-key-rotate-cancel">
+						<Button variant="ghost" onClick={closeRotateDialog} data-testid="provider-key-rotate-cancel">
 							{t("providers2.keysTab.rotate.cancel")}
 						</Button>
 						<Button

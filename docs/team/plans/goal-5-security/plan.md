@@ -564,17 +564,17 @@
 
 ### Phase 8：Provider 凭证轮换体验加固与刷新结果（P2 · R3 + R4/K4 + V4 轮换文案）
 
-- [ ] 8.1 **red before green**：先补/改失败测试：
+- [x] 8.1 **red before green**：先补/改失败测试：
   - `transports/celer-route-http/handlers/provider_keys_test.go`：扩展 rotate handler 测试（用现有 `rotateTestStore`/modelsManager stub）——`OnKeyUpdated` 成功时响应 200 且 `refresh_status="refreshed"`（无失败 warning）；`OnKeyUpdated` 返回错误时响应仍 200（值已落库）但 additive `refresh_status="failed"` 且 `warnings` 包含可读刷新失败信息（不静默成功）；`keyless/skip` 语义确定（如 `refresh_status="skipped"`）；保留 `key` 脱敏与不返回明文、旧值不改、非不同值/空值/占位符拒绝等既有断言（更新消息断言如需）；先确认失败。
   - `ui/src/__tests__/components/providers/keysTabRotate.test.tsx`（新增，目录不存在则创建）：KeysTab 行展示凭证来源（plain/env/vault + ref，绝不展示明文）；轮换 Dialog 展示来源、后果警告（替换 env/vault 引用、旧凭证立即失效、不可自动回滚）与 `ConfigSyncAlert`（当目标 key 有 `config_hash`）；提交后按 `refresh_status` 展示成功/警告 toast（失败时不用纯成功文案），API 错误映射为中文本地化文案；先确认失败。
-- [ ] 8.2 后端 rotate 结果与文案（`transports/celer-route-http/handlers/provider_keys.go`）：
+- [x] 8.2 后端 rotate 结果与文案（`transports/celer-route-http/handlers/provider_keys.go`）：
   - 保留现有校验/原地更新 KeyID/Name/回滚语义；将 `OnKeyUpdated` 结果记录为变量（不再只 Warn 丢弃），响应 additive 返回：
     - `refresh_status`: `"refreshed" | "failed" | "skipped"`（按 modelsManager 调用结果；错误时 `failed`）；
     - `warnings?: []string`（刷新失败原因的可读提示；不包含新/旧凭证明文）；
     - 保留 `message` 与 `key`（脱敏）既有字段；HTTP 状态仍 200（凭证已写入）但前端据此提示异常；
   - 结构化/可读日志保留 actor/key/provider/时间（为 Phase 9 统一审计日志打基础），失败日志包含错误但不含凭证；
   - 错误消息面向用户、明确下一步（`value is required`/掩码/新旧相同等），避免内部术语；配合 UI 映射中文化（见 8.3）。
-- [ ] 8.3 前端类型、KeysTab、API 与 i18n：
+- [x] 8.3 前端类型、KeysTab、API 与 i18n：
   - `ui/lib/store/apis/providersApi.ts`：`rotateProviderKey` 响应类型及缓存更新逻辑（`data.key` 仍更新 key 缓存；新增 `refresh_status`/`warnings` 可选字段）；保留细粒度 invalidation；
   - `ui/lib/types/config.ts`：确认 `ModelProviderKey.value` 类型包含 `value/ref/type`（必要时补 `type?: string`/`ref?: string` 与后端脱敏响应一致），供来源展示；
   - `ui/app/workspace/providers/$id/views/KeysTab.tsx`：
@@ -582,8 +582,8 @@
     - 轮换 Dialog：显示当前 key 的凭证来源/ref；明确提示「新凭证将写入存储，若当前来自 env/vault 将替换为存储值（存储层是否加密由部署决定）」「旧凭证立即失效」「不支持自动回滚」；有 `config_hash` 时渲染复用 `ConfigSyncAlert`（与 `providerKeyForm.tsx` 一致）；
     - `handleRotateKey`：成功后按 `refresh_status`（缺失时按默认成功兼容）展示 success 或 warning toast（含 warnings/刷新失败说明）；错误 toast/行内使用本地化映射（覆盖 value is required、masked placeholder、new value must differ、keyless、not found 等已知消息），保留未知错误 fallback；保留现有 testid `provider-key-rotate-*` 并新增来源/警告/错误 testid（如 `provider-key-source-${key.id}`、`provider-key-rotate-warning`、`provider-key-rotate-refresh-warning`）；
   - `ui/locales/en/providers.json`、`zh-CN/providers.json`：补来源标签、替换引用/立即失效/不可回滚后果、刷新失败警告、已知轮换错误本地化文案；更新现有 rotate 文案使其完整准确（en/zh 一致；token 译法注意 auth/LLM 语境）。
-- [ ] 8.4 回归：更新受影响既有 providers vitest/Go 测试；确保既有 `data-testid` 未删改；确认轮换成功时 key 缓存/列表刷新仍正常。
-- [ ] 8.5 **provider-harness 豁免说明**：admin provider key 端点与 UI，无 provider 推理 wire 改动（若修改 provider 错误响应体则重审）。
+- [x] 8.4 回归：更新受影响既有 providers vitest/Go 测试；确保既有 `data-testid` 未删改；确认轮换成功时 key 缓存/列表刷新仍正常。
+- [x] 8.5 **provider-harness 豁免说明**：admin provider key 端点与 UI，无 provider 推理 wire 改动（若修改 provider 错误响应体则重审）。
 
 **涉及文件**：
 - `transports/celer-route-http/handlers/provider_keys.go`、`provider_keys_test.go`

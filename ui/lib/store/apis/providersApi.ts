@@ -33,6 +33,15 @@ export interface ListModelsResponse {
 	total: number;
 }
 
+export type RotateProviderKeyRefreshStatus = "refreshed" | "failed" | "skipped";
+
+export interface RotateProviderKeyResponse {
+	message: string;
+	key: ModelProviderKey;
+	refresh_status?: RotateProviderKeyRefreshStatus;
+	warnings?: string[];
+}
+
 // ModelDetails is the shape returned by /api/models/details — used by the
 // model-catalog Models tab to list (model, provider) entries with their
 // additional_attributes.
@@ -301,7 +310,7 @@ export const providersApi = baseApi.injectEndpoints({
 
 		// Replaces an existing key's credential in place, keeping its identity
 		// (id / name) so every VK provider config that references it keeps working.
-		rotateProviderKey: builder.mutation<{ message: string; key: ModelProviderKey }, { provider: string; keyId: string; value: string }>({
+		rotateProviderKey: builder.mutation<RotateProviderKeyResponse, { provider: string; keyId: string; value: string }>({
 			query: ({ provider, keyId, value }) => ({
 				url: `/providers/${encodeURIComponent(provider)}/keys/${encodeURIComponent(keyId)}/rotate`,
 				method: "POST",
