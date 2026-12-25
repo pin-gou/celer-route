@@ -92,16 +92,19 @@ func (s *BudgetSnapshotJob) Handle(ctx context.Context, _ tables.TableSidekiqJob
 }
 
 // EnqueueBudgetSnapshotNow schedules a snapshot tick to run on the next
-// available sidekiq slot. The handler returns immediately so the caller
-// (admin "test rule" button, an explicit "force sample" admin action,
-// or the periodic ticker) does not block. The id is uuid-derived so
+// available sidekiq slot and returns the durable job id. The handler
+// returns immediately so the caller (an explicit "force sample" admin
+// action or the periodic ticker) does not block. The id is uuid-derived so
 // repeated triggers within the same second all run independently.
-func EnqueueBudgetSnapshotNow(r *sidekiq.Runner, store BudgetSnapshotStore) error {
+func EnqueueBudgetSnapshotNow(r *sidekiq.Runner, store BudgetSnapshotStore) (string, error) {
 	if r == nil {
-		return fmt.Errorf("sidekiq runner is required")
+		return "", fmt.Errorf("sidekiq runner is required")
 	}
 	id := "budget_snapshot-" + uuid.NewString()
 	job := NewBudgetSnapshotJob(store)
 	r.Register(job.Kind(), job.Handle)
-	return r.Enqueue(context.Background(), id, job.Kind(), "{}", "")
+	if err := r.Enqueue(context.Background(), id, job.Kind(), "{}", ""); err != nil {
+		return "", err
+	}
+	return id, nil
 }

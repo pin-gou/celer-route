@@ -385,13 +385,13 @@
 
 ### Phase 6：预算投影正确性与采样控制（P1 · K6 + R6/K8 后端）
 
-- [ ] 6.1 **red before green**：先补/改测试——
+- [x] 6.1 **red before green**：先补/改测试——
   - `framework/configstore` 测试：`ListBudgetSnapshotsForBudget` 返回最新 N 条（升序还原）或在当前预算窗口内过滤，超过 200 条旧快照不污染投影；跨预算重置窗口快照被排除/正确重置斜率；无快照/仅 1 条行为合理
   - `transports/celer-route-http/handlers` 投影测试：`rate <= 0` 时按 `riskLevel(usagePercent, 0)` 判断（如 usage 95% 应为 high 而非 low）；风险阈值 90%/75% 与 24h/72h 在注释/测试/响应中统一；`POST /api/alert-rules/snapshot-budgets` 返回真实 job id/状态（与注释一致）并可被 UI/测试消费；无数据 reason 清晰可本地化；先确认失败原因
-- [ ] 6.2 `framework/configstore/alerting_rdb.go`：修正 `ListBudgetSnapshotsForBudget` 为取最新 N 条（`ORDER BY sampled_at DESC LIMIT N` 后在内存反转）并支持按当前预算窗口/重置窗口过滤（依据预算 `LastReset`/`ResetDuration` 或快照时间与窗口边界，若无法确定窗口则保守按最近窗口内）；补样本保留/清理的轻量策略（可选：仅查询最新窗口内数据即可，不新增迁移；如加清理需在计划范围说明）；接口保持兼容或 additive
-- [ ] 6.3 `transports/celer-route-http/handlers/alerting.go`：投影计算修正——只使用当前预算窗口内最新快照；`rate <= 0` 风险按 `riskLevel(usagePercent, 0)`；风险阈值与注释/响应一致（90%/75%、24h/72h，以代码现有为准并在响应/文档写明）；`snapshot-budgets` 响应 additive 返回 `job_id`（或真实入队状态）与已排队信息，与注释一致；投影响应/错误 `reason` 结构化/本地化友好（保留原字段兼容）；补 handler 投影回归测试
-- [ ] 6.4 `framework/sidekiq/jobs/budgetsnapshotjob.go`：确认/补充 job 测试（首次采样时机、幂等、失败处理、与手动触发共用逻辑），评估进程启动后首次采样过久是否可接受（不新增配置/定时器机制改变；如可异步启动首采样需谨慎评审，本计划默认保留每小时 ticker 并通过手动采样按钮解决 R6）；补 lightweight 测试
-- [ ] 6.5 `framework/sidekiq/jobs/budgetsnapshotjob_test.go`（新增或现有）+ `framework/configstore` 测试覆盖最新窗口选择/风险计算/窗口重置，确保既有目标 3 预算预测行为不回归（仅纠错变化）
+- [x] 6.2 `framework/configstore/alerting_rdb.go`：修正 `ListBudgetSnapshotsForBudget` 为取最新 N 条（`ORDER BY sampled_at DESC LIMIT N` 后在内存反转）并支持按当前预算窗口/重置窗口过滤（依据预算 `LastReset`/`ResetDuration` 或快照时间与窗口边界，若无法确定窗口则保守按最近窗口内）；补样本保留/清理的轻量策略（可选：仅查询最新窗口内数据即可，不新增迁移；如加清理需在计划范围说明）；接口保持兼容或 additive
+- [x] 6.3 `transports/celer-route-http/handlers/alerting.go`：投影计算修正——只使用当前预算窗口内最新快照；`rate <= 0` 风险按 `riskLevel(usagePercent, 0)`；风险阈值与注释/响应一致（90%/75%、24h/72h，以代码现有为准并在响应/文档写明）；`snapshot-budgets` 响应 additive 返回 `job_id`（或真实入队状态）与已排队信息，与注释一致；投影响应/错误 `reason` 结构化/本地化友好（保留原字段兼容）；补 handler 投影回归测试
+- [x] 6.4 `framework/sidekiq/jobs/budgetsnapshotjob.go`：确认/补充 job 测试（首次采样时机、幂等、失败处理、与手动触发共用逻辑），评估进程启动后首次采样过久是否可接受（不新增配置/定时器机制改变；如可异步启动首采样需谨慎评审，本计划默认保留每小时 ticker 并通过手动采样按钮解决 R6）；补 lightweight 测试
+- [x] 6.5 `framework/sidekiq/jobs/budgetsnapshotjob_test.go`（新增或现有）+ `framework/configstore` 测试覆盖最新窗口选择/风险计算/窗口重置，确保既有目标 3 预算预测行为不回归（仅纠错变化）
 
 **涉及文件**：
 - `framework/configstore/alerting_rdb.go`、`alerting_rdb_test.go`

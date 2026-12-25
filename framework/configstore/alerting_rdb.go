@@ -634,20 +634,53 @@ func (s *RDBConfigStore) CreateBudgetSnapshot(ctx context.Context, snap *tables.
 
 // ListBudgetSnapshotsForBudget returns up to limit snapshots for the
 // given budget, oldest-first, so the projection endpoint can fit a line
-// through the trailing window.
+// through the trailing window. It selects the NEWEST `limit` rows (then
+// reverses them in memory) so a budget with thousands of old samples is
+// still projected from recent data rather than the earliest 200 rows.
+//
+// When the budget row is present, samples older than the current reset
+// window are excluded: crossing a daily/monthly reset would otherwise mix
+// the old period's high usage with the new period's zeroed usage and
+// produce a negative slope or a bogus ETA. When the budget or its window
+// cannot be resolved (e.g. a config-sourced budget not yet persisted), it
+// conservatively falls back to the newest rows without window filtering.
 func (s *RDBConfigStore) ListBudgetSnapshotsForBudget(ctx context.Context, budgetID string, limit int) ([]tables.TableBudgetSnapshot, error) {
 	if limit <= 0 {
 		limit = 200
 	}
+	query := s.DB().WithContext(ctx).Where("budget_id = ?", budgetID)
+	if windowStart, ok := s.currentBudgetWindowStart(ctx, budgetID, time.Now().UTC()); ok {
+		query = query.Where("sampled_at >= ?", windowStart)
+	}
 	var out []tables.TableBudgetSnapshot
-	if err := s.DB().WithContext(ctx).
-		Where("budget_id = ?", budgetID).
-		Order("sampled_at ASC, id ASC").
+	if err := query.
+		Order("sampled_at DESC, id DESC").
 		Limit(limit).
 		Find(&out).Error; err != nil {
 		return nil, err
 	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
 	return out, nil
+}
+
+// currentBudgetWindowStart resolves the boundary of the budget's current
+// reset period at now. It returns false when the budget row is missing or
+// has no usable boundary so callers can fall back to unfiltered samples.
+func (s *RDBConfigStore) currentBudgetWindowStart(ctx context.Context, budgetID string, now time.Time) (time.Time, bool) {
+	budget, err := s.GetBudgetByID(ctx, budgetID)
+	if err != nil || budget == nil {
+		return time.Time{}, false
+	}
+	windowStart := budget.WindowStart(now)
+	if budget.LastReset.After(windowStart) {
+		windowStart = budget.LastReset
+	}
+	if windowStart.IsZero() {
+		return time.Time{}, false
+	}
+	return windowStart, true
 }
 
 // LatestBudgetSnapshot returns the most-recent sample for a budget, or

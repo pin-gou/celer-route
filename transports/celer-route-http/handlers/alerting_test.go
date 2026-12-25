@@ -15,6 +15,7 @@ import (
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/pin-gou/celer-route/framework/logstore"
+	"github.com/pin-gou/celer-route/framework/sidekiq"
 	"github.com/pin-gou/celer-route/framework/webhooks"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -52,6 +53,86 @@ func TestComputeBudgetProjectionFastExhaust(t *testing.T) {
 	assert.Equal(t, "high", proj.Risk)
 	require.NotNil(t, proj.HoursToExhaust)
 	assert.Less(t, *proj.HoursToExhaust, 24.0, "should exhaust within 24h")
+}
+
+// TestComputeBudgetProjectionZeroRateHighUsage guards K6②: a flat or
+// refunding rate must not hide a budget that is already nearly spent. The
+// risk classification still comes from the usage percent, so 95% usage with
+// rate <= 0 is high risk rather than "low".
+func TestComputeBudgetProjectionZeroRateHighUsage(t *testing.T) {
+	now := time.Now().UTC()
+	samples := []tables.TableBudgetSnapshot{
+		{BudgetID: "b1", UsedAmount: 95, MaxAmount: 100, SampledAt: now.Add(-2 * time.Hour)},
+		{BudgetID: "b1", UsedAmount: 95, MaxAmount: 100, SampledAt: now.Add(-1 * time.Hour)},
+		{BudgetID: "b1", UsedAmount: 95, MaxAmount: 100, SampledAt: now},
+	}
+	proj := computeBudgetProjection(samples)
+	assert.Equal(t, "high", proj.Risk, "95% usage must stay high risk even with zero rate")
+	assert.Nil(t, proj.HoursToExhaust, "no hours-to-exhaust when rate <= 0")
+}
+
+// TestComputeBudgetProjectionZeroRateMediumUsage covers the medium bucket
+// (>= 75% usage) on the non-positive-rate path.
+func TestComputeBudgetProjectionZeroRateMediumUsage(t *testing.T) {
+	now := time.Now().UTC()
+	samples := []tables.TableBudgetSnapshot{
+		{BudgetID: "b1", UsedAmount: 80, MaxAmount: 100, SampledAt: now.Add(-2 * time.Hour)},
+		{BudgetID: "b1", UsedAmount: 80, MaxAmount: 100, SampledAt: now},
+	}
+	proj := computeBudgetProjection(samples)
+	assert.Equal(t, "medium", proj.Risk, "80% usage must be medium risk even with zero rate")
+	assert.Nil(t, proj.HoursToExhaust)
+}
+
+// TestBudgetProjectionEndpointNoSnapshotsCarriesReasonCode pins the
+// additive, localizable reason contract on the no-snapshot fallback.
+func TestBudgetProjectionEndpointNoSnapshotsCarriesReasonCode(t *testing.T) {
+	store := newAlertingHandlerTestStore(t)
+	budget := &tables.TableBudget{
+		ID:            "b-no-snap",
+		MaxLimit:      100,
+		ResetDuration: "1d",
+		LastReset:     time.Now().UTC().Add(-time.Hour),
+		CurrentUsage:  30,
+	}
+	require.NoError(t, store.DB().Create(budget).Error)
+
+	h := NewAlertingHandler(store, nil, nil)
+	reqCtx := newAlertingRequestCtx(fasthttp.MethodGet, "/", "", map[string]string{"id": budget.ID})
+	h.budgetProjection(reqCtx)
+	require.Equal(t, fasthttp.StatusOK, reqCtx.Response.StatusCode(), "body: %s", reqCtx.Response.Body())
+	payload := decodeJSONResponse(t, reqCtx)
+	assert.Equal(t, false, payload["has_projection"])
+	assert.Equal(t, "low", payload["risk_level"])
+	assert.Equal(t, "no_snapshots", payload["reason_code"])
+	assert.NotEmpty(t, payload["reason"])
+	assert.Contains(t, payload, "risk_thresholds")
+}
+
+// TestSnapshotBudgetsNowReturnsJobID guards K8/R6: the handler used to
+// return only {"status":"queued"} even though its doc comment promised a
+// job id the UI could poll. The response must carry the real sidekiq job id
+// and that row must exist.
+func TestSnapshotBudgetsNowReturnsJobID(t *testing.T) {
+	store := newAlertingHandlerTestStore(t)
+	ctx := context.Background()
+	runner := sidekiq.New(store, testLogger{}, 1, "")
+	t.Cleanup(runner.Shutdown)
+
+	h := NewAlertingHandler(store, nil, runner)
+	reqCtx := newAlertingRequestCtx(fasthttp.MethodPost, "/api/alert-rules/snapshot-budgets", "", nil)
+	h.snapshotBudgetsNow(reqCtx)
+	require.Equal(t, fasthttp.StatusOK, reqCtx.Response.StatusCode(), "body: %s", reqCtx.Response.Body())
+	payload := decodeJSONResponse(t, reqCtx)
+	assert.Equal(t, "queued", payload["status"])
+	jobID, _ := payload["job_id"].(string)
+	require.NotEmpty(t, jobID, "snapshot-budgets response must include job_id")
+	assert.Equal(t, "budget_snapshot", payload["kind"])
+
+	job, err := store.GetSidekiqJob(ctx, jobID)
+	require.NoError(t, err)
+	require.NotNil(t, job, "enqueued job row must exist for job_id %s", jobID)
+	assert.Equal(t, "budget_snapshot", job.Kind)
 }
 
 // TestComputeBudgetProjectionTooFewSamples: with < 2 samples we cannot

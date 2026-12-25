@@ -514,10 +514,50 @@ func (h *AlertingHandler) getAlertEvent(ctx *fasthttp.RequestCtx) {
 	SendJSON(ctx, event)
 }
 
+// Risk classification thresholds, shared by riskLevel and the additive
+// `risk_thresholds` block in the projection response so the documented and
+// computed rules cannot drift apart.
+const (
+	budgetRiskHighUsagePercent     = 90.0
+	budgetRiskMediumUsagePercent   = 75.0
+	budgetRiskHighHoursToExhaust   = 24.0
+	budgetRiskMediumHoursToExhaust = 72.0
+)
+
+// Stable, localizable reason codes returned alongside the legacy English
+// `reason` string when the projection cannot be computed.
+const (
+	budgetProjectionReasonNoSnapshots        = "no_snapshots"
+	budgetProjectionReasonNoWindowSnapshots  = "no_window_snapshots"
+	budgetProjectionReasonInsufficientSample = "insufficient_samples"
+	budgetProjectionReasonNonPositiveRate    = "non_positive_rate"
+)
+
+// Human-readable fallback messages paired with the reason codes above. The
+// UI localizes by reason_code; these strings keep old API consumers working.
+const (
+	budgetProjectionMessageNoSnapshots        = "no budget snapshots available yet; projection will populate after the first hourly sample or a manual sample"
+	budgetProjectionMessageNoWindowSnapshots  = "no budget snapshots in the current budget window yet; the next hourly sample or a manual sample will populate the projection"
+	budgetProjectionMessageInsufficientSample = "at least two snapshots in the current budget window are required to project a spending rate"
+	budgetProjectionMessageNonPositiveRate    = "spending rate is flat or decreasing in the current budget window; no exhaustion time is projected"
+)
+
+func budgetRiskThresholds() map[string]any {
+	return map[string]any{
+		"high_usage_percent":         budgetRiskHighUsagePercent,
+		"medium_usage_percent":       budgetRiskMediumUsagePercent,
+		"high_hours_to_exhaustion":   budgetRiskHighHoursToExhaust,
+		"medium_hours_to_exhaustion": budgetRiskMediumHoursToExhaust,
+	}
+}
+
 // budgetProjection fits a line through the trailing budget_snapshots and
-// reports the predicted time to exhaustion + risk level. With < 2 samples
-// it degrades to the simple "used / max" percentage so the endpoint is
-// always meaningful; with no snapshots at all it returns used + max only.
+// reports the predicted time to exhaustion + risk level. It only consumes
+// snapshots from the budget's current reset window and takes the newest
+// rows, so stale history and reset boundaries cannot skew the fit. With
+// < 2 current-window samples it degrades to the simple "used / max"
+// percentage so the endpoint is always meaningful; with no snapshots at
+// all it returns used + max only, plus a localizable reason_code.
 func (h *AlertingHandler) budgetProjection(ctx *fasthttp.RequestCtx) {
 	if h.store == nil {
 		SendError(ctx, fasthttp.StatusServiceUnavailable, "Config store unavailable")
@@ -533,21 +573,28 @@ func (h *AlertingHandler) budgetProjection(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to load latest snapshot: "+err.Error())
 		return
 	}
+	// Best-effort live budget row: needed for the no-snapshot fallback and
+	// as the fallback when every stored snapshot predates the current window.
+	budget, budgetErr := h.store.GetBudgetByID(ctx, id)
+	if budgetErr != nil {
+		budget = nil
+	}
 	if latest == nil {
-		// Fall back to the live budget row.
-		budget, err := h.store.GetBudgetByID(ctx, id)
-		if err != nil {
+		if budget == nil {
 			SendError(ctx, fasthttp.StatusNotFound, "Budget not found")
 			return
 		}
+		percent := safePercent(budget.CurrentUsage, budget.EffectiveMaxLimit())
 		SendJSON(ctx, map[string]any{
-			"budget_id":      budget.ID,
-			"used_amount":    budget.CurrentUsage,
-			"max_amount":     budget.EffectiveMaxLimit(),
-			"usage_percent":  safePercent(budget.CurrentUsage, budget.EffectiveMaxLimit()),
-			"risk_level":     riskLevel(safePercent(budget.CurrentUsage, budget.EffectiveMaxLimit()), 0),
-			"has_projection": false,
-			"reason":         "no budget snapshots available yet; projection will populate after the first hourly sample",
+			"budget_id":       budget.ID,
+			"used_amount":     budget.CurrentUsage,
+			"max_amount":      budget.EffectiveMaxLimit(),
+			"usage_percent":   percent,
+			"risk_level":      riskLevel(percent, 0),
+			"has_projection":  false,
+			"reason":          budgetProjectionMessageNoSnapshots,
+			"reason_code":     budgetProjectionReasonNoSnapshots,
+			"risk_thresholds": budgetRiskThresholds(),
 		})
 		return
 	}
@@ -556,42 +603,88 @@ func (h *AlertingHandler) budgetProjection(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to load snapshots: "+err.Error())
 		return
 	}
+	if len(samples) == 0 {
+		// Snapshots exist but all of them belong to a previous reset window.
+		// Prefer the live budget row (current usage) over stale snapshot values.
+		used, max := latest.UsedAmount, latest.MaxAmount
+		usedAt := latest.SampledAt
+		if budget != nil {
+			used, max = budget.CurrentUsage, budget.EffectiveMaxLimit()
+		}
+		percent := safePercent(used, max)
+		SendJSON(ctx, map[string]any{
+			"budget_id":       id,
+			"used_amount":     used,
+			"max_amount":      max,
+			"usage_percent":   percent,
+			"sampled_at":      usedAt,
+			"sample_count":    0,
+			"risk_level":      riskLevel(percent, 0),
+			"has_projection":  false,
+			"reason":          budgetProjectionMessageNoWindowSnapshots,
+			"reason_code":     budgetProjectionReasonNoWindowSnapshots,
+			"risk_thresholds": budgetRiskThresholds(),
+		})
+		return
+	}
+	latestSample := samples[len(samples)-1]
 	projection := computeBudgetProjection(samples)
-	SendJSON(ctx, map[string]any{
-		"budget_id":      id,
-		"used_amount":    latest.UsedAmount,
-		"max_amount":     latest.MaxAmount,
-		"usage_percent":  safePercent(latest.UsedAmount, latest.MaxAmount),
-		"sampled_at":     latest.SampledAt,
-		"sample_count":   len(samples),
-		"projection":     projection,
-		"risk_level":     projection.Risk,
-		"has_projection": projection.RatePerHour > 0,
-	})
+	percent := safePercent(latestSample.UsedAmount, latestSample.MaxAmount)
+	resp := map[string]any{
+		"budget_id":       id,
+		"used_amount":     latestSample.UsedAmount,
+		"max_amount":      latestSample.MaxAmount,
+		"usage_percent":   percent,
+		"sampled_at":      latestSample.SampledAt,
+		"sample_count":    len(samples),
+		"projection":      projection,
+		"risk_level":      projection.Risk,
+		"has_projection":  projection.RatePerHour > 0,
+		"risk_thresholds": budgetRiskThresholds(),
+	}
+	switch {
+	case len(samples) < 2:
+		resp["reason"] = budgetProjectionMessageInsufficientSample
+		resp["reason_code"] = budgetProjectionReasonInsufficientSample
+	case projection.RatePerHour <= 0:
+		resp["reason"] = budgetProjectionMessageNonPositiveRate
+		resp["reason_code"] = budgetProjectionReasonNonPositiveRate
+	}
+	SendJSON(ctx, resp)
 }
 
-// snapshotBudgetsNow triggers a synchronous budget snapshot for the admin
-// who clicks "Sample now" on the alerting UI. The sidekiq job handles the
-// persistence; the handler just enqueues and returns the job id so the
-// UI can poll for completion.
+// snapshotBudgetsNow enqueues a budget snapshot tick for the admin who
+// clicks "Sample now" on the alerting UI. The sidekiq job handles the
+// persistence; the handler returns the real job id and status so the UI
+// can poll for completion.
 func (h *AlertingHandler) snapshotBudgetsNow(ctx *fasthttp.RequestCtx) {
 	if h.store == nil || h.sidekiq == nil {
 		SendError(ctx, fasthttp.StatusServiceUnavailable, "Background jobs are not configured")
 		return
 	}
-	if err := jobs.EnqueueBudgetSnapshotNow(h.sidekiq, h.store); err != nil {
+	jobID, err := jobs.EnqueueBudgetSnapshotNow(h.sidekiq, h.store)
+	if err != nil {
 		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to enqueue snapshot job: "+err.Error())
 		return
 	}
-	SendJSON(ctx, map[string]any{"status": "queued"})
+	SendJSON(ctx, map[string]any{
+		"status": "queued",
+		"job_id": jobID,
+		"kind":   "budget_snapshot",
+	})
 }
 
 // BudgetProjection is the result of fitting a line through the trailing
-// budget snapshots. The risk classification follows 02-alerting/flows.md
-// §3: high when exhaustion lands within 50% of the remaining window,
-// medium within 80%, otherwise low. A zero or negative rate is "no
-// projection" — the budget is either flat or going backwards (refund),
-// which the UI surfaces as "stable" rather than "low risk".
+// budget snapshots. The risk classification is shared with riskLevel:
+//
+//	high:   >= 90% usage OR exhaustion within 24h
+//	medium: >= 75% usage OR exhaustion within 72h
+//	low:    otherwise
+//
+// A zero or negative rate means there is no exhaustion projection (the
+// budget is flat or going backwards / refunding), but the risk level still
+// reflects the current usage percent so a nearly-spent budget is never
+// reported as low risk just because its rate is flat.
 type BudgetProjection struct {
 	RatePerHour    float64    `json:"rate_per_hour"`
 	PredictedUsage float64    `json:"predicted_used_at_exhaustion"`
@@ -615,7 +708,9 @@ func computeBudgetProjection(samples []tables.TableBudgetSnapshot) BudgetProject
 	}
 	rate := (last.UsedAmount - first.UsedAmount) / dt
 	if rate <= 0 {
-		return BudgetProjection{Risk: "low"}
+		// No exhaustion projection when usage is flat or declining, but the
+		// current usage percent still drives the risk level (K6②).
+		return BudgetProjection{Risk: riskLevel(safePercent(last.UsedAmount, last.MaxAmount), 0)}
 	}
 	remaining := last.MaxAmount - last.UsedAmount
 	if remaining <= 0 {
@@ -663,16 +758,17 @@ func safePercent(used, max float64) float64 {
 // riskLevel classifies the budget's exhaustion risk given the current
 // usage percent and the projected hours-to-exhaustion. hours == 0 means
 // "no projection" — the function falls back to the percentage buckets
-// used by the simple-projection path. Thresholds follow the spec:
+// used by the simple-projection path. Thresholds are the same constants
+// advertised in the projection response's `risk_thresholds`:
 //
 //	high:   >= 90% usage OR projection <= 24h
 //	medium: >= 75% usage OR projection <= 72h
 //	low:    otherwise
 func riskLevel(percent, hoursToExhaust float64) string {
-	if percent >= 90 || (hoursToExhaust > 0 && hoursToExhaust <= 24) {
+	if percent >= budgetRiskHighUsagePercent || (hoursToExhaust > 0 && hoursToExhaust <= budgetRiskHighHoursToExhaust) {
 		return "high"
 	}
-	if percent >= 75 || (hoursToExhaust > 0 && hoursToExhaust <= 72) {
+	if percent >= budgetRiskMediumUsagePercent || (hoursToExhaust > 0 && hoursToExhaust <= budgetRiskMediumHoursToExhaust) {
 		return "medium"
 	}
 	return "low"

@@ -258,6 +258,117 @@ func TestBudgetSnapshotUniqueIndex(t *testing.T) {
 	require.Error(t, err, "duplicate (budget_id, sampled_at) must be rejected")
 }
 
+// TestBudgetSnapshotListReturnsLatestN guards K6①: once a budget has more
+// than N snapshots, the projection must read the newest N samples, not the
+// earliest N from when the budget was created. The returned slice stays
+// oldest-first so the linear fit can keep using first/last directly.
+func TestBudgetSnapshotListReturnsLatestN(t *testing.T) {
+	store := newAlertingTestStore(t)
+	ctx := context.Background()
+	base := time.Now().UTC().Add(-time.Duration(205) * time.Minute).Truncate(time.Second)
+	const total = 205
+	for i := 0; i < total; i++ {
+		require.NoError(t, store.CreateBudgetSnapshot(ctx, &tables.TableBudgetSnapshot{
+			BudgetID:   "b-many",
+			UsedAmount: float64(i),
+			MaxAmount:  1000,
+			SampledAt:  base.Add(time.Duration(i) * time.Minute),
+		}))
+	}
+
+	samples, err := store.ListBudgetSnapshotsForBudget(ctx, "b-many", 200)
+	require.NoError(t, err)
+	require.Len(t, samples, 200)
+	assert.Equal(t, float64(total-200), samples[0].UsedAmount, "oldest 5 snapshots must be dropped")
+	assert.Equal(t, float64(total-1), samples[len(samples)-1].UsedAmount, "newest snapshot must be last")
+	for i := 1; i < len(samples); i++ {
+		assert.False(t, samples[i].SampledAt.Before(samples[i-1].SampledAt), "samples must stay oldest-first")
+	}
+}
+
+// TestBudgetSnapshotListFiltersCurrentWindow guards K6③: when a budget
+// resets, snapshots from the previous window must not be folded into the
+// slope/ETA. Here a 1d rolling budget has two samples in its current window
+// and one from the previous window.
+func TestBudgetSnapshotListFiltersCurrentWindow(t *testing.T) {
+	store := newAlertingTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	anchor := now.Add(-30 * time.Hour) // current 1d window starts at now-6h
+	budget := &tables.TableBudget{
+		ID:            "b-window",
+		MaxLimit:      100,
+		ResetDuration: "1d",
+		LastReset:     anchor,
+		CurrentUsage:  40,
+		CreatedAt:     anchor,
+		UpdatedAt:     anchor,
+	}
+	require.NoError(t, store.DB().Create(budget).Error)
+
+	for _, s := range []struct {
+		at   time.Time
+		used float64
+	}{
+		{now.Add(-10 * time.Hour), 10}, // previous window
+		{now.Add(-5 * time.Hour), 25},  // current window
+		{now.Add(-1 * time.Hour), 40},  // current window
+	} {
+		require.NoError(t, store.CreateBudgetSnapshot(ctx, &tables.TableBudgetSnapshot{
+			BudgetID: "b-window", UsedAmount: s.used, MaxAmount: 100, SampledAt: s.at,
+		}))
+	}
+
+	samples, err := store.ListBudgetSnapshotsForBudget(ctx, "b-window", 200)
+	require.NoError(t, err)
+	require.Len(t, samples, 2, "only snapshots in the current window may survive")
+	assert.Equal(t, 25.0, samples[0].UsedAmount)
+	assert.Equal(t, 40.0, samples[1].UsedAmount)
+	windowStart := budget.WindowStart(now)
+	for _, sample := range samples {
+		assert.False(t, sample.SampledAt.Before(windowStart), "sample %v predates window start %v", sample.SampledAt, windowStart)
+	}
+}
+
+// TestBudgetSnapshotListRespectsLastResetBoundary covers the manual-reset
+// case: even if the rolling lattice window opened earlier, a LastReset that
+// moved forward starts a fresh usage period, so samples before it belong to
+// the old period and must not pollute the fit.
+func TestBudgetSnapshotListRespectsLastResetBoundary(t *testing.T) {
+	store := newAlertingTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	anchor := now.Add(-30 * time.Hour)
+	lastReset := now.Add(-2 * time.Hour) // after the lattice window start (now-6h)
+	budget := &tables.TableBudget{
+		ID:            "b-reset",
+		MaxLimit:      100,
+		ResetDuration: "1d",
+		LastReset:     lastReset,
+		CurrentUsage:  15,
+		CreatedAt:     anchor,
+		UpdatedAt:     anchor,
+	}
+	require.NoError(t, store.DB().Create(budget).Error)
+
+	for _, s := range []struct {
+		at   time.Time
+		used float64
+	}{
+		{now.Add(-5 * time.Hour), 90}, // same lattice window but before LastReset
+		{now.Add(-1 * time.Hour), 15}, // current reset period
+	} {
+		require.NoError(t, store.CreateBudgetSnapshot(ctx, &tables.TableBudgetSnapshot{
+			BudgetID: "b-reset", UsedAmount: s.used, MaxAmount: 100, SampledAt: s.at,
+		}))
+	}
+
+	samples, err := store.ListBudgetSnapshotsForBudget(ctx, "b-reset", 200)
+	require.NoError(t, err)
+	require.Len(t, samples, 1)
+	assert.Equal(t, 15.0, samples[0].UsedAmount)
+}
+
 // TestAlertEventDeliveryStatusUpdate is a quick smoke test for the
 // enqueue → status update path the AlertEvaluator uses to flip an event
 // from pending to delivered/failed after the dispatcher decides.

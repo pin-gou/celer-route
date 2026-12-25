@@ -3336,7 +3336,7 @@ func (s *BifrostHTTPServer) Bootstrap(ctx context.Context) error {
 				case <-s.Ctx.Done():
 					return
 				case <-ticker.C:
-					if err := jobs.EnqueueBudgetSnapshotNow(s.SidekiqRunner, s.Config.ConfigStore); err != nil {
+					if _, err := jobs.EnqueueBudgetSnapshotNow(s.SidekiqRunner, s.Config.ConfigStore); err != nil {
 						logger.Warn("failed to enqueue periodic budget snapshot: %v", err)
 					}
 				}
