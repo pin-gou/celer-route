@@ -1895,6 +1895,51 @@ export const reconciliationManualSchema = z.object({
 export type ReconciliationManualFormValues = z.infer<typeof reconciliationManualSchema>;
 export type ReconciliationManualItemFormValues = z.infer<typeof reconciliationManualItemSchema>;
 
+// ── Standard price book + team pricing profile (Phase 6) ──────────
+const nonNegativeAmountField = (messageKey: string) =>
+	z
+		.string()
+		.trim()
+		.refine((v) => v !== "" && Number.isFinite(Number(v)) && Number(v) >= 0, { message: t(messageKey) });
+
+const optionalNonNegativeAmountField = (messageKey: string) =>
+	z
+		.string()
+		.trim()
+		.refine((v) => v === "" || (Number.isFinite(Number(v)) && Number(v) >= 0), { message: t(messageKey) });
+
+export const standardPriceFormSchema = z.object({
+	provider: z.string().trim().min(1, t("reports:standardPrices.errors.providerRequired")),
+	model: z.string().trim().min(1, t("reports:standardPrices.errors.modelRequired")),
+	input_cost_per_million: nonNegativeAmountField("reports:standardPrices.errors.amountInvalid"),
+	output_cost_per_million: nonNegativeAmountField("reports:standardPrices.errors.amountInvalid"),
+	cache_read_cost_per_million: optionalNonNegativeAmountField("reports:standardPrices.errors.amountInvalid"),
+	cost_per_request: optionalNonNegativeAmountField("reports:standardPrices.errors.amountInvalid"),
+	effective_from: z
+		.string()
+		.trim()
+		.min(1, t("reports:standardPrices.errors.effectiveFromInvalid"))
+		.refine((v) => !Number.isNaN(new Date(v).getTime()), { message: t("reports:standardPrices.errors.effectiveFromInvalid") }),
+});
+
+export type StandardPriceFormValues = z.infer<typeof standardPriceFormSchema>;
+
+const pricingMarginField = z
+	.string()
+	.trim()
+	.refine((v) => v !== "" && Number.isFinite(Number(v)) && Number(v) >= 1, {
+		message: t("governance-ui:teams.pricingProfile.errors.marginInvalid"),
+	});
+
+export const teamPricingProfileSchema = z.object({
+	mode: z.enum(["standard", "actual"], {
+		message: t("governance-ui:teams.pricingProfile.errors.modeInvalid"),
+	}),
+	margin_multiplier: pricingMarginField,
+});
+
+export type TeamPricingProfileFormValues = z.infer<typeof teamPricingProfileSchema>;
+
 // Export type inference helpers
 export type SecretVar = z.infer<typeof secretVarSchema>;
 export type MCPClientUpdateSchema = z.infer<typeof mcpClientUpdateSchema>;

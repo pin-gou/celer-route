@@ -357,21 +357,21 @@
 
 ### Phase 6：价簿版本化维护、团队定价档与 USD/精度收口（P1/P2 · R4/K3/R5/S4/V4/T2/T4/K7）
 
-- [ ] 6.1 **red before green（后端）**：`transports/celer-route-http/handlers` 测试覆盖标准价重复 id 保存返回明确错误/409；`effective_from` 预约/补录；`cache_read_cost_per_million` 持久化；非 USD 仍拒绝；Sync 去重跳过已存在生效 `(provider, model)` 并返回 `skipped`、dry-run/preview 不写库；preview 接入日志聚合返回 impact；已生效/历史行 DELETE 返回 409，仅未来行可删；team pricing profile 校验/读写（如已有测试补充回归）
-- [ ] 6.2 `transports/celer-route-http/handlers/reports_standard_prices.go` + `framework/configstore/reports_rdb.go`：
+- [x] 6.1 **red before green（后端）**：`transports/celer-route-http/handlers` 测试覆盖标准价重复 id 保存返回明确错误/409；`effective_from` 预约/补录；`cache_read_cost_per_million` 持久化；非 USD 仍拒绝；Sync 去重跳过已存在生效 `(provider, model)` 并返回 `skipped`、dry-run/preview 不写库；preview 接入日志聚合返回 impact；已生效/历史行 DELETE 返回 409，仅未来行可删；team pricing profile 校验/读写（如已有测试补充回归）
+- [x] 6.2 `transports/celer-route-http/handlers/reports_standard_prices.go` + `framework/configstore/reports_rdb.go`：
   - `PUT /api/reports/standard-prices`：新增版本语义（客户端不传旧 id；若传已存在 id 明确返回 409 提示「价格行不可变，请新建版本」）；校验 `(provider, model, effective_from)` 冲突（store 查询，不新增唯一索引迁移），补 `CacheReadCostPerMillion` 已存在字段正确绑定；
   - `DELETE /api/reports/standard-prices/{id}`：禁止删除 `effective_from <= now` 的行（409 说明会改变历史窗口重算口径，请新增版本覆盖）；允许删除未来预约行；
   - `POST /api/reports/standard-prices/sync`：支持 `multiplier`、`dry_run`（additive）；对同一请求内多 mode 去重（优先 chat 或确定性规则）；默认跳过已有当前生效行并返回 `created/skipped/proposed` 摘要，重复调用幂等；不覆盖已存在版本；
   - `GET /api/reports/standard-prices/preview`：注入 logStore（server 传入 `reportsLogStore`）后计算 lookback 窗口的受影响日志/当前成本/拟议成本/差值（复用 Phase 1 的 usage 聚合与 pricer），保留 proposed/active_row 字段；
   - `PUT /api/reports/team-pricing-profiles/{team_id}`：输入校验（mode 枚举、margin≥1）返回可读 400，保留现有 API
-- [ ] 6.3 新增 `ui/app/workspace/governance/teams/$teamId/views/teamPricingProfileSection.tsx` 并挂到 `teamDetailView.tsx`：展示团队当前定价档徽标（standard/actual + margin 或「默认标准价」），提供编辑表单（mode select、margin_multiplier ≥ 1）、保存/重置为默认（DELETE）；用 `react-hook-form + zod v4` schema（`ui/lib/types/schemas.ts`）与行内错误；RTK endpoints/tags（`reportsApi.ts` 或 teamsApi，细粒度 `TeamPricingProfiles` tags）；保留既有团队详情 testid，新增 `team-pricing-profile-*` testid
-- [ ] 6.4 `ui/app/workspace/reports/standard-prices/views/standardPricesTable.tsx` + `ui/lib/store/apis/reportsApi.ts`：
+- [x] 6.3 新增 `ui/app/workspace/governance/teams/$teamId/views/teamPricingProfileSection.tsx` 并挂到 `teamDetailView.tsx`：展示团队当前定价档徽标（standard/actual + margin 或「默认标准价」），提供编辑表单（mode select、margin_multiplier ≥ 1）、保存/重置为默认（DELETE）；用 `react-hook-form + zod v4` schema（`ui/lib/types/schemas.ts`）与行内错误；RTK endpoints/tags（`reportsApi.ts` 或 teamsApi，细粒度 `TeamPricingProfiles` tags）；保留既有团队详情 testid，新增 `team-pricing-profile-*` testid
+- [x] 6.4 `ui/app/workspace/reports/standard-prices/views/standardPricesTable.tsx` + `ui/lib/store/apis/reportsApi.ts`：
   - 表单改用 `react-hook-form + zod v4`（schema 移入 `ui/lib/types/schemas.ts`），编辑语义改为「新建版本」（不传旧 id，预填 provider/model/费率，新增 `effective_from` 输入默认当前时间，可预约/补录）；修复 `cache_read_cost_per_mil` → `cache_read_cost_per_million`；币种固定 USD（移除 EUR/CNY/JPY 选项），FX 隐藏或标注只读 no-op；提交失败显示行内错误并保留输入
   - Sync 改为预览/确认流程：输入 multiplier、展示将创建/跳过数量与模型摘要，确认后执行并展示结果；避免重复点击生成重复版本
   - 表格按 `(provider, model)` 分组/时间轴视图，标注「当前生效 / 历史版本 / 未来生效」徽标（基于 `effective_from` 与当前时间），保留既有 testid；删除按钮使用 Trash 图标并更新确认文案为真实语义（仅未来行可删/新增版本不改历史），补充 `standard-prices-sync-preview-*`、`standard-prices-version-badge-*` 等 testid
   - reports landing/导航补团队定价档说明或入口（团队详情为主）并更新 `standardPricesDesc` 等文案
-- [ ] 6.5 **S4/V4 统一 USD/精度**：新增/复用共享金额格式化工具（`ui/lib/utils/`），reports 金额统一 USD 显示与一致小数位（汇总/账单类 2 位，单价/对账明细 4 位，按工具约定），修正 `costView`/成员用量/团队用量/standard-prices/gateway-delta 的硬编码 `$` 与精度不一致；移除 FX 参与计算的误导展示；i18n 同步 en/zh-CN
-- [ ] 6.6 vitest：新增/更新 standardPricesTable（新建版本提交 payload 无旧 id、cache_read 字段名、effective_from、重复 id 行内错误、Sync 预览/确认、删除语义）、teamPricingProfileSection（读写/校验/重置）、格式化工具与团队详情集成用例
+- [x] 6.5 **S4/V4 统一 USD/精度**：新增/复用共享金额格式化工具（`ui/lib/utils/`），reports 金额统一 USD 显示与一致小数位（汇总/账单类 2 位，单价/对账明细 4 位，按工具约定），修正 `costView`/成员用量/团队用量/standard-prices/gateway-delta 的硬编码 `$` 与精度不一致；移除 FX 参与计算的误导展示；i18n 同步 en/zh-CN
+- [x] 6.6 vitest：新增/更新 standardPricesTable（新建版本提交 payload 无旧 id、cache_read 字段名、effective_from、重复 id 行内错误、Sync 预览/确认、删除语义）、teamPricingProfileSection（读写/校验/重置）、格式化工具与团队详情集成用例
 
 **涉及文件**：
 - `transports/celer-route-http/handlers/reports_standard_prices.go`、`transports/celer-route-http/handlers/reports_test.go` / `reportsphase5_test.go`

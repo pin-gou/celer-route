@@ -672,6 +672,8 @@ type ConfigStore interface {
 	ListStandardPrices(ctx context.Context, params StandardPriceQueryParams) ([]tables.TableStandardPrice, int64, error)
 	GetStandardPriceByID(ctx context.Context, id string) (*tables.TableStandardPrice, error)
 	GetActiveStandardPrice(ctx context.Context, provider, model string, at time.Time) (*tables.TableStandardPrice, error)
+	FindStandardPriceVersion(ctx context.Context, provider, model string, effectiveFrom time.Time) (*tables.TableStandardPrice, error)
+	ListActiveStandardPrices(ctx context.Context, at time.Time) ([]tables.TableStandardPrice, error)
 	CreateStandardPrice(ctx context.Context, row *tables.TableStandardPrice) error
 	BulkCreateStandardPrices(ctx context.Context, rows []tables.TableStandardPrice) error
 	DeleteStandardPrice(ctx context.Context, id string) error

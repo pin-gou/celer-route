@@ -915,7 +915,34 @@
 		"linkMembers": "Team members",
 		"linkModelPolicies": "Model policies",
 		"linkSharedKeys": "Shared keys",
-		"linkMemberUsage": "Member usage"
+		"linkMemberUsage": "Member usage",
+		"linkPricingProfile": "Pricing profile",
+		"pricingProfile": {
+			"title": "Pricing profile",
+			"description": "How this team is billed: team ledger uses standard_prices with the margin below, or actual provider cost for self-supplied accounts. Budgets still deduct at the gateway's actual cost.",
+			"edit": "Edit profile",
+			"editTitle": "Edit team pricing profile",
+			"editDesc": "Choose standard (price book × margin) or actual (provider cost). Margin must be at least 1.0.",
+			"badgeDefault": "Default standard price (×1.0)",
+			"badgeStandard": "Standard price ×{{margin}}",
+			"badgeActual": "Actual cost",
+			"defaultEffectiveHint": "No profile row: bills standard_prices × 1.0.",
+			"standardEffectiveHint": "Team billing re-prices usage off standard_prices with the configured margin.",
+			"actualEffectiveHint": "Team billing follows the gateway's actual provider cost; standard margin is not applied.",
+			"modeLabel": "Billing mode",
+			"modeStandard": "Standard price",
+			"modeActual": "Actual cost",
+			"modeHint": "Standard bills the price book; actual passes provider cost through.",
+			"marginLabel": "Margin multiplier (≥ 1)",
+			"marginHint": "Applied on top of the standard price book. 1.0 means no markup.",
+			"reset": "Reset to default",
+			"toastSaved": "Team pricing profile saved.",
+			"toastReset": "Team pricing profile reset to default.",
+			"errors": {
+				"modeInvalid": "Choose standard or actual.",
+				"marginInvalid": "Margin must be a number greater than or equal to 1."
+			}
+		}
 	},
 	"keyRequests": {
 		"status_pending": "Pending",

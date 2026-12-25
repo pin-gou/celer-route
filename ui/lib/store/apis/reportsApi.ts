@@ -23,13 +23,12 @@ export interface StandardPriceRow {
 }
 
 export interface StandardPriceUpsertRequest {
-	id?: string;
 	provider: string;
 	model: string;
 	currency?: string;
 	input_cost_per_million: number;
 	output_cost_per_million: number;
-	cache_read_cost_per_mil?: number | null;
+	cache_read_cost_per_million?: number | null;
 	cost_per_request?: number | null;
 	fx_rate?: number;
 	effective_from?: string | null;
@@ -47,9 +46,85 @@ export interface StandardPriceListResponse {
 	total: number;
 }
 
+export interface StandardPriceSyncItem {
+	provider: string;
+	model: string;
+	action: "create" | "skip";
+	reason?: string;
+	input_cost_per_million: number;
+	output_cost_per_million: number;
+	cache_read_cost_per_million?: number | null;
+	cost_per_request?: number | null;
+}
+
+export interface StandardPriceSyncRequest {
+	multiplier?: number;
+	dry_run?: boolean;
+}
+
 export interface StandardPriceSyncResponse {
 	created: number;
+	proposed?: number;
+	skipped?: number;
+	dry_run?: boolean;
+	multiplier?: number;
+	items?: StandardPriceSyncItem[];
 	as_of: string;
+}
+
+export interface StandardPricePreviewParams {
+	provider: string;
+	model: string;
+	input_cost_per_million: number;
+	output_cost_per_million: number;
+	cache_read_cost_per_million?: number;
+	cost_per_request?: number;
+	lookback_days?: number;
+}
+
+export interface StandardPricePreviewImpact {
+	logs_affected: number;
+	requests: number;
+	prompt_tokens: number;
+	completion_tokens: number;
+	cached_read_tokens: number;
+	current_cost: number;
+	proposed_cost: number;
+	delta: number;
+	computed: boolean;
+}
+
+export interface StandardPricePreviewResponse {
+	provider: string;
+	model: string;
+	currency: string;
+	proposed: { input: number; output: number };
+	active_row?: StandardPriceRow | null;
+	window: { start: string; end: string };
+	impact: StandardPricePreviewImpact;
+	preview_note?: string;
+}
+
+// ── Team pricing profiles ──────────────────────────────────────────
+
+export type TeamPricingMode = "standard" | "actual";
+
+export interface TeamPricingProfile {
+	id?: string;
+	team_id: string;
+	mode: TeamPricingMode;
+	margin_multiplier: number;
+	created_at?: string;
+	updated_at?: string;
+}
+
+export interface TeamPricingProfileListResponse {
+	rows: TeamPricingProfile[];
+}
+
+export interface TeamPricingProfileUpsertRequest {
+	mode: TeamPricingMode;
+	margin_multiplier: number;
 }
 
 // ── Gateway delta ──────────────────────────────────────────────────
@@ -459,9 +534,62 @@ export const reportsApi = baseApi.injectEndpoints({
 			],
 		}),
 
-		syncStandardPrices: builder.mutation<StandardPriceSyncResponse, { multiplier?: number } | void>({
-			query: (arg) => ({ url: "/reports/standard-prices/sync", method: "POST", params: { multiplier: arg?.multiplier ?? 1.0 } }),
-			invalidatesTags: [{ type: "StandardPrices", id: "LIST" }],
+		syncStandardPrices: builder.mutation<StandardPriceSyncResponse, StandardPriceSyncRequest | void>({
+			query: (arg) => {
+				const params: Record<string, string | number> = { multiplier: arg?.multiplier ?? 1.0 };
+				if (arg?.dry_run) params.dry_run = "true";
+				return { url: "/reports/standard-prices/sync", method: "POST", params };
+			},
+			invalidatesTags: (_result, _error, arg) => (arg?.dry_run ? [] : [{ type: "StandardPrices", id: "LIST" }]),
+		}),
+
+		getStandardPricePreview: builder.query<StandardPricePreviewResponse, StandardPricePreviewParams>({
+			query: (params) => {
+				const out: Record<string, string | number> = {
+					provider: params.provider,
+					model: params.model,
+					input_cost_per_million: params.input_cost_per_million,
+					output_cost_per_million: params.output_cost_per_million,
+				};
+				if (params.cache_read_cost_per_million !== undefined) out.cache_read_cost_per_million = params.cache_read_cost_per_million;
+				if (params.cost_per_request !== undefined) out.cost_per_request = params.cost_per_request;
+				if (params.lookback_days !== undefined) out.lookback_days = params.lookback_days;
+				return { url: "/reports/standard-prices/preview", params: out };
+			},
+		}),
+
+		listTeamPricingProfiles: builder.query<TeamPricingProfileListResponse, void>({
+			query: () => ({ url: "/reports/team-pricing-profiles", method: "GET" }),
+			providesTags: (result) =>
+				result?.rows?.length
+					? [
+							...result.rows.map((row) => ({ type: "TeamPricingProfiles" as const, id: row.team_id })),
+							{ type: "TeamPricingProfiles" as const, id: "LIST" },
+						]
+					: [{ type: "TeamPricingProfiles" as const, id: "LIST" }],
+		}),
+
+		upsertTeamPricingProfile: builder.mutation<TeamPricingProfile, { teamID: string; body: TeamPricingProfileUpsertRequest }>({
+			query: ({ teamID, body }) => ({
+				url: `/reports/team-pricing-profiles/${encodeURIComponent(teamID)}`,
+				method: "PUT",
+				body,
+			}),
+			invalidatesTags: (_result, _error, { teamID }) => [
+				{ type: "TeamPricingProfiles", id: teamID },
+				{ type: "TeamPricingProfiles", id: "LIST" },
+			],
+		}),
+
+		deleteTeamPricingProfile: builder.mutation<{ ok: boolean }, string>({
+			query: (teamID) => ({
+				url: `/reports/team-pricing-profiles/${encodeURIComponent(teamID)}`,
+				method: "DELETE",
+			}),
+			invalidatesTags: (_result, _error, teamID) => [
+				{ type: "TeamPricingProfiles", id: teamID },
+				{ type: "TeamPricingProfiles", id: "LIST" },
+			],
 		}),
 
 		getGatewayDelta: builder.query<GatewayDeltaResponse, GatewayDeltaParams | void>({
@@ -676,6 +804,11 @@ export const {
 	useUpsertStandardPriceMutation,
 	useDeleteStandardPriceMutation,
 	useSyncStandardPricesMutation,
+	useGetStandardPricePreviewQuery,
+	useLazyGetStandardPricePreviewQuery,
+	useListTeamPricingProfilesQuery,
+	useUpsertTeamPricingProfileMutation,
+	useDeleteTeamPricingProfileMutation,
 	useGetGatewayDeltaQuery,
 	useGetCostSummaryQuery,
 	useGetCostTrendQuery,

@@ -7,6 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { getErrorMessage, useGetGatewayDeltaQuery } from "@/lib/store";
 import type { GatewayDeltaResponse, GatewayDeltaRow } from "@/lib/store/apis/reportsApi";
 import { buildGatewayDeltaExportUrl } from "@/lib/store/apis/reportsApi";
+import { formatUSDSummary } from "@/lib/utils/currency";
 import { Link } from "@tanstack/react-router";
 import { ArrowLeft, ArrowUpRight, Download, Loader2, Scale } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -16,16 +17,8 @@ const PAGE_SIZE = 25;
 
 type Dimension = "provider" | "model";
 
-function formatCurrency(value: number, currency: string): string {
-	try {
-		return new Intl.NumberFormat("en-US", {
-			style: "currency",
-			currency: currency || "USD",
-			maximumFractionDigits: 4,
-		}).format(value);
-	} catch {
-		return `${value.toFixed(4)} ${currency}`;
-	}
+function formatCurrency(value: number, _currency: string): string {
+	return formatUSDSummary(value);
 }
 
 function deltaVariant(delta: number) {

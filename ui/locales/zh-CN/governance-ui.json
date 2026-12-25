@@ -915,7 +915,34 @@
 		"linkMembers": "团队成员",
 		"linkModelPolicies": "模型策略",
 		"linkSharedKeys": "共享密钥",
-		"linkMemberUsage": "成员用量"
+		"linkMemberUsage": "成员用量",
+		"linkPricingProfile": "定价档",
+		"pricingProfile": {
+			"title": "定价档",
+			"description": "该团队的计费方式：标准价按标准价簿叠加倍率计费；自备账号可选实际成本。预算仍按网关实际成本扣减。",
+			"edit": "编辑定价档",
+			"editTitle": "编辑团队定价档",
+			"editDesc": "选择标准价（价簿×倍率）或实际成本（供应商账单成本）。倍率必须不小于 1.0。",
+			"badgeDefault": "默认标准价（×1.0）",
+			"badgeStandard": "标准价 ×{{margin}}",
+			"badgeActual": "实际成本",
+			"defaultEffectiveHint": "未配置定价档：按标准价簿 × 1.0 计费。",
+			"standardEffectiveHint": "团队账单按标准价簿叠加所配倍率重算。",
+			"actualEffectiveHint": "团队账单直接采用网关实际供应商成本，不叠加标准价倍率。",
+			"modeLabel": "计费模式",
+			"modeStandard": "标准价",
+			"modeActual": "实际成本",
+			"modeHint": "标准价按价簿计费；实际成本直接透传供应商成本。",
+			"marginLabel": "加价倍率（≥ 1）",
+			"marginHint": "在标准价簿基础上叠加的倍率，1.0 表示不加价。",
+			"reset": "重置为默认",
+			"toastSaved": "团队定价档已保存。",
+			"toastReset": "团队定价档已重置为默认。",
+			"errors": {
+				"modeInvalid": "请选择标准价或实际成本。",
+				"marginInvalid": "倍率必须为大于等于 1 的数字。"
+			}
+		}
 	},
 	"keyRequests": {
 		"status_pending": "待处理",

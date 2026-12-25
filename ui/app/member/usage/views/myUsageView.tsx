@@ -1,6 +1,7 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { getBudgetResetDurationOptions } from "@/lib/constants/governance";
 import { getErrorMessage, useMemberQuotaQuery, useMemberUsageQuery, useMemberVirtualKeysQuery } from "@/lib/store";
+import { formatUSDSummary } from "@/lib/utils/currency";
 import { Activity, BarChart3, CalendarClock, Coins, KeyRound, MessageSquare, RefreshCw, TrendingUp, Users, Wallet } from "lucide-react";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -19,8 +20,7 @@ function formatNumber(n: number | undefined): string {
 }
 
 function formatCost(n: number | undefined): string {
-	if (n === undefined || n === null) return "—";
-	return `$${n.toFixed(4)}`;
+	return formatUSDSummary(n);
 }
 
 // /member/usage — shows the current month's usage for the

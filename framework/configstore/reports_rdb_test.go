@@ -626,3 +626,59 @@ func TestDeleteTeam_CascadesSideTables(t *testing.T) {
 		t.Fatalf("expected 0 orphan rows, got profiles=%d policies=%d", profileCount, policyCount)
 	}
 }
+
+func TestFindStandardPriceVersion(t *testing.T) {
+	s := setupReportsTestStore(t)
+	ctx := context.Background()
+	eff := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	row := &tables.TableStandardPrice{
+		Provider: "OpenAI", Model: " gpt-4o ",
+		InputCostPerMillion: 1, OutputCostPerMillion: 2,
+		EffectiveFrom: eff,
+	}
+	if err := s.CreateStandardPrice(ctx, row); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	got, err := s.FindStandardPriceVersion(ctx, "openai", "gpt-4o", eff)
+	if err != nil {
+		t.Fatalf("find version: %v", err)
+	}
+	if got == nil || got.ID != row.ID {
+		t.Fatalf("got = %+v, want row %s", got, row.ID)
+	}
+	missing, err := s.FindStandardPriceVersion(ctx, "openai", "gpt-4o", eff.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("find missing version: %v", err)
+	}
+	if missing != nil {
+		t.Fatalf("expected nil for different effective_from, got %+v", missing)
+	}
+}
+
+func TestListActiveStandardPrices(t *testing.T) {
+	s := setupReportsTestStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 9, 15, 0, 0, 0, 0, time.UTC)
+	for _, r := range []*tables.TableStandardPrice{
+		{Provider: "openai", Model: "gpt-4o", InputCostPerMillion: 1, EffectiveFrom: at.Add(-48 * time.Hour)},
+		{Provider: "openai", Model: "gpt-4o", InputCostPerMillion: 2, EffectiveFrom: at.Add(-24 * time.Hour)},
+		{Provider: "openai", Model: "gpt-4o", InputCostPerMillion: 3, EffectiveFrom: at.Add(24 * time.Hour)},
+		{Provider: "anthropic", Model: "claude", InputCostPerMillion: 4, EffectiveFrom: at.Add(-72 * time.Hour)},
+	} {
+		if err := s.CreateStandardPrice(ctx, r); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+	}
+	rows, err := s.ListActiveStandardPrices(ctx, at)
+	if err != nil {
+		t.Fatalf("list active: %v", err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("len = %d, want 3 (future row excluded)", len(rows))
+	}
+	for _, row := range rows {
+		if row.EffectiveFrom.After(at) {
+			t.Fatalf("future row leaked: %+v", row)
+		}
+	}
+}

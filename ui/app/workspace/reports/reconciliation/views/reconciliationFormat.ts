@@ -1,15 +1,10 @@
+import { formatUSDDetail } from "@/lib/utils/currency";
+
 export function formatReconciliationAmount(value: number | null | undefined, currency = "USD"): string {
 	if (value === null || value === undefined || Number.isNaN(value)) return "—";
-	const code = currency || "USD";
-	try {
-		return new Intl.NumberFormat("en-US", {
-			style: "currency",
-			currency: code,
-			maximumFractionDigits: 4,
-		}).format(value);
-	} catch {
-		return `${value.toFixed(4)} ${code}`;
-	}
+	const code = (currency || "USD").toUpperCase();
+	if (code === "USD") return formatUSDDetail(value);
+	return `${value.toFixed(4)} ${code}`;
 }
 
 const utcDateFormatter = new Intl.DateTimeFormat("en-US", {

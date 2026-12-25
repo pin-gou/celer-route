@@ -5,7 +5,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useGetCostByMemberQuery, useListTeamMembersQuery } from "@/lib/store";
 import type { TeamMember } from "@/lib/store/apis/teamsApi";
-import { formatCompactNumber, formatCurrencyNumber, formatTokensAdaptive } from "@/lib/utils/numbers";
+import { formatUSDSummary } from "@/lib/utils/currency";
+import { formatCompactNumber, formatTokensAdaptive } from "@/lib/utils/numbers";
 import { Users } from "lucide-react";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -184,7 +185,7 @@ function UsageTableRow({ row }: { row: MergedUsageRow }) {
 			</TableCell>
 			<TableCell className="text-right tabular-nums">{formatCompactNumber(row.requests)}</TableCell>
 			<TableCell className="text-right tabular-nums">{formatTokensAdaptive(row.tokens)}</TableCell>
-			<TableCell className="text-right tabular-nums">{formatCurrencyNumber(row.cost)}</TableCell>
+			<TableCell className="text-right tabular-nums">{formatUSDSummary(row.cost)}</TableCell>
 			<TableCell>
 				<div className="flex items-center gap-2">
 					<Progress value={row.sharePct} className="h-1.5 flex-1" />

@@ -14,6 +14,8 @@ package handlers
 
 import (
 	"errors"
+	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +26,7 @@ import (
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
+	"github.com/pin-gou/celer-route/framework/logstore"
 	"github.com/pin-gou/celer-route/framework/modelcatalog/datasheet"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
@@ -32,16 +35,20 @@ import (
 // StandardPriceHandler exposes the standard_prices price-book admin API.
 // Sync / preview require the actual-side pricing store so we can derive
 // the team ledger from the existing datasheet; when the store is nil the
-// handler degrades to read + write only.
+// handler degrades to read + write only. The log store is optional and only
+// powers the preview impact estimate (affected logs / current vs proposed
+// cost); without it the preview still returns the rate comparison.
 type StandardPriceHandler struct {
-	store configstore.ConfigStore
+	store    configstore.ConfigStore
+	logStore logstore.LogStore
 }
 
-// NewStandardPriceHandler builds the handler. The pricingStore is the
-// existing datasheet Store used for actual-cost lookups; pass nil if you
-// only want read + CRUD without sync / preview.
-func NewStandardPriceHandler(store configstore.ConfigStore) *StandardPriceHandler {
-	return &StandardPriceHandler{store: store}
+// NewStandardPriceHandler builds the handler. logStore may be nil — preview
+// then reports the proposed vs active rates with computed=false instead of
+// failing. The config store carries both the standard price book and the
+// actual-side datasheet pricing.
+func NewStandardPriceHandler(store configstore.ConfigStore, logStore logstore.LogStore) *StandardPriceHandler {
+	return &StandardPriceHandler{store: store, logStore: logStore}
 }
 
 // RegisterRoutes mounts the standard_prices + team_pricing_profiles admin
@@ -123,7 +130,9 @@ func (h *StandardPriceHandler) list(ctx *fasthttp.RequestCtx) {
 
 // upsert handles PUT /api/reports/standard-prices. Editing the rate never
 // overwrites history — every save is a new (provider, model, effective_from)
-// row, so reports can pick the right snapshot for any past window.
+// row, so reports can pick the right snapshot for any past window. Reusing an
+// existing row id (the old "edit in place" UI sent the original id back) is
+// rejected with 409: rows are immutable and callers must create a new version.
 func (h *StandardPriceHandler) upsert(ctx *fasthttp.RequestCtx) {
 	if h.store == nil {
 		SendError(ctx, fasthttp.StatusServiceUnavailable, "config store unavailable")
@@ -134,7 +143,38 @@ func (h *StandardPriceHandler) upsert(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "invalid request payload: "+err.Error())
 		return
 	}
+	if id := strings.TrimSpace(req.ID); id != "" {
+		existing, err := h.store.GetStandardPriceByID(ctx, id)
+		if err != nil && !errors.Is(err, configstore.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusInternalServerError, "failed to check standard price id: "+err.Error())
+			return
+		}
+		if existing != nil {
+			SendError(ctx, fasthttp.StatusConflict, "standard price rows are immutable; create a new version instead of reusing an existing id")
+			return
+		}
+	}
 	row := req.toTable()
+	if row.Currency != "" && row.Currency != "USD" {
+		SendError(ctx, fasthttp.StatusBadRequest, "standard price currency must be USD")
+		return
+	}
+	if row.EffectiveFrom.IsZero() {
+		row.EffectiveFrom = time.Now().UTC()
+	} else {
+		row.EffectiveFrom = row.EffectiveFrom.UTC()
+	}
+	conflict, err := h.store.FindStandardPriceVersion(ctx, row.Provider, row.Model, row.EffectiveFrom)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "failed to check standard price version: "+err.Error())
+		return
+	}
+	if conflict != nil {
+		SendError(ctx, fasthttp.StatusConflict, fmt.Sprintf(
+			"a standard price version for %s/%s with effective_from %s already exists; rows are immutable, create a new version with a different effective_from",
+			row.Provider, row.Model, row.EffectiveFrom.Format(time.RFC3339)))
+		return
+	}
 	if row.ID == "" {
 		row.ID = uuid.NewString()
 	}
@@ -145,7 +185,10 @@ func (h *StandardPriceHandler) upsert(ctx *fasthttp.RequestCtx) {
 	SendJSON(ctx, row)
 }
 
-// delete handles DELETE /api/reports/standard-prices/:id.
+// delete handles DELETE /api/reports/standard-prices/:id. Active and
+// historical rows are immutable: deleting them would silently change how
+// historical report windows are re-priced. Only scheduled future versions may
+// be removed; everything else must be superseded by creating a new version.
 func (h *StandardPriceHandler) delete(ctx *fasthttp.RequestCtx) {
 	if h.store == nil {
 		SendError(ctx, fasthttp.StatusServiceUnavailable, "config store unavailable")
@@ -154,6 +197,19 @@ func (h *StandardPriceHandler) delete(ctx *fasthttp.RequestCtx) {
 	id := ctx.UserValue("id").(string)
 	if id == "" {
 		SendError(ctx, fasthttp.StatusBadRequest, "id is required")
+		return
+	}
+	row, err := h.store.GetStandardPriceByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, configstore.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusNotFound, "standard price not found")
+			return
+		}
+		SendError(ctx, fasthttp.StatusInternalServerError, "failed to load standard price: "+err.Error())
+		return
+	}
+	if !row.EffectiveFrom.After(time.Now().UTC()) {
+		SendError(ctx, fasthttp.StatusConflict, "active or historical standard price rows are immutable; create a new version to change future pricing")
 		return
 	}
 	if err := h.store.DeleteStandardPrice(ctx, id); err != nil {
@@ -167,10 +223,59 @@ func (h *StandardPriceHandler) delete(ctx *fasthttp.RequestCtx) {
 	SendJSON(ctx, map[string]any{"ok": true})
 }
 
+type standardPriceSyncRequest struct {
+	Multiplier *float64 `json:"multiplier,omitempty"`
+	DryRun     *bool    `json:"dry_run,omitempty"`
+}
+
+type standardPriceSyncItem struct {
+	Provider                string   `json:"provider"`
+	Model                   string   `json:"model"`
+	Action                  string   `json:"action"`
+	Reason                  string   `json:"reason,omitempty"`
+	InputCostPerMillion     float64  `json:"input_cost_per_million"`
+	OutputCostPerMillion    float64  `json:"output_cost_per_million"`
+	CacheReadCostPerMillion *float64 `json:"cache_read_cost_per_million,omitempty"`
+	CostPerRequest          *float64 `json:"cost_per_request,omitempty"`
+}
+
+type standardPriceSyncCandidate struct {
+	row  tables.TableStandardPrice
+	mode string
+	rank int
+}
+
+// standardPriceSyncModeRank orders competing datasheet modes for the same
+// (provider, model) pair deterministically — chat wins over responses over
+// embedding, then lexicographic mode name, so a sync never depends on DB row
+// order.
+func standardPriceSyncModeRank(mode string) int {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "chat":
+		return 0
+	case "responses":
+		return 1
+	case "embedding":
+		return 2
+	default:
+		return 3
+	}
+}
+
+func standardPriceSyncCandidateBetter(next, current standardPriceSyncCandidate) bool {
+	if next.rank != current.rank {
+		return next.rank < current.rank
+	}
+	return next.mode < current.mode
+}
+
 // sync handles POST /api/reports/standard-prices/sync. Derives new
 // standard-price rows from the actual-side datasheet with a configurable
 // multiplier (default 1.0) so the team ledger never silently zeros out a
-// freshly shipped model.
+// freshly shipped model. Multiple datasheet modes for the same (provider,
+// model) are deduplicated deterministically, pairs that already have an
+// active version are skipped, and dry_run still returns the full preview
+// summary without writing anything.
 func (h *StandardPriceHandler) sync(ctx *fasthttp.RequestCtx) {
 	if h.store == nil {
 		SendError(ctx, fasthttp.StatusServiceUnavailable, "config store unavailable")
@@ -179,6 +284,23 @@ func (h *StandardPriceHandler) sync(ctx *fasthttp.RequestCtx) {
 	multiplier := 1.0
 	if v, ok := parseQueryFloat(ctx, "multiplier"); ok {
 		multiplier = v
+	}
+	dryRun := false
+	if v, ok := parseQueryBool(ctx, "dry_run"); ok {
+		dryRun = v
+	}
+	if body := strings.TrimSpace(string(ctx.PostBody())); body != "" {
+		var bodyReq standardPriceSyncRequest
+		if err := sonic.Unmarshal([]byte(body), &bodyReq); err != nil {
+			SendError(ctx, fasthttp.StatusBadRequest, "invalid request payload: "+err.Error())
+			return
+		}
+		if bodyReq.Multiplier != nil {
+			multiplier = *bodyReq.Multiplier
+		}
+		if bodyReq.DryRun != nil {
+			dryRun = *bodyReq.DryRun
+		}
 	}
 	if multiplier <= 0 {
 		SendError(ctx, fasthttp.StatusBadRequest, "multiplier must be > 0")
@@ -190,11 +312,14 @@ func (h *StandardPriceHandler) sync(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	now := time.Now().UTC()
-	rows := make([]tables.TableStandardPrice, 0, len(pricing))
-	for i := range pricing {
-		p := pricing[i]
+	resolveCandidate := func(p tables.TableModelPricing) (standardPriceSyncCandidate, bool) {
 		if p.InputCostPerToken == nil && p.OutputCostPerToken == nil {
-			continue
+			return standardPriceSyncCandidate{}, false
+		}
+		provider := strings.ToLower(strings.TrimSpace(p.Provider))
+		model := strings.TrimSpace(p.Model)
+		if provider == "" || model == "" {
+			return standardPriceSyncCandidate{}, false
 		}
 		// Some upstream datasheet entries (notably OpenRouter) use -1 as a
 		// sentinel for "not priced". Filter those out so the team ledger
@@ -217,41 +342,135 @@ func (h *StandardPriceHandler) sync(ctx *fasthttp.RequestCtx) {
 			v := *p.CostPerRequest * multiplier
 			costPerRequest = &v
 		}
-		rows = append(rows, tables.TableStandardPrice{
-			Provider:                p.Provider,
-			Model:                   p.Model,
-			Currency:                "USD",
-			InputCostPerMillion:     input,
-			OutputCostPerMillion:    output,
-			CacheReadCostPerMillion: cacheRead,
-			CostPerRequest:          costPerRequest,
-			FXRate:                  1.0,
-			EffectiveFrom:           now,
-		})
+		mode := strings.ToLower(strings.TrimSpace(p.Mode))
+		return standardPriceSyncCandidate{
+			row: tables.TableStandardPrice{
+				Provider:                provider,
+				Model:                   model,
+				Currency:                "USD",
+				InputCostPerMillion:     input,
+				OutputCostPerMillion:    output,
+				CacheReadCostPerMillion: cacheRead,
+				CostPerRequest:          costPerRequest,
+				FXRate:                  1.0,
+				EffectiveFrom:           now,
+			},
+			mode: mode,
+			rank: standardPriceSyncModeRank(mode),
+		}, true
 	}
-	if err := h.store.BulkCreateStandardPrices(ctx, rows); err != nil {
-		SendError(ctx, fasthttp.StatusInternalServerError, "failed to sync standard prices: "+err.Error())
+
+	chosen := make(map[string]standardPriceSyncCandidate)
+	for i := range pricing {
+		cand, ok := resolveCandidate(pricing[i])
+		if !ok {
+			continue
+		}
+		key := cand.row.Provider + "\x00" + cand.row.Model
+		if current, exists := chosen[key]; !exists || standardPriceSyncCandidateBetter(cand, current) {
+			chosen[key] = cand
+		}
+	}
+	ordered := make([]standardPriceSyncCandidate, 0, len(chosen))
+	for _, cand := range chosen {
+		ordered = append(ordered, cand)
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].row.Provider != ordered[j].row.Provider {
+			return ordered[i].row.Provider < ordered[j].row.Provider
+		}
+		return ordered[i].row.Model < ordered[j].row.Model
+	})
+
+	activeRows, err := h.store.ListActiveStandardPrices(ctx, now)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "failed to load existing standard prices: "+err.Error())
 		return
 	}
+	existingActive := make(map[string]bool, len(activeRows))
+	for i := range activeRows {
+		existingActive[activeRows[i].Provider+"\x00"+activeRows[i].Model] = true
+	}
+
+	rowsToCreate := make([]tables.TableStandardPrice, 0, len(ordered))
+	items := make([]standardPriceSyncItem, 0, len(ordered))
+	for _, cand := range ordered {
+		key := cand.row.Provider + "\x00" + cand.row.Model
+		item := standardPriceSyncItem{
+			Provider:                cand.row.Provider,
+			Model:                   cand.row.Model,
+			Action:                  "create",
+			InputCostPerMillion:     cand.row.InputCostPerMillion,
+			OutputCostPerMillion:    cand.row.OutputCostPerMillion,
+			CacheReadCostPerMillion: cand.row.CacheReadCostPerMillion,
+			CostPerRequest:          cand.row.CostPerRequest,
+		}
+		if existingActive[key] {
+			item.Action = "skip"
+			item.Reason = "active_version_exists"
+			items = append(items, item)
+			continue
+		}
+		rowsToCreate = append(rowsToCreate, cand.row)
+		items = append(items, item)
+	}
+	created := 0
+	if !dryRun && len(rowsToCreate) > 0 {
+		if err := h.store.BulkCreateStandardPrices(ctx, rowsToCreate); err != nil {
+			SendError(ctx, fasthttp.StatusInternalServerError, "failed to sync standard prices: "+err.Error())
+			return
+		}
+		created = len(rowsToCreate)
+	}
 	SendJSON(ctx, map[string]any{
-		"created": len(rows),
-		"as_of":   now,
+		"created":    created,
+		"proposed":   len(rowsToCreate),
+		"skipped":    len(ordered) - len(rowsToCreate),
+		"dry_run":    dryRun,
+		"multiplier": multiplier,
+		"as_of":      now,
+		"items":      items,
 	})
 }
 
-// preview handles GET /api/reports/standard-prices/preview. Lets an admin
-// see what a proposed rate would have cost each team in the lookback window
-// (default 30 days). We don't have access to log aggregation here without
-// pulling in the log manager, so the preview returns the proposed rates
-// plus the current active row and a structured shape the admin UI can fill
-// in once log-aggregated estimates are wired in (Phase 5 hook).
+type standardPricePreviewImpact struct {
+	LogsAffected     int64   `json:"logs_affected"`
+	Requests         int64   `json:"requests"`
+	PromptTokens     int64   `json:"prompt_tokens"`
+	CompletionTokens int64   `json:"completion_tokens"`
+	CachedReadTokens int64   `json:"cached_read_tokens"`
+	CurrentCost      float64 `json:"current_cost"`
+	ProposedCost     float64 `json:"proposed_cost"`
+	Delta            float64 `json:"delta"`
+	Computed         bool    `json:"computed"`
+}
+
+func usageFromCostBucket(b logstore.CostAllocationBucket) *schemas.BifrostLLMUsage {
+	usage := &schemas.BifrostLLMUsage{
+		PromptTokens:     int(b.PromptTokens),
+		CompletionTokens: int(b.CompletionTokens),
+		TotalTokens:      int(b.PromptTokens + b.CompletionTokens),
+	}
+	if b.CachedReadTokens > 0 {
+		usage.PromptTokensDetails = &schemas.ChatPromptTokensDetails{
+			CachedReadTokens: int(b.CachedReadTokens),
+		}
+	}
+	return usage
+}
+
+// preview handles GET /api/reports/standard-prices/preview. It combines the
+// proposed rate with the log-aggregated usage for (provider, model) over the
+// lookback window (default 30 days) so an admin can see affected requests and
+// current vs proposed cost before committing a new version. The old
+// proposed/active_row/window fields are preserved.
 func (h *StandardPriceHandler) preview(ctx *fasthttp.RequestCtx) {
 	if h.store == nil {
 		SendError(ctx, fasthttp.StatusServiceUnavailable, "config store unavailable")
 		return
 	}
-	provider := string(ctx.QueryArgs().Peek("provider"))
-	model := string(ctx.QueryArgs().Peek("model"))
+	provider := strings.ToLower(strings.TrimSpace(string(ctx.QueryArgs().Peek("provider"))))
+	model := strings.TrimSpace(string(ctx.QueryArgs().Peek("model")))
 	if provider == "" || model == "" {
 		SendError(ctx, fasthttp.StatusBadRequest, "provider and model are required")
 		return
@@ -262,6 +481,14 @@ func (h *StandardPriceHandler) preview(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "input_cost_per_million and output_cost_per_million are required")
 		return
 	}
+	var cacheReadRate *float64
+	if v, ok := parseQueryFloat(ctx, "cache_read_cost_per_million"); ok {
+		cacheReadRate = &v
+	}
+	var costPerRequest *float64
+	if v, ok := parseQueryFloat(ctx, "cost_per_request"); ok {
+		costPerRequest = &v
+	}
 	window := 30 * 24 * time.Hour
 	if v, ok := parseQueryInt(ctx, "lookback_days"); ok && v > 0 {
 		window = time.Duration(v) * 24 * time.Hour
@@ -270,14 +497,64 @@ func (h *StandardPriceHandler) preview(ctx *fasthttp.RequestCtx) {
 	start := end.Add(-window)
 
 	active, _ := h.store.GetActiveStandardPrice(ctx, provider, model, end)
+	impact := standardPricePreviewImpact{}
+	proposedPrice := &tables.TableStandardPrice{
+		Provider:                provider,
+		Model:                   model,
+		Currency:                datasheet.PricingCurrency,
+		InputCostPerMillion:     inputRate,
+		OutputCostPerMillion:    outputRate,
+		CacheReadCostPerMillion: cacheReadRate,
+		CostPerRequest:          costPerRequest,
+		FXRate:                  1.0,
+	}
+	previewNote := "preview surfaces the proposed vs active rates; log store not configured so cost impact cannot be computed"
+	if h.logStore != nil {
+		filters := logstore.SearchFilters{
+			StartTime: &start,
+			EndTime:   &end,
+			Providers: []string{provider},
+			Models:    []string{model},
+		}
+		result, err := h.logStore.GetCostAllocationBuckets(ctx, filters, logstore.RankingDimensionProvider)
+		if err != nil {
+			SendError(ctx, fasthttp.StatusInternalServerError, "failed to aggregate usage for preview: "+err.Error())
+			return
+		}
+		currentPrice := active
+		if currentPrice == nil {
+			if wildcard, err := h.store.GetActiveStandardPrice(ctx, provider, standardPriceWildcardModel, end); err == nil {
+				currentPrice = wildcard
+			}
+		}
+		if result != nil {
+			for _, b := range result.Buckets {
+				if b.Provider != provider || b.Model != model {
+					continue
+				}
+				usage := usageFromCostBucket(b)
+				impact.Requests += b.Requests
+				impact.LogsAffected += b.Requests
+				impact.PromptTokens += b.PromptTokens
+				impact.CompletionTokens += b.CompletionTokens
+				impact.CachedReadTokens += b.CachedReadTokens
+				impact.CurrentCost += datasheet.StandardCostWithFallback(currentPrice, usage, b.ActualCost)
+				impact.ProposedCost += datasheet.StandardCost(proposedPrice, usage)
+			}
+		}
+		impact.Delta = impact.ProposedCost - impact.CurrentCost
+		impact.Computed = true
+		previewNote = "cost impact is computed from log-aggregated usage in the lookback window; current cost uses the active standard price (falling back to actual cost when unpriced)"
+	}
 	SendJSON(ctx, map[string]any{
-		"provider":      provider,
-		"model":         model,
-		"currency":      datasheet.PricingCurrency,
-		"proposed":      map[string]float64{"input": inputRate, "output": outputRate},
-		"active_row":    active,
-		"window":        map[string]any{"start": start, "end": end},
-		"preview_note":  "preview surfaces the proposed vs active rates; full cost-impact requires log-aggregated lookups wired in Phase 5",
+		"provider":     provider,
+		"model":        model,
+		"currency":     datasheet.PricingCurrency,
+		"proposed":     map[string]float64{"input": inputRate, "output": outputRate},
+		"active_row":   active,
+		"window":       map[string]any{"start": start, "end": end},
+		"impact":       impact,
+		"preview_note": previewNote,
 	})
 }
 
@@ -314,9 +591,23 @@ func (h *StandardPriceHandler) upsertProfile(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "invalid request payload: "+err.Error())
 		return
 	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = tables.TeamPricingModeStandard
+	}
+	switch mode {
+	case tables.TeamPricingModeStandard, tables.TeamPricingModeActual:
+	default:
+		SendError(ctx, fasthttp.StatusBadRequest, "mode must be one of standard/actual")
+		return
+	}
+	if req.MarginMultiplier < 1.0 {
+		SendError(ctx, fasthttp.StatusBadRequest, "margin_multiplier must be >= 1.0")
+		return
+	}
 	row := &tables.TableTeamPricingProfile{
 		TeamID:           teamID,
-		Mode:             req.Mode,
+		Mode:             mode,
 		MarginMultiplier: req.MarginMultiplier,
 	}
 	if err := h.store.UpsertTeamPricingProfile(ctx, row); err != nil {

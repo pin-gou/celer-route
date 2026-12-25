@@ -3,11 +3,12 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { getErrorMessage, useGetTeamQuery, useGetVirtualKeysQuery } from "@/lib/store";
 import { Link, useParams } from "@tanstack/react-router";
-import { ArrowLeft, ArrowRight, KeyRound, Loader2, Settings2, UserPlus, Users, Wallet } from "lucide-react";
+import { ArrowLeft, ArrowRight, Coins, KeyRound, Loader2, Settings2, UserPlus, Users, Wallet } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import TeamBudgetSection from "./teamBudgetSection";
 import TeamMemberUsageSection from "./teamMemberUsageSection";
 import TeamModelPoliciesSection from "./teamModelPoliciesSection";
+import TeamPricingProfileSection from "./teamPricingProfileSection";
 
 // A team-owned virtual key (TeamID set, no UserID) is how administrators
 // express a "team package": its provider configs carry the provider keys the
@@ -164,6 +165,11 @@ export default function TeamDetailView() {
 							<Wallet className="mr-1 h-3.5 w-3.5" /> {t("teams.linkMemberUsage")}
 						</a>
 					</Button>
+					<Button asChild variant="outline" size="sm">
+						<a href="#team-pricing-profile" data-testid="team-detail-link-pricing-profile">
+							<Coins className="mr-1 h-3.5 w-3.5" /> {t("teams.linkPricingProfile")}
+						</a>
+					</Button>
 				</CardContent>
 			</Card>
 
@@ -171,6 +177,10 @@ export default function TeamDetailView() {
 
 			<div id="team-member-usage" className="scroll-mt-4">
 				<TeamMemberUsageSection teamId={teamId} />
+			</div>
+
+			<div id="team-pricing-profile" className="scroll-mt-4">
+				<TeamPricingProfileSection teamId={teamId} />
 			</div>
 
 			<div id="team-shared-keys" className="scroll-mt-4">

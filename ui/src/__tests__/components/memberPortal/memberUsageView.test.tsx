@@ -128,7 +128,7 @@ describe("MyUsageView — team shared budget visibility", () => {
 		expect(screen.getByTestId("member-team-budget-team-team-1").textContent).toContain("Team One");
 
 		const budget = screen.getByTestId("member-team-budget-team-1-b-team-1");
-		expect(budget.textContent).toContain("$25.0000 / $100.0000");
+		expect(budget.textContent).toContain("$25.00 / $100.00");
 		expect(budget.textContent).toContain("Monthly");
 		const bar = budget.querySelector("div.bg-primary");
 		expect(bar).toBeTruthy();
@@ -140,7 +140,7 @@ describe("MyUsageView — team shared budget visibility", () => {
 
 		// Existing personal quota card stays intact alongside the team section.
 		expect(screen.getByTestId("member-quota-section")).toBeTruthy();
-		expect(screen.getByTestId("member-quota-usage").textContent).toContain("$12.0000 / $50.0000");
+		expect(screen.getByTestId("member-quota-usage").textContent).toContain("$12.00 / $50.00");
 	});
 
 	it("shows an explanatory empty state when the member has no active team budgets", () => {

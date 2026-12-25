@@ -2733,12 +2733,12 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 	// details / forecast / cost-by-member / cost-by-vk). Both handlers are
 	// safe to construct when the underlying stores are nil — read paths
 	// degrade to empty rows with a clear error rather than 500.
-	standardPriceHandler := handlers.NewStandardPriceHandler(s.Config.ConfigStore)
-	standardPriceHandler.RegisterRoutes(s.Router, middlewares...)
 	var reportsLogStore logstore.LogStore
 	if s.Config.LogsStore != nil {
 		reportsLogStore = s.Config.LogsStore
 	}
+	standardPriceHandler := handlers.NewStandardPriceHandler(s.Config.ConfigStore, reportsLogStore)
+	standardPriceHandler.RegisterRoutes(s.Router, middlewares...)
 	reportsCostHandler := handlers.NewReportsCostHandler(s.Config.ConfigStore, reportsLogStore)
 	reportsCostHandler.RegisterRoutes(s.Router, middlewares...)
 	// Phase 5 (03-cost-allocation §7 + 04-security cache-observability):

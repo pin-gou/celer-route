@@ -88,6 +88,41 @@ func (s *RDBConfigStore) GetActiveStandardPrice(ctx context.Context, provider, m
 	return &row, nil
 }
 
+// FindStandardPriceVersion looks up an existing version by its natural key
+// (provider, model, effective_from). The price book is versioned and rows are
+// immutable, so the PUT handler uses this to reject a duplicate version with
+// 409 instead of silently letting two rows share the same effective instant.
+// Returns (nil, nil) when no such version exists.
+func (s *RDBConfigStore) FindStandardPriceVersion(ctx context.Context, provider, model string, effectiveFrom time.Time) (*tables.TableStandardPrice, error) {
+	var row tables.TableStandardPrice
+	err := s.DB().WithContext(ctx).
+		Where("provider = ? AND model = ? AND effective_from = ?",
+			strings.ToLower(strings.TrimSpace(provider)), strings.TrimSpace(model), effectiveFrom.UTC()).
+		First(&row).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, s.parseGormError(err)
+	}
+	return &row, nil
+}
+
+// ListActiveStandardPrices returns every row whose effective_from is at or
+// before `at`, newest first. The sync endpoint uses it to derive the currently
+// effective (provider, model) pairs that must be skipped so repeated syncs
+// never stack duplicate versions.
+func (s *RDBConfigStore) ListActiveStandardPrices(ctx context.Context, at time.Time) ([]tables.TableStandardPrice, error) {
+	var rows []tables.TableStandardPrice
+	if err := s.DB().WithContext(ctx).
+		Where("effective_from <= ?", at.UTC()).
+		Order("effective_from DESC, provider, model").
+		Find(&rows).Error; err != nil {
+		return nil, s.parseGormError(err)
+	}
+	return rows, nil
+}
+
 // CreateStandardPrice mints a new versioned price-book row. The id is set
 // server-side if missing so callers don't need to know about the uuid
 // machinery; effective_from defaults to "now" via the BeforeSave hook.

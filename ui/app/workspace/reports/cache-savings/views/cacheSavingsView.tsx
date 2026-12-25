@@ -1,5 +1,6 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { getErrorMessage, useGetCacheSavingsQuery } from "@/lib/store";
+import { formatUSDSummary } from "@/lib/utils/currency";
 import { CalendarClock, Coins, Database, Percent, RefreshCw, TrendingUp } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -9,8 +10,7 @@ function formatNumber(n: number | undefined): string {
 }
 
 function formatCost(n: number | undefined): string {
-	if (n === undefined || n === null) return "—";
-	return `$${n.toFixed(2)}`;
+	return formatUSDSummary(n);
 }
 
 function formatPercent(n: number | undefined): string {

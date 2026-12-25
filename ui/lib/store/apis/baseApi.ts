@@ -214,6 +214,7 @@ export const baseApi = createApi({
 		"AlertRules",
 		"AlertEvents",
 		"StandardPrices",
+		"TeamPricingProfiles",
 		"GatewayDelta",
 		"Reconciliation",
 		"TeamMembers",

@@ -2,6 +2,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getErrorMessage, useGetCostForecastQuery, useGetCostSummaryQuery } from "@/lib/store";
+import { formatUSDSummary } from "@/lib/utils/currency";
 import { AlertTriangle, BarChart3, Coins, RefreshCw, TrendingDown, TrendingUp } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -13,8 +14,7 @@ function formatNumber(n: number | undefined): string {
 }
 
 function formatCost(n: number | undefined): string {
-	if (n === undefined || n === null) return "—";
-	return `$${n.toFixed(2)}`;
+	return formatUSDSummary(n);
 }
 
 // /workspace/reports/cost — admin cost-allocation dashboard. Shows the

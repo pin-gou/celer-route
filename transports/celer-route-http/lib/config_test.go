@@ -1487,6 +1487,14 @@ func (m *MockConfigStore) GetActiveStandardPrice(ctx context.Context, provider, 
 	return nil, nil
 }
 
+func (m *MockConfigStore) FindStandardPriceVersion(ctx context.Context, provider, model string, effectiveFrom time.Time) (*tables.TableStandardPrice, error) {
+	return nil, nil
+}
+
+func (m *MockConfigStore) ListActiveStandardPrices(ctx context.Context, at time.Time) ([]tables.TableStandardPrice, error) {
+	return nil, nil
+}
+
 func (m *MockConfigStore) CreateStandardPrice(ctx context.Context, row *tables.TableStandardPrice) error {
 	return nil
 }

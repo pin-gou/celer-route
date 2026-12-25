@@ -59,6 +59,9 @@ vi.mock("react-i18next", async (importOriginal) => {
 vi.mock("@/app/workspace/governance/teams/$teamId/views/teamBudgetSection", () => ({ default: () => null }));
 vi.mock("@/app/workspace/governance/teams/$teamId/views/teamMemberUsageSection", () => ({ default: () => null }));
 vi.mock("@/app/workspace/governance/teams/$teamId/views/teamModelPoliciesSection", () => ({ default: () => null }));
+vi.mock("@/app/workspace/governance/teams/$teamId/views/teamPricingProfileSection", () => ({
+	default: ({ teamId }: { teamId: string }) => <div data-testid={`team-pricing-profile-stub-${teamId}`} />,
+}));
 
 import TeamDetailView from "@/app/workspace/governance/teams/$teamId/views/teamDetailView";
 
@@ -103,5 +106,8 @@ describe("TeamDetailView — shared key deep link", () => {
 		expect(screen.getByTestId("team-detail-link-model-policies").getAttribute("href")).toBe("#team-model-policies");
 		expect(screen.getByTestId("team-detail-link-shared-keys").getAttribute("href")).toBe("#team-shared-keys");
 		expect(screen.getByTestId("team-detail-link-member-usage").getAttribute("href")).toBe("#team-member-usage");
+		expect(screen.getByTestId("team-detail-link-pricing-profile").getAttribute("href")).toBe("#team-pricing-profile");
+		// Team detail integrates the pricing-profile section (T4).
+		expect(screen.getByTestId("team-pricing-profile-stub-team-1")).toBeTruthy();
 	});
 });
