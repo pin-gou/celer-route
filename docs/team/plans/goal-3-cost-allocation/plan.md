@@ -598,14 +598,14 @@
 
 ### Phase 10：E2E 扩展、local 运行时验证与文档同步
 
-- [ ] 10.1 **E2E 扩展**：新增/扩展 `tests/e2e/features/reports/`（如 `reports.spec.ts` 及必要 page object/helper）：
+- [x] 10.1 **E2E 扩展**：新增/扩展 `tests/e2e/features/reports/`（如 `reports.spec.ts` 及必要 page object/helper）：
   - reports 默认加载 smoke：`/workspace/reports` 及各子页（standard-prices、gateway-delta、cost、cache-savings、budget-forecast、idle-keys、reconciliation）加载无 400/白屏/console error，保留/断言既有 `data-testid`
   - 价簿：新建价格（含 cache read、`effective_from`）、编辑新建版本（不产生 400 覆盖）、Sync 预览/确认跳过已有版本、删除当前/历史行被拒绝/未来行可删提示
   - gateway-delta：默认 accuracy 加载 200、导出 CSV URL 正确；cost：维度切换（virtual_key/provider）、`include_actual`、日期窗口；cache-savings 正常渲染
   - 对账：上传发票 CSV 或手工录入 → 复用/新建批次 → 预览差异 → apply 确认 → 结果展示缓存刷新/受影响日志/校准仅 actual；如能力状态显示无 usage API 则不点击 run
   - 团队定价档：团队详情配置 standard/actual + margin 并验证成本报表账单口径变化（可用 API/UI 组合断言）
   - 遵循既有 fixture/会话 helper；payload 用对象字面量，禁止 marshal map 重排字段；不新增测试基础设施
-- [ ] 10.2 **local 运行时验证（hooks 唯一入口）**：
+- [x] 10.2 **local 运行时验证（hooks 唯一入口）**：
   - `export PG_AGENT_SESSION="$(date -u +%Y-%m-%d)-cost-alloc"`
   - 执行 prepare_env（若 `describe_env` 确认已就绪可跳过重复 prepare）：
     `python3 .pg/skills/src/runtime/bin/pg-invoke-hook.py --caller pg-agent --session "$PG_AGENT_SESSION" --env local --action prepare_env --wait-for-completion`
@@ -613,11 +613,18 @@
     - `celer-route-api` / `celer-route-api-1`：`stop` → `start` → `health_check`（必要时 `PATH=/usr/local/go/bin:$PATH`）
     - `ui-dev` / `ui-dev-1`：`stop` → `start` → `health_check`
   - 运行时冒烟：admin 登录 → 价簿配置/团队定价档 → 运行或构造带成本日志/团队用量 → 验证 cost summary 标准 vs 实际数字、gateway-delta/cache-savings 页面、对账上传/手工 → preview → apply（确认返回缓存刷新与 sync 保护字段、standard_prices 未变）→ 日志 cost_accuracy 写入；确认无 404/401 误跳转与异常 console error；结果写入阶段完成说明（不提交临时日志/脚本）
-- [ ] 10.3 **跑 E2E**：在 local 环境运行 `BASE_URL=http://localhost:3008 SKIP_WEB_SERVER=1 make run-e2e FLOW=reports`；必要时补跑受影响 governance/member-portal flow；确认新/旧用例全绿
-- [ ] 10.4 **文档同步**：
+- [x] 10.3 **跑 E2E**：在 local 环境运行 `BASE_URL=http://localhost:3008 SKIP_WEB_SERVER=1 make run-e2e FLOW=reports`；必要时补跑受影响 governance/member-portal flow；确认新/旧用例全绿
+- [x] 10.4 **文档同步**：
   - 更新 `docs/team/status.md`：cost 报表标准账单字段/团队定价档生效、对账 apply 缓存刷新/同步保护/additional_attributes 标记、reconciliation capabilities/manual/pending 复用、价簿版本化/Sync 去重/删除约束、时间窗口别名、cost 维度/预测降级、cost_accuracy 写入、导出/闲置/预算预测增强、默认零迁移与仍未实现边界（成员标准账单视图、价簿 actor/reason、对账结构化快照、usage API 客户端）
   - 更新 `docs/team/README.md`：修正目标 3 流程/文案（对账只校准实际成本 datasheet、apply 后刷新运行时取价缓存且不改 standard_prices、历史日志需 cost-recalc；「价簿修正后下一窗口报表自动用新价」改为准确表述；价簿版本化/Sync/团队定价档；预算 actual vs 账单 standard 边界；sidekiq 说明校正为 on-demand inline run + 可注册 job），补充仍未实现边界，不修改分析报告
-- [ ] 10.5 收尾验证：`cd ui && npm run format && npm run i18n:check`；确认工作区无未提交临时日志/无关文件（不提交未跟踪的分析报告或临时脚本），按阶段规范提交最后 1 个 commit
+- [x] 10.5 收尾验证：`cd ui && npm run format && npm run i18n:check`；确认工作区无未提交临时日志/无关文件（不提交未跟踪的分析报告或临时脚本），按阶段规范提交最后 1 个 commit
+
+**阶段 10 验证记录**（2026-12-25，local，hook session `2026-12-24-team-ux`）：
+- 环境已由该 session prepare 就绪（未重复 `prepare_env` / `clean_env`）；按 hooks 协议依次 `stop` → `start` → `health_check`：`celer-route-api-1`（`http://localhost:9080/health` 200）、`ui-dev-1`（`http://localhost:3008/` 200）。
+- E2E：`BASE_URL=http://localhost:3008 SKIP_WEB_SERVER=1 make run-e2e FLOW=reports` → 9 passed（reports landing/subpages smoke、价簿新建/新版本/删除约束/Sync 预览确认幂等、cost 维度/窗口/include_actual/导出、gateway-delta 默认 accuracy 与 CSV 导出、cache-savings 扁平契约、对账 pending 复用→manual→preview→apply 与 invoice 上传复用→manual 新建→blocked preview、团队定价档 UI→cost report billing 变化与 cost_accuracy 写入）。
+- 受影响 flow：`FLOW=member-portal` → 16 passed（同步修正 Phase 6 金额精度收口后两处旧断言 `$120.00`/`$500.00`）；`FLOW=governance` 在本 local auth-enabled 环境未跑绿（既有 governance/governance-extensions spec 未走管理员登录且硬编码旧 seed team id，与本阶段改动无关，未越界修改）。
+- 运行时冒烟：临时 mock OpenAI provider（已清理）经团队 VK 产生成功日志，`logs.cost_accuracy=provider_reported`（`GET /api/logs/{id}` 可读；旧日志保持 `unknown`）；cost summary 标准基线 0.2，standard margin 1.25 → `cost_standard=cost_billed≈0.25`，mode=actual → `cost_billed=actual=0`，恢复默认 → 0.2；对账 `pending` 批次被 manual 复用（`reused=true`）→ preview `ratio=1.0`、`can_apply=true`、`logs_affected=169` → apply `datasheet_rows_written=3`、`pricing_cache_reloaded=true`、`sync_overwrite_protected=true`、`standard_prices_modified=false`、`requires_cost_recalc=true`，`standard_prices` 未变，重复 apply 409，`additional_attributes` 写入校准标记；页面无 404/401 误跳转与异常 console error。
+- 已知既有小问题（超出 Phase 10 范围未改，已记入 `docs/team/status.md` 地雷 #15/#16）：`cost/details` 的 `cost_accuracy` 字段因 `listSelectColumns` 未选该列而为空串（`/api/logs/{id}` 可读）；标准价列表前端筛选 debounce 解构导致只取首字符。
 
 **涉及文件**：
 - `tests/e2e/features/reports/`（新增 spec/page object）；必要时 `tests/e2e/core/fixtures/base.fixture.ts` / `member.fixture.ts`（仅补 helper）

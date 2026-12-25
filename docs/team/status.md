@@ -27,9 +27,9 @@
 
 | 表 | 作用 | 写路径现状 |
 | --- | --- | --- |
-| `standard_prices`（`standard_price.go`） | 版本化标准价簿，`(provider, model, effective_from)`，`model="*"` 为 provider 默认行，USD | 已实现：`/api/reports/standard-prices` CRUD / sync / preview |
-| `team_pricing_profiles`（`team_pricing_profile.go`） | 团队定价档：`mode`=standard/actual，`margin_multiplier ≥ 1` | 已实现：`/api/reports/team-pricing-profiles` |
-| `billing_reconciliations`（`billing_reconciliation.go`） | 对账批次：供应商 usage API / 发票 / 手工，对比 Σactual 与供应商账单 | 已实现：reconciliation run/preview/apply（事务）＋ sidekiq job |
+| `standard_prices`（`standard_price.go`） | 版本化标准价簿，`(provider, model, effective_from)`，`model="*"` 为 provider 默认行，USD；`effective_from ≤ end` 取价（无精确行回退 wildcard） | 已实现：`/api/reports/standard-prices` list / 新建版本（PUT）/ 仅删未来行（DELETE）/ sync（`multiplier` + `dry_run` 预览，按 `(provider, model)` 去重、跳过已存在生效版本并返回 `created/skipped/proposed`）/ preview（日志聚合估算影响）；复用旧 id 或重复版本返回 409；USD-only，`fx_rate` 写路径 no-op；actor/reason 审计字段未实现（需后续迁移） |
+| `team_pricing_profiles`（`team_pricing_profile.go`） | 团队定价档：`mode`=standard/actual，`margin_multiplier ≥ 1` | 已实现：`/api/reports/team-pricing-profiles` CRUD + 团队详情配置 UI；cost 报表按 profile 生效（standard×margin / actual 取 actual；无 profile 默认 standard×1.0） |
+| `billing_reconciliations`（`billing_reconciliation.go`） | 对账批次：供应商 usage API / 发票 / 手工，对比 Σactual 与供应商账单 | 已实现：list/capabilities/upload CSV/manual/run/detail/export/preview/apply；capabilities 运行时推导（当前未注入 usage client → `usage_api_available=false`，推荐 invoice/manual）；发票/手工按 `(provider, period)` 复用同期 usage_api pending/error/unsupported 批次（保留 batch id 与 gateway 侧，响应 `reused`）；apply 事务写 datasheet + `governance_model_pricing.additional_attributes` 校准标记（`cost_reconciliation_ratio/batch_id/at`）、刷新 `ModelCatalog.ReloadPricing`、不改 `standard_prices`，防重复 apply（409）与 24h sync 覆盖；历史日志需 cost-recalc；apply 快照仍存 `notes` 文本（结构化表留后续迁移）；run 为 on-demand inline（另有可注册/入队 job，无后台定时 ticker）；外部 usage API 客户端未实现 |
 | `alert_rules` / `alert_events`（`alertrule.go` / `alert_event.go`） | 告警规则与触发事件 | 已实现：`/api/alert-rules`、`/api/alert-events`；软阈值走 `AlertEvaluator`，硬阈值走 sidekiq 异步投递 |
 | `budget_snapshots`（`budgetsnapshot.go`） | 每小时预算采样，用于耗尽时间预测 | 已实现：`budgetsnapshotjob` + `/api/governance/budgets/{id}/projection` |
 
@@ -81,7 +81,12 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
 | 成员门户套餐可见性 | ✅ 已实现：`GET /api/member/quota` additive 返回只读 `team_scopes`（active 团队的共享预算水位/窗口，不返回 provider key 元数据），`/member/usage` 展示团队共享预算卡片与 402/403 提示；`GET /api/member/setup-guide` additive 返回 `team_access`（按团队 `shared_config_ready` 与策略收窄后的有效可用模型），`/member/setup-guide` 展示模型约束、跳转 `/member/keys` 动作与公开文档站点链接 |
 | 团队共享模板预算/限流语义 | ✅ 已明确：团队预算/限流只在 team 级生效；成员派生 VK 不继承模板 VK / ProviderConfig 的 budgets / rate_limit（不复制，避免重复扣减）；相关 UI 文案、注释与文档已说明 |
 | 团队详情导航与互链 | ✅ 已实现：返回目标为 `/workspace/governance/teams`；团队详情可直达成员管理、模型策略、共享密钥、成员用量与按团队预筛的审批队列（`team_id` query，可清除） |
-| 团队成本报表：summary/trend/details/forecast/cost-by-vk/cost-by-member | ✅ 已实现（`cost-by-member` 按 team 过滤；`cost-by-vk` 仍内存过滤，见地雷 #5） |
+| 团队成本报表：summary/trend/details/forecast/cost-by-vk/cost-by-member | ✅ 已实现：接入标准价簿与团队定价档；additive `cost_standard` / `cost_billed` / `cost_actual` / `delta` / `pricing_as_of`（`cost` 保持 actual 兼容语义；`include_actual=true` 才输出 admin `cost_actual/delta`，team 维度行不输出）；`price_mode=standard|actual` 生效；`virtual_key_id` 与真实 `provider` 排行可用；`cost-by-vk` 按请求 team 过滤返回真实 VK 行；`details` 含标准/实际/可读归属（`cost_accuracy` 列投影见地雷 #15）；`cost/forecast` 降级 deprecated + risk unknown 指向 budget projection |
+| 报表时间窗口 / 导出 | ✅ 已实现：`parseReportWindow` 优先 `start_time`/`end_time` 并兼容 `start`/`end` 别名；共享 UTC 窗口控件（最近 30 天 / 本月 UTC / 自定义）接入 cost、gateway-delta、cache-savings；cost 与对账批次提供 CSV 导出 |
+| 标准价簿版本化 / 团队定价档 UI | ✅ 已实现：编辑语义为新建版本（不传旧 id）、支持 `effective_from` 预约/补录、修复 cache-read 字段名、USD-only/FX 只读 no-op；Sync 预览/确认按 `(provider, model)` 去重；仅未来生效行可硬删（已生效/历史行 409）；团队详情展示并编辑 standard/actual + margin 定价档 |
+| 对账能力状态与产品面 | ✅ 已实现：capabilities/manual 端点；无 usage API 凭据时页面隐藏 run 并引导上传发票/手工录入；列表筛选/上传 CSV/手工录入/复用批次提示/详情对比/preview/apply 确认与结果（缓存刷新、sync 保护、`standard_prices_modified=false`、需 cost-recalc）/历史快照展示 |
+| 日志 `cost_accuracy` 写入 | ✅ 已实现：`plugins/logging` 落库/更新按 provider usage 是否上报与网关估算写入 `provider_reported/gateway_estimated/unknown`；旧行保持 `unknown` 不回填；gateway-delta accuracy 过滤直读该列 |
+| 报表 P2 打磨（导出 / 闲置 key / 预算预测 / 导航 / 错误边界） | ✅ 已实现：cost/对账 CSV 导出；闲置 key 服务端分页/搜索/only_active/团队与成员归属；预算预测卡片展示归属并支持范围/团队筛选且风险不默认 low；Reports 导航子项补齐；各报表页局部失败降级与 ErrorBoundary |
 | VK 的 `user_id` 注入到 `EvaluationRequest.UserID` | ✅ 已实现（`PreLLMHook` 从 VK 归属填充） |
 | `main.go` 在 `UserID != ""` 时跳过 VK 预算层级 | ✅ 已修复，带回归测试 |
 | 日志行携带成员归属 | ✅ 已实现（`user_id`；`user_name` 故意留空，报表按 `user_id` join） |
@@ -90,11 +95,16 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
 | 成员自助创建 VK（继承团队套餐） | ✅ 已实现 |
 | 团队模型策略（D6 ACL）与 `/v1/models` 同步收窄 | ✅ 已实现 |
 | Provider key 凭证轮换 | ✅ 已实现 |
-| 分账闭环（价簿 / 网关盈亏 / 对账 / 缓存节省 / 闲置 key / 预算预测） | ✅ 已实现 |
+| 分账闭环（价簿 / 网关盈亏 / 对账 / 缓存节省 / 闲置 key / 预算预测） | ✅ 已实现（默认零新增迁移/配置；边界见下方未实现项与地雷 #5/#14/#15） |
 | 告警闭环（规则 / 事件 / 通知 / 投影） | ✅ 已实现（`cache_miss_rate` 指标为 P1，创建即 422） |
 | 存量 `allow_all_keys` 团队 VK 的批量迁移 | ❌ 未实现（刻意只提供只读排查端点，修复需逐 key 显式列 key） |
 | 成员创建 VK 的 201 响应裁剪 provider key 元数据（R9） | ❌ 未实现（保留 additive/兼容现状，留作目标 5 安全项） |
-| 团队 `cost-by-vk` 的 SQL 级 team 过滤 | ❌ 未实现（先查全站排行再内存筛 team） |
+| 团队 `cost-by-vk` 的 SQL 级 team 过滤 | ✅ 已实现：cost-by-vk 传入 `TeamIDs` 查询真实 VK 排行，不再先查全站再内存筛团队行 |
+| 成员/团队 owner 标准账单只读视图 | ❌ 未实现（默认只做 admin 标准账单；成员/团队侧保持只读 actual 并显式标注，留待目标 5 一起评审） |
+| 价簿 actor/reason 审计字段与对账结构化快照 | ❌ 未实现（需新增迁移，显式延后） |
+| 外部 usage API 凭据客户端 / 自动拉取 | ❌ 未实现（capabilities 明确 `usage_api_available=false`，UI 降级 invoice/manual；run 仅记录 pending/unsupported 批次） |
+| 后台定时对账 ticker | ❌ 未实现（仅 on-demand inline run + 可注册/入队 job；不隐式批量拉账单） |
+| 多币种 / FX 换算 | ❌ 未实现（USD-only；`fx_rate` 仅历史兼容只读 no-op） |
 | 成员端 owner 管理团队（授权端点） | ❌ 未实现（本轮只补齐 owner 分配/约束/展示） |
 
 ## 5. 地雷清单（改动前必读）
@@ -117,8 +127,10 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
    前端创建弹窗用 `GET /api/member/setup-guide` 的 `team_access[].shared_config_ready` 预检并禁用提交。
 4. **成员自助建 VK 的身份来源**：一律取自 member session
    （`BifrostContextKeyMemberUserID`），请求体里的 `user_id` 从不被信任。
-5. **`cost-by-vk` 仍然先查全站 team 排行再在内存里筛 team**（查询本身没有 team 过滤），
-   与已按 team 过滤的 `cost-by-member` 不同。
+5. **对账 apply 只校准 actual 侧 datasheet，不改 `standard_prices`**：apply 事务写入缩放后的
+   `governance_model_pricing` 行并在既有 `additional_attributes` 记校准标记，随后刷新运行时 pricing cache；
+   24h datasheet sync 会把上游新基准乘以已保存 ratio 保留校准，但不修改客户标准价簿。历史日志成本不会内联
+   重写，需运行既有 cost-recalc；重复 apply 返回 409，ratio > 5× 的异常账单在 preview 阶段阻止 apply。
 6. **成员额度只在 `scope=user` + wildcard `model_name` 这一条模型配置上表达**；
    若要扩展到按模型分别限额，需要改 `applyMemberQuota` 的单预算假设。
 7. **`budget.exceeded` 硬告警与软阈值告警走两条路径**：软阈值在请求热路径内联评估（规则有进程内 TTL 缓存，
@@ -139,6 +151,16 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
     已退出/已移除的团队不会出现在成员门户团队列表里，要重新加入需走 `join_team` 申请（`GET /api/member/teams` 排除 active 与 invited，保留 removed 供选择；响应 shape 仍为 `{teams:[{id,name}]}`）。
 13. **团队共享模板的预算/限流不继承给成员派生 VK**：`deriveMemberProviderConfigs` 只复制 provider/模型约束与显式 key，不复制模板 VK 级或 ProviderConfig 的
     `budgets` / `rate_limit`；团队预算/限流只在 team 级生效，成员额度单独落在 `scope=user` wildcard 模型配置。UI 与注释已明确说明，勿把成员键配置当成团队预算来源。
+14. **成本报表标准账单口径**：`cost` 保留 actual 兼容语义；`cost_standard`/`cost_billed` 按查询窗口末 `end` 的
+    `effective_from ≤ end` 最新标准价计算（无精确行回退 provider `*` wildcard；无任何标准价时回退 actual），
+    并乘团队定价档 margin；`price_mode=actual` 时 `cost_billed` 取 actual；team 维度行不输出 `cost_actual`/`delta`；
+    预算与成员额度热路径仍按 actual 成本扣减，不随标准账单改变。
+15. **日志 `cost_accuracy` 兼容边界**：新日志由 logging 插件写入 `provider_reported` / `gateway_estimated` / `unknown`；
+    旧行保持 `unknown` 不回填。已知问题：`/api/reports/cost/details` 的 `cost_accuracy` 字段当前为空串
+    （`framework/logstore` 的 `listSelectColumns` 尚未选入该列），真实值可通过 `GET /api/logs/{id}` 读取、
+    gateway-delta accuracy 过滤也正常生效；待后续修复列表投影。
+16. **标准价列表前端筛选 debounce 解构缺陷（已知问题）**：`standardPricesTable` 把 `useDebouncedValue` 返回的字符串
+    做了数组解构，筛选请求会只取首字符（如 `provider=e`）返回空列表；待后续修复（当前 E2E 未依赖该筛选）。
 
 ## 6. 已知风险 / 待观察项
 

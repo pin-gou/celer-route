@@ -151,28 +151,43 @@ Step4 User 预算 / 限流 / user 作用域模型配置
 
 | 对象 | 作用 |
 |---|---|
-| `standard_prices` | 版本化价簿：按 `(provider, model, effective_from)`，改价只新增不覆盖；`model="*"` 为 provider 默认行；USD 单币种 |
-| `team_pricing_profiles` | 团队特例：`mode` = standard（默认按价簿计费）/ actual（自备账号按实际成本），`margin_multiplier ≥ 1` |
-| `billing_reconciliations` | 对账批次：供应商 usage API（首批 openai / anthropic / deepseek）或上传发票 / 手工录入，对比供应商账单与网关 Σactual，算 delta 修正系数 |
+| `standard_prices` | 版本化标准价簿：按 `(provider, model, effective_from)`，改价只新增不覆盖（旧 id 复用/重复版本返回 409）；仅未来生效行可删除；`model="*"` 为 provider 默认行；USD 单币种（`fx_rate` 仅历史兼容 no-op）；Sync 支持倍率 + 预览/确认并按 `(provider, model)` 去重跳过已生效版本 |
+| `team_pricing_profiles` | 团队特例：`mode` = standard（按价簿 × margin 计费）/ actual（自备账号按实际成本），`margin_multiplier ≥ 1`；无 profile 默认 standard × 1.0；团队详情提供配置 UI，cost 报表按窗口末 `effective_from ≤ end` 取价应用该定价档 |
+| `billing_reconciliations` | 对账批次：供应商 usage API（首批 openai / anthropic / deepseek；当前未接入凭据客户端）、上传发票 CSV 或手工录入；对比供应商账单与网关 Σactual 算 delta 修正系数；能力状态由运行时推导，无 usage API 时页面降级为发票/手工并隐藏 run |
 
 ### 业务流程
 
 ```
-价簿维护  →  standard-prices 页面 / 同步 / 预览
-                ↓ 团队按价簿计费
-报表分账  →  cost（按团队/成员/VK 拆分 + 预测 + 风险等级）
-           →  gateway-delta（Σactual − Σstandard：负=亏损，正=毛利，附 coverage 覆盖率）
-           →  cache-savings（语义缓存节省，窗口视角 + 进程内统计双口径）
-           →  budget-forecast（每小时 budget_snapshots 拟合耗尽时间）
-           →  idle-keys（N 天未用 VK，含从未分发的新 key）
+价簿维护  →  standard-prices：新建版本 / 预约 effective_from / Sync 预览确认（跳过已有生效版本）/ 日志影响预览
+                ↓ 团队按标准价簿 × 团队定价档 margin 计费（mode=actual 取实际成本）
+报表分账  →  cost（standard / actual / billed / delta；按团队/成员/VK/provider 拆分；UTC 窗口与导出；
+           │       预算/成员额度仍按网关实际成本扣减，与标准账单边界分列）
+           →  gateway-delta（Σactual − Σstandard：负=亏损，正=毛利，附 coverage 覆盖率；accuracy 筛选）
+           →  cache-savings（语义缓存节省：窗口视角 + 进程内统计双口径，tracker 可选）
+           →  budget-forecast（每小时 budget_snapshots 拟合耗尽时间；展示预算归属与范围筛选）
+           →  idle-keys（N 天未用 VK，服务端分页/搜索/仅 active，展示 team/user 归属）
                 ↓ 发现偏差
-对账校准  →  reconciliation：run（自动拉取）→ preview（看影响）→ apply（事务，避免价格表被重复缩放）
+对账校准  →  reconciliation：capabilities（无 usage API 时上传发票 CSV / 手工录入，按 (provider, period)
+           │                复用同期 pending/error/unsupported usage_api 批次，避免重复批次）
+           │   → preview（看差异、修正比例、受影响日志）→ apply（事务；按 provider/gateway 比例校准 actual 侧
+           │                 datasheet，不改 standard_prices；刷新运行时 pricing cache；24h sync 保留校准系数；
+           │                历史日志需运行既有 cost-recalc 重算）
                 ↓
-           价簿修正后，下一窗口的报表自动用新价
+           校准后的实际成本回到价本；标准价簿需由管理员另行新建版本调整（对账不会静默改写客户账单）
 ```
 
-后台任务（sidekiq）：`reconciliationjob`（对账）、`budgetsnapshotjob`（每小时采样）、
+后台任务（sidekiq）：`reconciliationjob` 为可按需内联执行的 run（`POST /api/reports/reconciliations/run`）并提供可注册/入队接口，
+**没有后台定时对账 ticker**（不会隐式批量拉账单）；`budgetsnapshotjob`（每小时采样）、
 `idlevkjob`（每 30 分钟扫日志刷新 `last_used_at`）。
+
+### 业务边界（仍未实现 / 刻意延后）
+
+- **预算 vs 账单**：治理热路径预算与成员额度继续按 **网关实际成本（actual）** 扣减；标准账单只在管理端报表按团队定价档展示，
+  成员/团队侧保持只读 actual 并显式标注；团队 owner 标准账单只读视图留待目标 5 一起评审。
+- **对账只校准 actual 侧**：不静默修改 `standard_prices`；apply 后运行时取价缓存立即刷新，但历史日志成本由既有 cost-recalc 重算。
+- **未实现项**：外部 usage API 凭据客户端/自动拉取（当前 capabilities 明确 `usage_api_available=false`）、后台定时对账 ticker、
+  价簿 actor/reason 审计字段与对账结构化快照表（需新增迁移，显式延后）、多币种/FX 换算。
+- **兼容边界**：旧日志 `cost_accuracy=unknown` 保持历史真实默认值不回填；默认零新增配置/环境变量/数据库迁移。
 
 ### 业务价值
 
@@ -249,7 +264,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置
    ↓
 告警规则监控预算/消费/错误率 → 事件 → webhook/Slack/SMTP
    ↓
-定期对账（供应商账单 vs 网关成本）→ preview → apply 校准价簿
+按需对账（供应商账单/发票/手工 vs 网关实际成本）→ preview → apply 校准 actual 侧 datasheet（不改 standard_prices；历史日志需 cost-recalc 重算）
 ```
 
 ---
@@ -264,6 +279,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置
 | 阶段 6 A/B/C | team 级模型 ACL、加密硬化、alerting + reports + 团队/用户详情页 |
 | 阶段 7 | 每部署可配 Argon2id salt |
 | 阶段 8 | 身份与成员体系体验闭环：`/invite/$token` 落地页、`/member/*` 独立门户、审批队列、成员自助账户与密钥、管理端用户编辑/重新启用、owner 分配与最后 owner 约束 |
+| 阶段 9 | 目标 3 分账闭环收口：cost 标准账单/团队定价档接入、对账使用能力状态与 manual/批次复用 + apply 缓存刷新/同步保护、价簿版本化与 Sync 预览去重、统一 UTC 窗口与维度/预测降级、`logs.cost_accuracy` 写入、导出与闲置 key/预算预测体验、E2E 与文档同步 |
 
 ## 刻意取舍
 
@@ -275,6 +291,12 @@ Step4 User 预算 / 限流 / user 作用域模型配置
    `extend_quota` 批准会把额度覆盖为新总额而非累加，并跨成员所在所有团队生效；不新增按团队额度表。
 4. **团队预算/限流只在 team 级生效**——成员派生 VK 不继承模板 VK / ProviderConfig 的预算与限流，
    避免复制预算造成重复或意外扣减；团队共享模板只承载 provider keys 与模型约束。
+5. **对账只校准 actual 侧 datasheet**——维持“供应商账单不直接重写客户标准价簿”的不变量：apply 只缩放
+   `governance_model_pricing`（actual 侧）并刷新运行时取价缓存、通过 `additional_attributes` 记录校准系数避免 24h
+   datasheet sync 回滚；`standard_prices` 不变，历史日志需另行运行 cost-recalc。
+6. **预算/额度继续按 actual 成本扣减**——不在目标 3 改动治理请求热路径，团队标准账单与成员/团队预算水位之间的
+   口径边界在管理端报表与成员/团队 UI 中显式标注。
 
 仍未纳入本目标的边界：成员创建 VK 的 201 响应暂不裁剪 provider key 元数据（R9 留作目标 5 安全项）；
-存量 `allow_all_keys=true` 团队 VK 仍只提供只读排查端点，需逐 key 显式迁移。
+存量 `allow_all_keys=true` 团队 VK 仍只提供只读排查端点，需逐 key 显式迁移；成员/团队 owner 标准账单视图、
+价簿 actor/reason 审计字段、对账结构化快照、外部 usage API 客户端与定时对账 ticker 留待后续目标/迁移评审。

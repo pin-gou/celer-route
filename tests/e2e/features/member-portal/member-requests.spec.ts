@@ -179,7 +179,7 @@ test.describe("Member portal — key request approval flow", () => {
 			// Member sees the new total on /member/usage and the additive team_scopes/note fields.
 			await memberPage.goto("/member/usage");
 			await expect(memberPage.getByTestId("member-usage")).toBeVisible();
-			await expect(memberPage.getByTestId("member-quota-usage")).toContainText("$120.0000");
+			await expect(memberPage.getByTestId("member-quota-usage")).toContainText("$120.00");
 
 			const quotaRes = await memberContext.request.get("/api/member/quota");
 			expect(quotaRes.status()).toBe(200);
@@ -507,7 +507,7 @@ test.describe("Member portal — key request approval flow", () => {
 			const teamBudget = memberPage.getByTestId(`member-team-budget-team-${member.team.id}`);
 			await expect(teamBudget).toBeVisible();
 			await expect(teamBudget).toContainText(member.team.name);
-			await expect(teamBudget).toContainText("$500.0000");
+			await expect(teamBudget).toContainText("$500.00");
 			await expect(memberPage.getByTestId("member-team-budget-402-hint")).toBeVisible();
 			await expect(memberPage.getByTestId("member-team-budget-403-hint")).toBeVisible();
 
