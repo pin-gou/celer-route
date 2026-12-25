@@ -27,6 +27,34 @@ const (
 // webhook_delivery_id is nullable: a soft-threshold event written via the
 // inline path has no per-channel delivery row at insert time (those are
 // produced lazily by the webhook enqueue + delivery worker).
+// AlertEventChannelSummary is the read-only channel view attached to an
+// alert event at query time. It mirrors the rule's current webhook channels
+// plus the resolved endpoint name/disabled flag so the admin UI can render
+// "notified whom" without a second round-trip.
+type AlertEventChannelSummary struct {
+	Type      string `json:"type"`
+	WebhookID string `json:"webhook_id,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Disabled  bool   `json:"disabled,omitempty"`
+}
+
+// AlertEventDeliveryResult summarises one delivery run (grouped by the
+// webhook-delivery history's WebhookID, i.e. one queued job) for an event.
+// Status is the human-facing outcome bucket: delivered / retrying / failed /
+// exhausted. Outcome keeps the raw attempt outcome of the last attempt.
+type AlertEventDeliveryResult struct {
+	WebhookID     string    `json:"webhook_id"`
+	EndpointID    string    `json:"endpoint_id"`
+	EndpointName  string    `json:"endpoint_name,omitempty"`
+	Event         string    `json:"event,omitempty"`
+	Attempts      int       `json:"attempts"`
+	Outcome       string    `json:"outcome"`
+	Status        string    `json:"status"`
+	StatusCode    int       `json:"status_code,omitempty"`
+	Error         string    `json:"error,omitempty"`
+	LastAttemptAt time.Time `json:"last_attempt_at"`
+}
+
 type TableAlertEvent struct {
 	ID                string     `gorm:"primaryKey;type:varchar(36)" json:"id"`
 	RuleID            string     `gorm:"type:varchar(36);not null;index:idx_alert_events_rule" json:"rule_id"`
@@ -41,6 +69,18 @@ type TableAlertEvent struct {
 	TriggeredAt       time.Time  `gorm:"index;not null" json:"triggered_at"`
 	ResolvedAt        *time.Time `json:"resolved_at,omitempty"`
 	CreatedAt         time.Time  `gorm:"not null" json:"created_at"`
+
+	// Additive, read-only fields populated by the query layer. They are never
+	// persisted: rule_name/rule_deleted/channels resolve the current rule row
+	// (missing rule = orphan), scope_name resolves the scope target's display
+	// name when the backing table is available, and delivery_results/
+	// delivery_summary join webhook_deliveries by async_job_id=event.id.
+	RuleName        string                     `gorm:"-" json:"rule_name,omitempty"`
+	RuleDeleted     bool                       `gorm:"-" json:"rule_deleted,omitempty"`
+	ScopeName       string                     `gorm:"-" json:"scope_name,omitempty"`
+	Channels        []AlertEventChannelSummary `gorm:"-" json:"channels,omitempty"`
+	DeliveryResults []AlertEventDeliveryResult `gorm:"-" json:"delivery_results,omitempty"`
+	DeliverySummary string                     `gorm:"-" json:"delivery_summary,omitempty"`
 }
 
 // TableName sets the backing table.

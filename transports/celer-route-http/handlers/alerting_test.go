@@ -3,12 +3,19 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
+	"github.com/pin-gou/celer-route/framework/logstore"
+	"github.com/pin-gou/celer-route/framework/webhooks"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/valyala/fasthttp"
@@ -163,4 +170,261 @@ func TestAlertRuleHandlerRejectsUnavailableMetrics(t *testing.T) {
 			assert.NotContains(t, message, "P1", "message must not leak internal phase code")
 		})
 	}
+}
+
+func newAlertingRequestCtx(method, uri, body string, pathParams map[string]string) *fasthttp.RequestCtx {
+	var req fasthttp.Request
+	req.Header.SetMethod(method)
+	if uri == "" {
+		uri = "/"
+	}
+	req.SetRequestURI(uri)
+	req.SetBodyString(body)
+	ctx := &fasthttp.RequestCtx{}
+	ctx.Init(&req, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 12345}, nil)
+	for key, value := range pathParams {
+		ctx.SetUserValue(key, value)
+	}
+	return ctx
+}
+
+type alertingTestResolver struct {
+	endpoints map[string]*tables.TableWebhookEndpoint
+}
+
+func (r *alertingTestResolver) WebhookEndpointByID(id string) (*tables.TableWebhookEndpoint, bool) {
+	ep, ok := r.endpoints[id]
+	return ep, ok
+}
+
+func (r *alertingTestResolver) WebhookEndpoints() []*tables.TableWebhookEndpoint {
+	out := make([]*tables.TableWebhookEndpoint, 0, len(r.endpoints))
+	for _, ep := range r.endpoints {
+		out = append(out, ep)
+	}
+	return out
+}
+
+type alertingTestDispatcherLogStore struct{}
+
+func (alertingTestDispatcherLogStore) FindAsyncJobByID(context.Context, string) (*logstore.AsyncJob, error) {
+	return nil, nil
+}
+
+func (alertingTestDispatcherLogStore) CreateWebhookDelivery(context.Context, *logstore.WebhookDelivery) error {
+	return nil
+}
+
+// TestAlertRuleTestSendReportsRealPerChannelResults pins K4: the /test
+// endpoint must report each channel's real outcome (delivered/failed/
+// disabled/not_subscribed/endpoint_not_found), never fake success, and the
+// persisted test event id must fit varchar(36).
+func TestAlertRuleTestSendReportsRealPerChannelResults(t *testing.T) {
+	store := newAlertingHandlerTestStore(t)
+	ctx := context.Background()
+
+	okReceiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer okReceiver.Close()
+	failReceiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("boom"))
+	}))
+	defer failReceiver.Close()
+
+	secret := schemas.SecretVar{Val: "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"}
+	mkEndpoint := func(id, url string, events []tables.WebhookEvent, disabled bool) *tables.TableWebhookEndpoint {
+		return &tables.TableWebhookEndpoint{
+			ID:                  id,
+			Name:                id,
+			URL:                 url,
+			AllowPrivateNetwork: true,
+			Events:              events,
+			Disabled:            disabled,
+			Secret:              nil,
+		}
+	}
+	// Sign() needs a valid whsec_ secret, so attach one through the public
+	// SecretVar type on the delivery endpoints below.
+	resolver := &alertingTestResolver{endpoints: map[string]*tables.TableWebhookEndpoint{
+		"ep-ok":       mkEndpoint("ep-ok", okReceiver.URL, []tables.WebhookEvent{tables.WebhookEventAlertBudgetThreshold}, false),
+		"ep-fail":     mkEndpoint("ep-fail", failReceiver.URL, []tables.WebhookEvent{tables.WebhookEventAlertBudgetThreshold}, false),
+		"ep-disabled": mkEndpoint("ep-disabled", okReceiver.URL, []tables.WebhookEvent{tables.WebhookEventAlertBudgetThreshold}, true),
+		"ep-unsub":    mkEndpoint("ep-unsub", okReceiver.URL, []tables.WebhookEvent{tables.WebhookEventAsyncJobCompleted}, false),
+	}}
+	for _, ep := range resolver.endpoints {
+		ep.Secret = &secret
+	}
+	dispatcher := webhooks.NewDispatcher(ctx, "", time.Hour, store, alertingTestDispatcherLogStore{}, resolver, testLogger{})
+	t.Cleanup(dispatcher.Stop)
+	h := NewAlertingHandler(store, dispatcher, nil)
+
+	rule := &tables.TableAlertRule{
+		Name:            "test-send rule",
+		ScopeType:       tables.AlertScopeGlobal,
+		Metric:          tables.AlertMetricBudgetUsagePercent,
+		Comparison:      tables.AlertComparisonGTE,
+		Threshold:       80,
+		CooldownMinutes: 60,
+		Status:          tables.AlertStatusEnabled,
+		Channels: []tables.AlertChannel{
+			{Type: tables.AlertChannelTypeWebhook, WebhookID: "ep-ok"},
+			{Type: tables.AlertChannelTypeWebhook, WebhookID: "ep-fail"},
+			{Type: tables.AlertChannelTypeWebhook, WebhookID: "ep-disabled"},
+			{Type: tables.AlertChannelTypeWebhook, WebhookID: "ep-unsub"},
+			{Type: tables.AlertChannelTypeWebhook, WebhookID: "ep-missing"},
+		},
+	}
+	require.NoError(t, store.CreateAlertRule(ctx, rule))
+
+	reqCtx := newAlertingRequestCtx(http.MethodPost, "/api/alert-rules/"+rule.ID+"/test", "", map[string]string{"id": rule.ID})
+	h.testAlertRule(reqCtx)
+	require.Equal(t, fasthttp.StatusOK, reqCtx.Response.StatusCode(), "body: %s", reqCtx.Response.Body())
+	payload := decodeJSONResponse(t, reqCtx)
+
+	eventID, _ := payload["event_id"].(string)
+	require.NotEmpty(t, eventID)
+	assert.LessOrEqual(t, len(eventID), 36, "test event id must fit varchar(36)")
+	_, err := uuid.Parse(eventID)
+	assert.NoError(t, err, "test event id should be a valid uuid")
+
+	rawChannels, ok := payload["channels"].([]any)
+	require.True(t, ok)
+	byWebhook := map[string]map[string]any{}
+	for _, raw := range rawChannels {
+		ch := raw.(map[string]any)
+		byWebhook[ch["webhook_id"].(string)] = ch
+	}
+	assert.Equal(t, "delivered", byWebhook["ep-ok"]["status"])
+	assert.EqualValues(t, http.StatusNoContent, byWebhook["ep-ok"]["status_code"])
+	assert.Equal(t, "failed", byWebhook["ep-fail"]["status"])
+	assert.NotEmpty(t, byWebhook["ep-fail"]["error"])
+	assert.Equal(t, "disabled", byWebhook["ep-disabled"]["status"])
+	assert.Equal(t, "not_subscribed", byWebhook["ep-unsub"]["status"])
+	assert.Equal(t, "endpoint_not_found", byWebhook["ep-missing"]["status"])
+	assert.NotEmpty(t, payload["warning"], "partial channel failure should surface a warning")
+	assert.NotNil(t, payload["summary"], "response should include an aggregate summary")
+
+	persisted, err := store.GetAlertEventByID(ctx, eventID)
+	require.NoError(t, err)
+	require.NotNil(t, persisted, "test event must persist with a varchar(36)-safe id")
+	assert.Equal(t, rule.ID, persisted.RuleID)
+}
+
+// TestAlertEventHandlersStateOrphanAndDeliveryResults covers list/detail
+// additive contract: state filter, time window, orphan readability and
+// delivery result summary from logstore webhook_deliveries.
+func TestAlertEventHandlersStateOrphanAndDeliveryResults(t *testing.T) {
+	store := newAlertingHandlerTestStore(t)
+	ctx := context.Background()
+	logsStore, err := logstore.NewLogStore(ctx, &logstore.Config{
+		Enabled: true,
+		Type:    logstore.LogStoreTypeSQLite,
+		Config:  &logstore.SQLiteConfig{Path: filepath.Join(t.TempDir(), "logs.db")},
+	}, testLogger{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = logsStore.Close(context.Background()) })
+
+	rule := &tables.TableAlertRule{
+		Name:            "event handler rule",
+		ScopeType:       tables.AlertScopeGlobal,
+		Metric:          tables.AlertMetricBudgetUsagePercent,
+		Comparison:      tables.AlertComparisonGTE,
+		Threshold:       80,
+		CooldownMinutes: 60,
+		Status:          tables.AlertStatusEnabled,
+		Channels: []tables.AlertChannel{
+			{Type: tables.AlertChannelTypeWebhook, WebhookID: "ep-1"},
+		},
+	}
+	require.NoError(t, store.CreateAlertRule(ctx, rule))
+	t0 := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	firing := &tables.TableAlertEvent{
+		RuleID:      rule.ID,
+		ScopeType:   tables.AlertScopeGlobal,
+		Event:       string(tables.WebhookEventAlertBudgetThreshold),
+		MetricValue: 85,
+		Threshold:   80,
+		Message:     "firing",
+		TriggeredAt: t0,
+	}
+	require.NoError(t, store.CreateAlertEvent(ctx, firing))
+	resolvedAt := t0.Add(10 * time.Minute)
+	resolved := &tables.TableAlertEvent{
+		RuleID:      rule.ID,
+		ScopeType:   tables.AlertScopeGlobal,
+		Event:       string(tables.WebhookEventAlertBudgetThreshold),
+		MetricValue: 50,
+		Threshold:   80,
+		Message:     "resolved",
+		TriggeredAt: t0.Add(20 * time.Minute),
+		ResolvedAt:  &resolvedAt,
+	}
+	require.NoError(t, store.CreateAlertEvent(ctx, resolved))
+
+	require.NoError(t, logsStore.CreateWebhookDelivery(ctx, &logstore.WebhookDelivery{
+		ID:         "d1",
+		WebhookID:  "run-1",
+		EndpointID: "ep-1",
+		AsyncJobID: firing.ID,
+		Event:      tables.WebhookEventAlertBudgetThreshold,
+		AttemptNo:  1,
+		Outcome:    logstore.WebhookDeliveryOutcomeDelivered,
+		StatusCode: 204,
+		CreatedAt:  t0.Add(time.Second),
+	}))
+
+	h := NewAlertingHandler(store, nil, nil)
+	h.SetLogsStore(logsStore)
+
+	// Invalid state is rejected.
+	badCtx := newAlertingRequestCtx(http.MethodGet, "/api/alert-events?state=whatever", "", nil)
+	h.listAlertEvents(badCtx)
+	assert.Equal(t, fasthttp.StatusBadRequest, badCtx.Response.StatusCode())
+
+	// state=firing returns only the unresolved event with readable fields.
+	listCtx := newAlertingRequestCtx(http.MethodGet, "/api/alert-events?state=firing", "", nil)
+	h.listAlertEvents(listCtx)
+	require.Equal(t, fasthttp.StatusOK, listCtx.Response.StatusCode(), "body: %s", listCtx.Response.Body())
+	payload := decodeJSONResponse(t, listCtx)
+	events, ok := payload["events"].([]any)
+	require.True(t, ok)
+	require.Len(t, events, 1)
+	ev := events[0].(map[string]any)
+	assert.Equal(t, firing.ID, ev["id"])
+	assert.Equal(t, rule.Name, ev["rule_name"])
+	assert.Equal(t, "delivered", ev["delivery_summary"])
+	results, ok := ev["delivery_results"].([]any)
+	require.True(t, ok)
+	require.Len(t, results, 1)
+	assert.Equal(t, "delivered", results[0].(map[string]any)["status"])
+
+	// state=resolved returns the resolved event.
+	resolvedCtx := newAlertingRequestCtx(http.MethodGet, "/api/alert-events?state=resolved", "", nil)
+	h.listAlertEvents(resolvedCtx)
+	require.Equal(t, fasthttp.StatusOK, resolvedCtx.Response.StatusCode())
+	payload = decodeJSONResponse(t, resolvedCtx)
+	events = payload["events"].([]any)
+	require.Len(t, events, 1)
+	assert.Equal(t, resolved.ID, events[0].(map[string]any)["id"])
+
+	// Time window filters.
+	windowCtx := newAlertingRequestCtx(http.MethodGet, "/api/alert-events?start_time=2026-12-25T00:15:00Z&end_time=2026-12-25T00:30:00Z", "", nil)
+	h.listAlertEvents(windowCtx)
+	require.Equal(t, fasthttp.StatusOK, windowCtx.Response.StatusCode())
+	payload = decodeJSONResponse(t, windowCtx)
+	events = payload["events"].([]any)
+	require.Len(t, events, 1)
+	assert.Equal(t, resolved.ID, events[0].(map[string]any)["id"])
+
+	// Detail remains readable after rule deletion and is marked as orphan.
+	require.NoError(t, store.DeleteAlertRule(ctx, rule.ID))
+	detailCtx := newAlertingRequestCtx(http.MethodGet, "/api/alert-events/"+firing.ID, "", map[string]string{"id": firing.ID})
+	h.getAlertEvent(detailCtx)
+	require.Equal(t, fasthttp.StatusOK, detailCtx.Response.StatusCode(), "body: %s", detailCtx.Response.Body())
+	detail := decodeJSONResponse(t, detailCtx)
+	assert.Equal(t, true, detail["rule_deleted"])
+	assert.Empty(t, detail["rule_name"])
+	assert.Equal(t, "delivered", detail["delivery_summary"])
 }

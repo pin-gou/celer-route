@@ -2655,6 +2655,10 @@ func (m *MockConfigStore) LatestAlertEventForRule(ctx context.Context, ruleID, s
 func (m *MockConfigStore) UpdateAlertEventDeliveryStatus(ctx context.Context, id, status string) error {
 	return nil
 }
+func (m *MockConfigStore) MarkAlertEventsResolved(ctx context.Context, ruleID, scopeType, scopeID string, resolvedAt time.Time) (int64, error) {
+	return 0, nil
+}
+func (m *MockConfigStore) SetAlertDeliveryLookup(lookup configstore.AlertDeliveryLookupFunc) {}
 func (m *MockConfigStore) CreateBudgetSnapshot(ctx context.Context, snap *tables.TableBudgetSnapshot) error {
 	return nil
 }

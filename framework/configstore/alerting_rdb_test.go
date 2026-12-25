@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,6 +29,7 @@ func newAlertingTestStore(t *testing.T) *RDBConfigStore {
 		&tables.TableAlertEvent{},
 		&tables.TableBudgetSnapshot{},
 		&tables.TableBudget{},
+		&tables.TableWebhookEndpoint{},
 	), "migrate alerting tables")
 	s := &RDBConfigStore{logger: nil}
 	s.db.Store(db)
@@ -323,3 +326,260 @@ func TestLatestAlertEventForRuleIgnoresSkippedEvents(t *testing.T) {
 
 // _ ensures unused imports don't sneak in via future refactors.
 var _ = gorm.ErrRecordNotFound
+
+// TestAlertEventStateFilterAndCombinedFilters pins the additive state filter
+// and its combination with event/status/time-window filters.
+func TestAlertEventStateFilterAndCombinedFilters(t *testing.T) {
+	store := newAlertingTestStore(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+
+	create := func(triggered time.Time, delivery string, resolved *time.Time, event string) *tables.TableAlertEvent {
+		ev := &tables.TableAlertEvent{
+			RuleID:         "r1",
+			ScopeType:      tables.AlertScopeTeam,
+			ScopeID:        "t1",
+			Event:          event,
+			MetricValue:    85,
+			Threshold:      80,
+			Message:        "m",
+			DeliveryStatus: delivery,
+			TriggeredAt:    triggered,
+			ResolvedAt:     resolved,
+		}
+		require.NoError(t, store.CreateAlertEvent(ctx, ev))
+		return ev
+	}
+	resolvedAt := t0.Add(30 * time.Minute)
+	firing := create(t0.Add(time.Minute), tables.AlertEventDeliveryStatusDelivered, nil, string(tables.WebhookEventAlertBudgetThreshold))
+	create(t0.Add(10*time.Minute), tables.AlertEventDeliveryStatusFailed, &resolvedAt, string(tables.WebhookEventAlertBudgetThreshold))
+	create(t0.Add(20*time.Minute), tables.AlertEventDeliveryStatusDelivered, nil, string(tables.WebhookEventAlertSpendRate))
+
+	got, total, err := store.ListAlertEvents(ctx, AlertEventsQueryParams{State: "firing"})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), total)
+	assert.Len(t, got, 2)
+	for _, ev := range got {
+		assert.Nil(t, ev.ResolvedAt)
+	}
+
+	got, total, err = store.ListAlertEvents(ctx, AlertEventsQueryParams{State: "resolved"})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	require.Len(t, got, 1)
+	assert.Equal(t, tables.AlertEventDeliveryStatusFailed, got[0].DeliveryStatus)
+
+	// Combined: firing + budget_threshold + delivered + time window.
+	got, total, err = store.ListAlertEvents(ctx, AlertEventsQueryParams{
+		State:     "firing",
+		Event:     string(tables.WebhookEventAlertBudgetThreshold),
+		Status:    tables.AlertEventDeliveryStatusDelivered,
+		StartTime: ptrTime(t0),
+		EndTime:   ptrTime(t0.Add(5 * time.Minute)),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	require.Len(t, got, 1)
+	assert.Equal(t, firing.ID, got[0].ID)
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }
+
+// TestAlertEventReadableFieldsAndOrphan covers rule_name/channels/scope_name
+// enrichment and ensures events survive rule deletion as readable orphans.
+func TestAlertEventReadableFieldsAndOrphan(t *testing.T) {
+	store := newAlertingTestStore(t)
+	ctx := context.Background()
+
+	require.NoError(t, store.DB().Exec("CREATE TABLE governance_teams (id varchar(255) PRIMARY KEY, name varchar(255))").Error)
+	require.NoError(t, store.DB().Exec("INSERT INTO governance_teams (id, name) VALUES ('t1', 'Team Alpha')").Error)
+	require.NoError(t, store.CreateWebhookEndpoint(ctx, &tables.TableWebhookEndpoint{
+		ID:     "wh_1",
+		Name:   "Ops Hook",
+		URL:    "https://93.184.216.34/hook",
+		Events: []tables.WebhookEvent{tables.WebhookEventAlertBudgetThreshold},
+	}))
+
+	rule := &tables.TableAlertRule{
+		Name:            "Team budget 80%",
+		ScopeType:       tables.AlertScopeTeam,
+		ScopeID:         "t1",
+		Metric:          tables.AlertMetricBudgetUsagePercent,
+		Comparison:      tables.AlertComparisonGTE,
+		Threshold:       80,
+		CooldownMinutes: 60,
+		Status:          tables.AlertStatusEnabled,
+		Channels: []tables.AlertChannel{
+			{Type: tables.AlertChannelTypeWebhook, WebhookID: "wh_1"},
+			{Type: tables.AlertChannelTypeWebhook, WebhookID: "wh_2"},
+		},
+	}
+	require.NoError(t, store.CreateAlertRule(ctx, rule))
+	ev := &tables.TableAlertEvent{
+		RuleID:      rule.ID,
+		ScopeType:   tables.AlertScopeTeam,
+		ScopeID:     "t1",
+		Event:       string(tables.WebhookEventAlertBudgetThreshold),
+		MetricValue: 85,
+		Threshold:   80,
+		TriggeredAt: time.Now().UTC(),
+	}
+	require.NoError(t, store.CreateAlertEvent(ctx, ev))
+
+	got, total, err := store.ListAlertEvents(ctx, AlertEventsQueryParams{RuleID: rule.ID})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	require.Len(t, got, 1)
+	assert.Equal(t, rule.Name, got[0].RuleName)
+	assert.False(t, got[0].RuleDeleted)
+	assert.Equal(t, "Team Alpha", got[0].ScopeName)
+	require.Len(t, got[0].Channels, 2)
+	assert.Equal(t, "wh_1", got[0].Channels[0].WebhookID)
+	assert.Equal(t, "Ops Hook", got[0].Channels[0].Name)
+
+	require.NoError(t, store.DeleteAlertRule(ctx, rule.ID))
+	got, total, err = store.ListAlertEvents(ctx, AlertEventsQueryParams{RuleID: rule.ID})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total, "events must remain queryable after rule deletion")
+	require.Len(t, got, 1)
+	assert.True(t, got[0].RuleDeleted)
+	assert.Empty(t, got[0].RuleName)
+	assert.Empty(t, got[0].Channels)
+
+	detail, err := store.GetAlertEventByID(ctx, ev.ID)
+	require.NoError(t, err)
+	require.NotNil(t, detail)
+	assert.True(t, detail.RuleDeleted)
+	assert.Empty(t, detail.RuleName)
+}
+
+// TestMarkAlertEventsResolved updates only unresolved rows for the matching
+// rule+scope and is idempotent on subsequent calls.
+func TestMarkAlertEventsResolved(t *testing.T) {
+	store := newAlertingTestStore(t)
+	ctx := context.Background()
+	base := time.Now().UTC().Add(-time.Hour)
+	create := func(scopeID string, resolved *time.Time) *tables.TableAlertEvent {
+		ev := &tables.TableAlertEvent{
+			RuleID:      "r1",
+			ScopeType:   tables.AlertScopeTeam,
+			ScopeID:     scopeID,
+			Event:       string(tables.WebhookEventAlertBudgetThreshold),
+			TriggeredAt: base,
+			ResolvedAt:  resolved,
+		}
+		require.NoError(t, store.CreateAlertEvent(ctx, ev))
+		return ev
+	}
+	e1 := create("t1", nil)
+	already := base.Add(-time.Minute)
+	e2 := create("t1", &already)
+	eOther := create("t2", nil)
+
+	resolvedAt := time.Now().UTC()
+	n, err := store.MarkAlertEventsResolved(ctx, "r1", tables.AlertScopeTeam, "t1", resolvedAt)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), n)
+
+	got1, err := store.GetAlertEventByID(ctx, e1.ID)
+	require.NoError(t, err)
+	require.NotNil(t, got1.ResolvedAt)
+	assert.WithinDuration(t, resolvedAt, *got1.ResolvedAt, time.Second)
+
+	got2, err := store.GetAlertEventByID(ctx, e2.ID)
+	require.NoError(t, err)
+	assert.Equal(t, already, *got2.ResolvedAt, "existing resolved_at must not be overwritten")
+
+	gotOther, err := store.GetAlertEventByID(ctx, eOther.ID)
+	require.NoError(t, err)
+	assert.Nil(t, gotOther.ResolvedAt, "other scopes must stay unresolved")
+
+	// Second call updates nothing and keeps the timestamp.
+	later := resolvedAt.Add(time.Hour)
+	n, err = store.MarkAlertEventsResolved(ctx, "r1", tables.AlertScopeTeam, "t1", later)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), n)
+	got1Again, err := store.GetAlertEventByID(ctx, e1.ID)
+	require.NoError(t, err)
+	assert.Equal(t, *got1.ResolvedAt, *got1Again.ResolvedAt)
+}
+
+// TestAlertEventDeliveryResultSummaries pins the webhook_deliveries join via
+// the injected lookup callback: attempts are grouped per delivery run and
+// summarised as delivered/retrying/failed/exhausted.
+func TestAlertEventDeliveryResultSummaries(t *testing.T) {
+	store := newAlertingTestStore(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+
+	mkEvent := func() *tables.TableAlertEvent {
+		ev := &tables.TableAlertEvent{
+			RuleID:      "r1",
+			ScopeType:   tables.AlertScopeTeam,
+			ScopeID:     "t1",
+			Event:       string(tables.WebhookEventAlertBudgetThreshold),
+			TriggeredAt: t0,
+		}
+		require.NoError(t, store.CreateAlertEvent(ctx, ev))
+		return ev
+	}
+	deliveredEvent := mkEvent()
+	exhaustedEvent := mkEvent()
+
+	requested := map[string]bool{}
+	store.SetAlertDeliveryLookup(func(_ context.Context, ids []string) (map[string][]AlertDeliveryRecord, error) {
+		for _, id := range ids {
+			requested[id] = true
+		}
+		return map[string][]AlertDeliveryRecord{
+			deliveredEvent.ID: {
+				{ID: "d1", WebhookID: "run-1", EndpointID: "ep1", AsyncJobID: deliveredEvent.ID, Event: string(tables.WebhookEventAlertBudgetThreshold), AttemptNo: 1, Outcome: "retryable_failure", StatusCode: 503, Error: "receiver responded 503", CreatedAt: t0.Add(time.Second)},
+				{ID: "d2", WebhookID: "run-1", EndpointID: "ep1", AsyncJobID: deliveredEvent.ID, Event: string(tables.WebhookEventAlertBudgetThreshold), AttemptNo: 2, Outcome: "delivered", StatusCode: 200, CreatedAt: t0.Add(2 * time.Second)},
+			},
+			exhaustedEvent.ID: {
+				{ID: "d3", WebhookID: "run-2", EndpointID: "ep2", AsyncJobID: exhaustedEvent.ID, Event: string(tables.WebhookEventAlertBudgetThreshold), AttemptNo: 5, Outcome: "exhausted", StatusCode: 500, Error: "receiver responded 500", CreatedAt: t0.Add(3 * time.Second)},
+			},
+		}, nil
+	})
+
+	got, err := store.GetAlertEventByID(ctx, deliveredEvent.ID)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "delivered", got.DeliverySummary)
+	require.Len(t, got.DeliveryResults, 1)
+	assert.Equal(t, "run-1", got.DeliveryResults[0].WebhookID)
+	assert.Equal(t, 2, got.DeliveryResults[0].Attempts)
+	assert.Equal(t, "delivered", got.DeliveryResults[0].Status)
+	assert.Equal(t, 200, got.DeliveryResults[0].StatusCode)
+
+	gotExhausted, err := store.GetAlertEventByID(ctx, exhaustedEvent.ID)
+	require.NoError(t, err)
+	require.NotNil(t, gotExhausted)
+	assert.Equal(t, "exhausted", gotExhausted.DeliverySummary)
+	require.Len(t, gotExhausted.DeliveryResults, 1)
+	assert.Equal(t, "exhausted", gotExhausted.DeliveryResults[0].Status)
+	assert.Equal(t, "receiver responded 500", gotExhausted.DeliveryResults[0].Error)
+	assert.Equal(t, map[string]bool{deliveredEvent.ID: true, exhaustedEvent.ID: true}, requested)
+}
+
+// TestAlertEventUUIDIDRoundtrip guards the varchar(36) contract the rule
+// test-send endpoint relies on: a plain UUID event id fits and round-trips
+// through sqlite (and therefore Postgres' varchar(36) column).
+func TestAlertEventUUIDIDRoundtrip(t *testing.T) {
+	store := newAlertingTestStore(t)
+	ctx := context.Background()
+	id := uuid.NewString()
+	assert.Len(t, id, 36)
+	ev := &tables.TableAlertEvent{
+		ID:          id,
+		RuleID:      "r1",
+		ScopeType:   tables.AlertScopeGlobal,
+		Event:       string(tables.WebhookEventAlertBudgetThreshold),
+		TriggeredAt: time.Now().UTC(),
+	}
+	require.NoError(t, store.CreateAlertEvent(ctx, ev))
+	got, err := store.GetAlertEventByID(ctx, id)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, id, got.ID)
+}

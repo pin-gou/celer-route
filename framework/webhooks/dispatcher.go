@@ -301,8 +301,14 @@ func (d *Dispatcher) DeliverTest(ctx context.Context, endpoint *tables.TableWebh
 	ctx, cancelAttempt := context.WithTimeout(ctx, tuning.attemptTimeout)
 	defer cancelAttempt()
 	result := d.client.deliver(ctx, endpoint, event, uuid.NewString(), body, now)
+	if result.errText != "" {
+		// Non-2xx or transport failure: return the real status code alongside
+		// the error so callers (the rule test-send endpoint) can report the
+		// true per-channel outcome rather than a fake success.
+		return result.statusCode, errors.New(result.errText)
+	}
 	if result.statusCode == 0 {
-		return 0, errors.New(result.errText)
+		return 0, errors.New("delivery returned no status code")
 	}
 	return result.statusCode, nil
 }

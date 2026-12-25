@@ -6,9 +6,11 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +21,7 @@ import (
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
+	"github.com/pin-gou/celer-route/framework/logstore"
 	"github.com/pin-gou/celer-route/framework/sidekiq"
 	"github.com/pin-gou/celer-route/framework/sidekiq/jobs"
 	"github.com/pin-gou/celer-route/framework/webhooks"
@@ -35,6 +38,7 @@ type AlertingHandler struct {
 	dispatcher *webhooks.Dispatcher
 	sidekiq    *sidekiq.Runner
 	rulesCache AlertRulesInvalidator // optional — see InvalidateRules below
+	logsStore  logstore.LogStore     // optional — powers delivery-result enrichment
 }
 
 // AlertRulesInvalidator is the tiny seam the handlers package depends on
@@ -61,6 +65,49 @@ func NewAlertingHandler(store configstore.ConfigStore, dispatcher *webhooks.Disp
 // build without alert rules keeps working).
 func (h *AlertingHandler) SetRulesCache(c AlertRulesInvalidator) {
 	h.rulesCache = c
+}
+
+// SetLogsStore wires optional delivery-history enrichment for alert events.
+// The log store is consulted through the optional
+// ListWebhookDeliveriesByAsyncJobIDs capability so stores that do not
+// implement it simply leave events without delivery_results.
+func (h *AlertingHandler) SetLogsStore(logsStore logstore.LogStore) {
+	if h == nil || h.store == nil || logsStore == nil {
+		return
+	}
+	h.logsStore = logsStore
+	lister, ok := logsStore.(interface {
+		ListWebhookDeliveriesByAsyncJobIDs(ctx context.Context, asyncJobIDs []string) (map[string][]logstore.WebhookDelivery, error)
+	})
+	if !ok {
+		return
+	}
+	h.store.SetAlertDeliveryLookup(func(ctx context.Context, asyncJobIDs []string) (map[string][]configstore.AlertDeliveryRecord, error) {
+		raw, err := lister.ListWebhookDeliveriesByAsyncJobIDs(ctx, asyncJobIDs)
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[string][]configstore.AlertDeliveryRecord, len(raw))
+		for jobID, deliveries := range raw {
+			records := make([]configstore.AlertDeliveryRecord, 0, len(deliveries))
+			for _, d := range deliveries {
+				records = append(records, configstore.AlertDeliveryRecord{
+					ID:         d.ID,
+					WebhookID:  d.WebhookID,
+					EndpointID: d.EndpointID,
+					AsyncJobID: d.AsyncJobID,
+					Event:      string(d.Event),
+					AttemptNo:  d.AttemptNo,
+					Outcome:    string(d.Outcome),
+					StatusCode: d.StatusCode,
+					Error:      d.Error,
+					CreatedAt:  d.CreatedAt,
+				})
+			}
+			out[jobID] = records
+		}
+		return out, nil
+	})
 }
 
 // invalidateRules is the single invalidation point. nil-safe: handlers
@@ -254,7 +301,9 @@ func (h *AlertingHandler) getAlertRule(ctx *fasthttp.RequestCtx) {
 
 // testAlertRule fires a synthetic alert_event through the configured
 // channels so admins can verify webhook wiring without waiting for a real
-// budget fire. Returns one entry per channel with the delivery result.
+// budget fire. Returns one entry per channel with the real delivery result
+// (delivered/failed/disabled/not_subscribed/endpoint_not_found) plus a
+// summary — never a fake success for a channel that was skipped.
 func (h *AlertingHandler) testAlertRule(ctx *fasthttp.RequestCtx) {
 	if h.store == nil || h.dispatcher == nil {
 		SendError(ctx, fasthttp.StatusServiceUnavailable, "Alert delivery not configured")
@@ -271,34 +320,58 @@ func (h *AlertingHandler) testAlertRule(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	now := time.Now().UTC()
+	eventType := testEventForMetric(rule.Metric)
+	// Plain UUID (36 chars) so the id fits alert_events.id varchar(36) on
+	// Postgres and stays a valid uuid for lookups.
 	event := &tables.TableAlertEvent{
-		ID:             "test-" + uuid.NewString(),
+		ID:             uuid.NewString(),
 		RuleID:         rule.ID,
 		ScopeType:      rule.ScopeType,
 		ScopeID:        rule.ScopeID,
-		Event:          string(testEventForMetric(rule.Metric)),
+		Event:          string(eventType),
 		MetricValue:    rule.Threshold,
 		Threshold:      rule.Threshold,
 		Message:        fmt.Sprintf("Test event for rule %q (no real threshold breach)", rule.Name),
 		DeliveryStatus: tables.AlertEventDeliveryStatusPending,
 		TriggeredAt:    now,
 	}
-	endpointIDs := make([]string, 0, len(rule.Channels))
 	channels := make([]map[string]any, 0, len(rule.Channels))
+	delivered, failed, skipped := 0, 0, 0
+	foundEndpoint := false
 	for _, ch := range rule.Channels {
 		if ch.Type != tables.AlertChannelTypeWebhook || ch.WebhookID == "" {
 			continue
 		}
 		endpoint, ok := endpointByIDFromDispatcher(h.dispatcher, ch.WebhookID)
 		if !ok {
+			skipped++
 			channels = append(channels, map[string]any{
 				"webhook_id": ch.WebhookID,
 				"status":     "endpoint_not_found",
+				"error":      "webhook endpoint not found",
 			})
 			continue
 		}
-		endpointIDs = append(endpointIDs, ch.WebhookID)
-		statusCode, err := h.dispatcher.DeliverTest(ctx, endpoint, testEventForMetric(rule.Metric))
+		foundEndpoint = true
+		if endpoint.Disabled {
+			skipped++
+			channels = append(channels, map[string]any{
+				"webhook_id": ch.WebhookID,
+				"status":     "disabled",
+				"error":      "webhook endpoint is disabled",
+			})
+			continue
+		}
+		if !slices.Contains(endpoint.Events, eventType) {
+			skipped++
+			channels = append(channels, map[string]any{
+				"webhook_id": ch.WebhookID,
+				"status":     "not_subscribed",
+				"error":      fmt.Sprintf("webhook endpoint is not subscribed to %s", eventType),
+			})
+			continue
+		}
+		statusCode, err := h.dispatcher.DeliverTest(ctx, endpoint, eventType)
 		out := map[string]any{
 			"webhook_id":  ch.WebhookID,
 			"status_code": statusCode,
@@ -306,28 +379,54 @@ func (h *AlertingHandler) testAlertRule(ctx *fasthttp.RequestCtx) {
 		if err != nil {
 			out["error"] = err.Error()
 			out["status"] = "failed"
+			failed++
 		} else {
 			out["status"] = "delivered"
+			delivered++
 		}
 		channels = append(channels, out)
 	}
-	if len(endpointIDs) > 0 {
+	warning := ""
+	if len(channels) == 0 {
+		warning = "rule has no webhook channels to test"
+	} else if failed > 0 || skipped > 0 {
+		warning = fmt.Sprintf("%d of %d channel(s) were not delivered", failed+skipped, len(channels))
+	}
+	if foundEndpoint {
+		switch {
+		case failed > 0:
+			event.DeliveryStatus = tables.AlertEventDeliveryStatusFailed
+		case delivered > 0:
+			event.DeliveryStatus = tables.AlertEventDeliveryStatusDelivered
+		default:
+			event.DeliveryStatus = tables.AlertEventDeliveryStatusSkipped
+		}
 		// Also drop a real event row so the API list reflects the test fire.
 		if err := h.store.CreateAlertEvent(ctx, event); err != nil {
 			// Don't fail the test delivery — the webhook enqueue already
-			// happened. Log via the response payload so the admin sees it.
-			SendJSON(ctx, map[string]any{
-				"event_id": event.ID,
-				"channels": channels,
-				"warning":  "test event row not persisted: " + err.Error(),
-			})
-			return
+			// happened. Surface the persistence failure in the response so the
+			// admin is not misled into thinking the audit row exists.
+			if warning != "" {
+				warning += "; "
+			}
+			warning += "test event row not persisted: " + err.Error()
 		}
 	}
-	SendJSON(ctx, map[string]any{
+	resp := map[string]any{
 		"event_id": event.ID,
 		"channels": channels,
-	})
+		"summary": map[string]any{
+			"total":     len(channels),
+			"delivered": delivered,
+			"failed":    failed,
+			"skipped":   skipped,
+			"ok":        len(channels) > 0 && delivered == len(channels),
+		},
+	}
+	if warning != "" {
+		resp["warning"] = warning
+	}
+	SendJSON(ctx, resp)
 }
 
 // testEventForMetric picks the right webhook event for the test row. The
@@ -359,12 +458,18 @@ func (h *AlertingHandler) listAlertEvents(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	args := ctx.QueryArgs()
+	state := strings.ToLower(strings.TrimSpace(string(args.Peek("state"))))
+	if state != "" && state != "firing" && state != "resolved" {
+		SendError(ctx, fasthttp.StatusBadRequest, "Invalid state parameter: must be firing or resolved")
+		return
+	}
 	params := configstore.AlertEventsQueryParams{
 		RuleID:    string(args.Peek("rule_id")),
 		ScopeType: string(args.Peek("scope_type")),
 		ScopeID:   string(args.Peek("scope_id")),
 		Event:     string(args.Peek("event")),
 		Status:    string(args.Peek("status")),
+		State:     state,
 		Limit:     parseIntDefault(string(args.Peek("limit")), 50),
 		Offset:    parseIntDefault(string(args.Peek("offset")), 0),
 	}

@@ -329,16 +329,16 @@
 
 ### Phase 5：事件恢复生命周期、事件中心数据增强与测试发送真实反馈（P1 · S5 + R4/R8 后端 + K4 后端）
 
-- [ ] 5.1 **red before green**：先补/改测试——
+- [x] 5.1 **red before green**：先补/改测试——
   - `plugins/governance/alert_evaluator_test.go`：指标从命中回落到不命中时，将未恢复事件写 `resolved_at`（不重复写 resolved）；再次命中可产生新事件；既有 `resolved_at` 不被覆盖；P0 冷却逻辑与金额语义不回归（先确认失败原因）
   - `framework/configstore` 测试：`ListAlertEvents` 支持 additive `state=firing|resolved` 过滤、`event`/投递状态/时间窗口组合过滤；事件查询返回 addtive 可读字段（规则名、通道摘要、投递结果关联 `webhook_deliveries`）；规则被删除后事件仍可查（orphan 标记/规则名回退/为空）；`MarkAlertEventsResolved`（或等价）按 rule+scope 更新 `resolved_at` 仅影响未恢复行
   - `transports/celer-route-http/handlers/alerting_test.go`：事件列表/详情 handler 契约（`state`、时间窗口、orpha 事件可读、投递结果摘要字段）；`/test` 端点返回每通道真实结果（成功/失败/未找到 endpoint/未订阅/disabled）且不伪成功；测试事件 ID 长度 ≤ 36 且可持久化（Postgres 兼容）；未订阅/disabled endpoint 被拒绝或明确 skipped；先确认失败
-- [ ] 5.2 `framework/configstore/alerting_rdb.go` + `tables/alert_event.go`：新增/扩展事件存储方法——按 rule+scope 标记未恢复事件 `resolved_at`（不新增列/迁移）；`ListAlertEvents` / 详情查询 additive 支持 `state`、`event`、`start_time/end_time` 与既有过滤组合；查询层解析规则名/通道快照/可读 scope 名称（join 规则或按 id 批量解析，规则删除则回退为 orphan/空，不新增表）；关联 `webhook_deliveries`（`async_job_id = event.id` 等既有关系）返回真实投递结果摘要（成功/失败/重试/耗尽），保持既有字段不删除
-- [ ] 5.3 `plugins/governance/alert_evaluator.go`：在 `EvaluateSoftThresholds` / `evaluateOne` 对未命中阈值（指标回落）的既有未恢复事件调用恢复方法写入 `resolved_at`（仅在存在 firing 事件时写入，热路径保持「失败不阻断」且冷却/缓存语义不回归；需按 rule+scope 精准更新）；补充恢复事件不触发 webhook（或按现有事件语义明确，避免误投递）
-- [ ] 5.4 `transports/celer-route-http/handlers/alerting.go`：
+- [x] 5.2 `framework/configstore/alerting_rdb.go` + `tables/alert_event.go`：新增/扩展事件存储方法——按 rule+scope 标记未恢复事件 `resolved_at`（不新增列/迁移）；`ListAlertEvents` / 详情查询 additive 支持 `state`、`event`、`start_time/end_time` 与既有过滤组合；查询层解析规则名/通道快照/可读 scope 名称（join 规则或按 id 批量解析，规则删除则回退为 orphan/空，不新增表）；关联 `webhook_deliveries`（`async_job_id = event.id` 等既有关系）返回真实投递结果摘要（成功/失败/重试/耗尽），保持既有字段不删除
+- [x] 5.3 `plugins/governance/alert_evaluator.go`：在 `EvaluateSoftThresholds` / `evaluateOne` 对未命中阈值（指标回落）的既有未恢复事件调用恢复方法写入 `resolved_at`（仅在存在 firing 事件时写入，热路径保持「失败不阻断」且冷却/缓存语义不回归；需按 rule+scope 精准更新）；补充恢复事件不触发 webhook（或按现有事件语义明确，避免误投递）
+- [x] 5.4 `transports/celer-route-http/handlers/alerting.go`：
   - 事件列表/详情 handler 接新过滤与 additive 可读字段；保留既有响应字段与 `status` 过滤 `delivery_status` 语义；文档/注释更新
   - `POST /api/alert-rules/{id}/test`：返回每通道真实 `status/status_code/error` 与 warning/汇总（不伪成功）；校验 endpoint 启用与是否订阅对应事件（未订阅/disabled 明确返回原因或 skipped，不静默成功）；测试事件 ID 使用合法 UUID（≤36，复用事件 ID 生成器/普通 UUID），可持久化；补 handler 回归测试
-- [ ] 5.5 确认 `framework/configstore/migrations.go` 无新增迁移（复用既有列）；补充 `framework/configstore/alerting_rdb_test.go` 的 sqlite 兼容测试（varchar 36、过滤、orphan、投递结果）
+- [x] 5.5 确认 `framework/configstore/migrations.go` 无新增迁移（复用既有列）；补充 `framework/configstore/alerting_rdb_test.go` 的 sqlite 兼容测试（varchar 36、过滤、orphan、投递结果）
 
 **涉及文件**：
 - `framework/configstore/alerting_rdb.go`、`alerting_rdb_test.go`

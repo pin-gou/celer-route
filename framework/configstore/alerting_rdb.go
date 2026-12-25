@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -34,11 +35,36 @@ type AlertEventsQueryParams struct {
 	ScopeID   string
 	Event     string
 	Status    string
+	// State is an additive recovery-state filter: "firing" matches rows with
+	// resolved_at IS NULL, "resolved" matches rows with resolved_at set.
+	State     string
 	StartTime *time.Time
 	EndTime   *time.Time
 	Limit     int
 	Offset    int
 }
+
+// AlertDeliveryRecord is the configstore-neutral delivery-history row used to
+// enrich alert events with real delivery outcomes. The transport layer maps
+// logstore.WebhookDelivery rows onto this type so configstore does not import
+// the logstore package.
+type AlertDeliveryRecord struct {
+	ID         string
+	WebhookID  string
+	EndpointID string
+	AsyncJobID string
+	Event      string
+	AttemptNo  int
+	Outcome    string
+	StatusCode int
+	Error      string
+	CreatedAt  time.Time
+}
+
+// AlertDeliveryLookupFunc resolves delivery history rows keyed by the alert
+// event id (webhook_deliveries.async_job_id). Returning nil/empty is valid:
+// the event simply has no delivery results yet.
+type AlertDeliveryLookupFunc func(ctx context.Context, asyncJobIDs []string) (map[string][]AlertDeliveryRecord, error)
 
 // CreateAlertRule persists a new alert rule. The id is minted server-side
 // if missing so callers do not need to know about the uuid machinery; the
@@ -204,6 +230,29 @@ func (s *RDBConfigStore) UpdateAlertEventDeliveryStatus(ctx context.Context, id,
 }
 
 // GetAlertEventByID returns a single event by id, or (nil, nil) for not-found.
+// MarkAlertEventsResolved stamps resolved_at on every unresolved event for a
+// (rule_id, scope_type, scope_id) tuple. Only rows with resolved_at IS NULL are
+// touched, so an already-resolved event is never overwritten.
+func (s *RDBConfigStore) MarkAlertEventsResolved(ctx context.Context, ruleID, scopeType, scopeID string, resolvedAt time.Time) (int64, error) {
+	if strings.TrimSpace(ruleID) == "" || strings.TrimSpace(scopeType) == "" {
+		return 0, errors.New("rule id and scope type are required")
+	}
+	if resolvedAt.IsZero() {
+		resolvedAt = time.Now().UTC()
+	}
+	res := s.DB().WithContext(ctx).Model(&tables.TableAlertEvent{}).
+		Where("rule_id = ? AND scope_type = ? AND scope_id = ? AND resolved_at IS NULL",
+			ruleID, strings.ToLower(strings.TrimSpace(scopeType)), scopeID).
+		UpdateColumn("resolved_at", resolvedAt)
+	return res.RowsAffected, res.Error
+}
+
+// SetAlertDeliveryLookup wires the delivery-history resolver used by event
+// listing/detail enrichment. Pass nil to disable delivery summaries.
+func (s *RDBConfigStore) SetAlertDeliveryLookup(lookup AlertDeliveryLookupFunc) {
+	s.alertDeliveryLookup = lookup
+}
+
 func (s *RDBConfigStore) GetAlertEventByID(ctx context.Context, id string) (*tables.TableAlertEvent, error) {
 	var event tables.TableAlertEvent
 	if err := s.DB().WithContext(ctx).Where("id = ?", id).First(&event).Error; err != nil {
@@ -212,7 +261,284 @@ func (s *RDBConfigStore) GetAlertEventByID(ctx context.Context, id string) (*tab
 		}
 		return nil, err
 	}
-	return &event, nil
+	enriched := []tables.TableAlertEvent{event}
+	s.enrichAlertEvents(ctx, enriched)
+	return &enriched[0], nil
+}
+
+// enrichAlertEvents populates the additive read-only fields on alert events:
+// rule name / channel summary / orphan flag, readable scope name, and (when a
+// delivery lookup is wired) the real webhook_deliveries outcome summary. Every
+// enrichment step is best-effort: an optional lookup table that is missing or
+// unreadable must never turn the event list into a 500.
+func (s *RDBConfigStore) enrichAlertEvents(ctx context.Context, events []tables.TableAlertEvent) {
+	if len(events) == 0 {
+		return
+	}
+	db := s.DB().WithContext(ctx)
+
+	ruleIDSet := make(map[string]struct{})
+	eventIDs := make([]string, 0, len(events))
+	for i := range events {
+		if events[i].RuleID != "" {
+			ruleIDSet[events[i].RuleID] = struct{}{}
+		}
+		if events[i].ID != "" {
+			eventIDs = append(eventIDs, events[i].ID)
+		}
+	}
+	ruleIDs := make([]string, 0, len(ruleIDSet))
+	for id := range ruleIDSet {
+		ruleIDs = append(ruleIDs, id)
+	}
+
+	rulesByID := make(map[string]*tables.TableAlertRule, len(ruleIDs))
+	if len(ruleIDs) > 0 {
+		var rules []tables.TableAlertRule
+		if err := db.Model(&tables.TableAlertRule{}).Where("id IN ?", ruleIDs).Find(&rules).Error; err == nil {
+			for i := range rules {
+				rulesByID[rules[i].ID] = &rules[i]
+			}
+		}
+	}
+
+	endpointIDSet := make(map[string]struct{})
+	for _, rule := range rulesByID {
+		for _, ch := range rule.Channels {
+			if ch.WebhookID != "" {
+				endpointIDSet[ch.WebhookID] = struct{}{}
+			}
+		}
+	}
+
+	var deliveriesByEvent map[string][]AlertDeliveryRecord
+	if s.alertDeliveryLookup != nil && len(eventIDs) > 0 {
+		if recs, err := s.alertDeliveryLookup(ctx, eventIDs); err == nil {
+			deliveriesByEvent = recs
+			for _, list := range recs {
+				for _, rec := range list {
+					if rec.EndpointID != "" {
+						endpointIDSet[rec.EndpointID] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+
+	endpointNames := make(map[string]string, len(endpointIDSet))
+	endpointDisabled := make(map[string]bool, len(endpointIDSet))
+	if len(endpointIDSet) > 0 {
+		endpointIDs := make([]string, 0, len(endpointIDSet))
+		for id := range endpointIDSet {
+			endpointIDs = append(endpointIDs, id)
+		}
+		var rows []struct {
+			ID       string `gorm:"column:id"`
+			Name     string `gorm:"column:name"`
+			Disabled bool   `gorm:"column:disabled"`
+		}
+		if err := db.Model(&tables.TableWebhookEndpoint{}).
+			Select("id, name, disabled").
+			Where("id IN ?", endpointIDs).
+			Scan(&rows).Error; err == nil {
+			for _, row := range rows {
+				endpointNames[row.ID] = row.Name
+				endpointDisabled[row.ID] = row.Disabled
+			}
+		}
+	}
+
+	scopeNames := resolveAlertScopeNames(db, events)
+
+	for i := range events {
+		ev := &events[i]
+		if rule, ok := rulesByID[ev.RuleID]; ok {
+			ev.RuleName = rule.Name
+			ev.RuleDeleted = false
+			if len(rule.Channels) > 0 {
+				channels := make([]tables.AlertEventChannelSummary, 0, len(rule.Channels))
+				for _, ch := range rule.Channels {
+					channels = append(channels, tables.AlertEventChannelSummary{
+						Type:      ch.Type,
+						WebhookID: ch.WebhookID,
+						Name:      endpointNames[ch.WebhookID],
+						Disabled:  endpointDisabled[ch.WebhookID],
+					})
+				}
+				ev.Channels = channels
+			} else {
+				ev.Channels = nil
+			}
+		} else {
+			ev.RuleName = ""
+			ev.RuleDeleted = ev.RuleID != ""
+			ev.Channels = nil
+		}
+
+		if ev.ScopeID != "" {
+			ev.ScopeName = scopeNames[ev.ScopeType+"\x00"+ev.ScopeID]
+		}
+
+		records := deliveriesByEvent[ev.ID]
+		if len(records) == 0 {
+			ev.DeliveryResults = nil
+			ev.DeliverySummary = ""
+			continue
+		}
+		runs := make(map[string][]AlertDeliveryRecord)
+		runOrder := make([]string, 0)
+		for _, rec := range records {
+			key := rec.WebhookID
+			if key == "" {
+				key = rec.EndpointID
+			}
+			if _, exists := runs[key]; !exists {
+				runOrder = append(runOrder, key)
+			}
+			runs[key] = append(runs[key], rec)
+		}
+		results := make([]tables.AlertEventDeliveryResult, 0, len(runOrder))
+		for _, key := range runOrder {
+			attempts := runs[key]
+			sort.SliceStable(attempts, func(a, b int) bool {
+				if attempts[a].CreatedAt.Equal(attempts[b].CreatedAt) {
+					return attempts[a].AttemptNo < attempts[b].AttemptNo
+				}
+				return attempts[a].CreatedAt.Before(attempts[b].CreatedAt)
+			})
+			last := attempts[len(attempts)-1]
+			results = append(results, tables.AlertEventDeliveryResult{
+				WebhookID:     key,
+				EndpointID:    last.EndpointID,
+				EndpointName:  endpointNames[last.EndpointID],
+				Event:         last.Event,
+				Attempts:      len(attempts),
+				Outcome:       last.Outcome,
+				Status:        alertDeliveryStatusForOutcome(last.Outcome),
+				StatusCode:    last.StatusCode,
+				Error:         last.Error,
+				LastAttemptAt: last.CreatedAt,
+			})
+		}
+		ev.DeliveryResults = results
+		ev.DeliverySummary = aggregateDeliverySummary(results)
+	}
+}
+
+func alertDeliveryStatusForOutcome(outcome string) string {
+	switch outcome {
+	case "delivered":
+		return "delivered"
+	case "retryable_failure":
+		return "retrying"
+	case "exhausted":
+		return "exhausted"
+	case "permanent_failure":
+		return "failed"
+	default:
+		return outcome
+	}
+}
+
+func aggregateDeliverySummary(results []tables.AlertEventDeliveryResult) string {
+	if len(results) == 0 {
+		return ""
+	}
+	// Worst-outcome precedence so a partial failure is never reported as a
+	// clean delivery: retrying > exhausted > failed > delivered.
+	rank := map[string]int{"delivered": 1, "failed": 2, "exhausted": 3, "retrying": 4}
+	summary := ""
+	best := 0
+	for _, r := range results {
+		rScore := rank[r.Status]
+		if rScore == 0 {
+			// Unknown statuses outrank delivered so they stay visible.
+			rScore = 2
+		}
+		if summary == "" || rScore > best {
+			summary = r.Status
+			best = rScore
+		}
+	}
+	return summary
+}
+
+func resolveAlertScopeNames(db *gorm.DB, events []tables.TableAlertEvent) map[string]string {
+	out := make(map[string]string)
+	idsByType := make(map[string]map[string]struct{})
+	for _, ev := range events {
+		if ev.ScopeID == "" || ev.ScopeType == tables.AlertScopeGlobal {
+			continue
+		}
+		if idsByType[ev.ScopeType] == nil {
+			idsByType[ev.ScopeType] = make(map[string]struct{})
+		}
+		idsByType[ev.ScopeType][ev.ScopeID] = struct{}{}
+	}
+	for scopeType, idSet := range idsByType {
+		ids := make([]string, 0, len(idSet))
+		for id := range idSet {
+			ids = append(ids, id)
+		}
+		switch scopeType {
+		case tables.AlertScopeTeam:
+			var rows []struct {
+				ID   string `gorm:"column:id"`
+				Name string `gorm:"column:name"`
+			}
+			if err := db.Table("governance_teams").Select("id, name").Where("id IN ?", ids).Scan(&rows).Error; err == nil {
+				for _, row := range rows {
+					out[scopeType+"\x00"+row.ID] = row.Name
+				}
+			}
+		case tables.AlertScopeVirtualKey:
+			var rows []struct {
+				ID   string `gorm:"column:id"`
+				Name string `gorm:"column:name"`
+			}
+			if err := db.Table("governance_virtual_keys").Select("id, name").Where("id IN ?", ids).Scan(&rows).Error; err == nil {
+				for _, row := range rows {
+					out[scopeType+"\x00"+row.ID] = row.Name
+				}
+			}
+		case tables.AlertScopeCustomer:
+			var rows []struct {
+				ID   string `gorm:"column:id"`
+				Name string `gorm:"column:name"`
+			}
+			if err := db.Table("governance_customers").Select("id, name").Where("id IN ?", ids).Scan(&rows).Error; err == nil {
+				for _, row := range rows {
+					out[scopeType+"\x00"+row.ID] = row.Name
+				}
+			}
+		case tables.AlertScopeUser:
+			var rows []struct {
+				ID          string `gorm:"column:id"`
+				DisplayName string `gorm:"column:display_name"`
+				Email       string `gorm:"column:email"`
+			}
+			if err := db.Table("users").Select("id, display_name, email").Where("id IN ?", ids).Scan(&rows).Error; err == nil {
+				for _, row := range rows {
+					name := row.DisplayName
+					if name == "" {
+						name = row.Email
+					}
+					out[scopeType+"\x00"+row.ID] = name
+				}
+			}
+		case tables.AlertScopeModel:
+			var rows []struct {
+				ID        string `gorm:"column:id"`
+				ModelName string `gorm:"column:model_name"`
+			}
+			if err := db.Table("governance_model_configs").Select("id, model_name").Where("id IN ?", ids).Scan(&rows).Error; err == nil {
+				for _, row := range rows {
+					out[scopeType+"\x00"+row.ID] = row.ModelName
+				}
+			}
+		}
+	}
+	return out
 }
 
 // ListAlertEvents returns one page of events plus the total match count.
@@ -236,6 +562,12 @@ func (s *RDBConfigStore) ListAlertEvents(ctx context.Context, params AlertEvents
 	if params.Status != "" {
 		query = query.Where("delivery_status = ?", params.Status)
 	}
+	switch strings.ToLower(strings.TrimSpace(params.State)) {
+	case "firing":
+		query = query.Where("resolved_at IS NULL")
+	case "resolved":
+		query = query.Where("resolved_at IS NOT NULL")
+	}
 	if params.StartTime != nil {
 		query = query.Where("triggered_at >= ?", *params.StartTime)
 	}
@@ -256,6 +588,7 @@ func (s *RDBConfigStore) ListAlertEvents(ctx context.Context, params AlertEvents
 	if err := query.Order("triggered_at DESC, id DESC").Offset(params.Offset).Limit(params.Limit).Find(&events).Error; err != nil {
 		return nil, 0, err
 	}
+	s.enrichAlertEvents(ctx, events)
 	return events, total, nil
 }
 

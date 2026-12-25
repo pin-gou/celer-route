@@ -22,8 +22,10 @@ type fakeAlertStore struct {
 	// events keyed by id, with the latest triggered_at per (rule, scope).
 	events map[string]*tables.TableAlertEvent
 
-	createCalls int
-	updateCalls int
+	createCalls  int
+	updateCalls  int
+	resolveCalls int
+	resolveRows  int64
 	// listCallsScope records (scopeType, scopeID) for each ListAlertRulesForScope
 	// call, so cache tests can assert "the DB was hit exactly once for this
 	// scope across N hot-path evaluations".
@@ -94,6 +96,26 @@ func (f *fakeAlertStore) UpdateAlertEventDeliveryStatus(_ context.Context, id, s
 		e.DeliveryStatus = status
 	}
 	return nil
+}
+
+func (f *fakeAlertStore) MarkAlertEventsResolved(_ context.Context, ruleID, scopeType, scopeID string, resolvedAt time.Time) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resolveCalls++
+	var n int64
+	for _, e := range f.events {
+		if e.RuleID != ruleID || e.ScopeType != scopeType || e.ScopeID != scopeID {
+			continue
+		}
+		if e.ResolvedAt != nil {
+			continue
+		}
+		t := resolvedAt
+		e.ResolvedAt = &t
+		n++
+	}
+	f.resolveRows += n
+	return n, nil
 }
 
 // noopLogger keeps the test output clean. The real Logger interface has
@@ -489,4 +511,113 @@ func TestAlertRuleCacheScopeIsolation(t *testing.T) {
 	if len(got) != 1 || got[0].ID != "g1" {
 		t.Errorf("survivor rules = %+v, want only g1", got)
 	}
+}
+
+// TestAlertEvaluatorResolvesEventWhenMetricFallsBelowThreshold pins S5: a
+// firing event gets resolved_at written when the metric falls back below the
+// threshold, is not overwritten on repeated below-threshold evaluations, and
+// a later breach after the cooldown produces a fresh unresolved event.
+func TestAlertEvaluatorResolvesEventWhenMetricFallsBelowThreshold(t *testing.T) {
+	store := newFakeAlertStore()
+	store.rules = []tables.TableAlertRule{
+		{
+			ID:              "rule-1",
+			Name:            "team 80%",
+			ScopeType:       tables.AlertScopeTeam,
+			ScopeID:         "t1",
+			Metric:          tables.AlertMetricBudgetUsagePercent,
+			Comparison:      tables.AlertComparisonGTE,
+			Threshold:       80,
+			CooldownMinutes: 60,
+			Status:          tables.AlertStatusEnabled,
+		},
+	}
+	teamID := "t1"
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	eval := NewAlertEvaluator(store, noopLogger{}, nil)
+	eval.now = func() time.Time { return now }
+	evalResult := func(usage float64) *EvaluationResult {
+		return &EvaluationResult{
+			Decision:   DecisionAllow,
+			BudgetInfo: []*tables.TableBudget{{ID: "budget-1", TeamID: &teamID, MaxLimit: 100, CurrentUsage: usage}},
+		}
+	}
+
+	// t0: breach → one unresolved event.
+	eval.EvaluateSoftThresholds(context.Background(), evalResult(85))
+	require.Equal(t, 1, store.createCalls)
+	require.Len(t, store.events, 1)
+	var first *tables.TableAlertEvent
+	for _, ev := range store.events {
+		first = ev
+	}
+	require.NotNil(t, first)
+	assert.Nil(t, first.ResolvedAt)
+
+	// t0+5m: metric falls below threshold → the event is resolved at that time.
+	now = now.Add(5 * time.Minute)
+	eval.EvaluateSoftThresholds(context.Background(), evalResult(40))
+	require.NotNil(t, first.ResolvedAt, "metric fallback must stamp resolved_at")
+	assert.Equal(t, now, *first.ResolvedAt)
+	assert.Equal(t, int64(1), store.resolveRows)
+
+	// t0+6m: still below threshold → no duplicate resolve write / no overwrite.
+	resolved := *first.ResolvedAt
+	now = now.Add(time.Minute)
+	eval.EvaluateSoftThresholds(context.Background(), evalResult(30))
+	assert.Equal(t, resolved, *first.ResolvedAt, "already resolved event must not be overwritten")
+	assert.Equal(t, int64(1), store.resolveRows, "resolving again when nothing is firing must update zero rows")
+	assert.Equal(t, 1, store.createCalls)
+
+	// t0+2h (past cooldown): breach again → a new unresolved event.
+	now = now.Add(2 * time.Hour)
+	eval.EvaluateSoftThresholds(context.Background(), evalResult(92))
+	assert.Equal(t, 2, store.createCalls, "a new breach after recovery and cooldown must create a new event")
+	assert.Equal(t, resolved, *first.ResolvedAt, "the earlier resolved_at must stay intact")
+	var unresolved int
+	for _, ev := range store.events {
+		if ev.ResolvedAt == nil {
+			unresolved++
+		}
+	}
+	assert.Equal(t, 1, unresolved, "only the new event should be unresolved")
+}
+
+// TestAlertEvaluatorResolvePreservesExistingResolvedAt ensures an already
+// resolved event is never stamped again even when the rule sits below its
+// threshold for many evaluations.
+func TestAlertEvaluatorResolvePreservesExistingResolvedAt(t *testing.T) {
+	store := newFakeAlertStore()
+	store.rules = []tables.TableAlertRule{
+		{
+			ID:              "rule-1",
+			Name:            "team 80%",
+			ScopeType:       tables.AlertScopeTeam,
+			ScopeID:         "t1",
+			Metric:          tables.AlertMetricBudgetUsagePercent,
+			Comparison:      tables.AlertComparisonGTE,
+			Threshold:       80,
+			CooldownMinutes: 60,
+			Status:          tables.AlertStatusEnabled,
+		},
+	}
+	oldResolved := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	store.events["already-resolved"] = &tables.TableAlertEvent{
+		ID:          "already-resolved",
+		RuleID:      "rule-1",
+		ScopeType:   tables.AlertScopeTeam,
+		ScopeID:     "t1",
+		TriggeredAt: oldResolved.Add(-time.Hour),
+		ResolvedAt:  &oldResolved,
+	}
+	teamID := "t1"
+	eval := NewAlertEvaluator(store, noopLogger{}, nil)
+	eval.now = func() time.Time { return oldResolved.Add(24 * time.Hour) }
+	eval.EvaluateSoftThresholds(context.Background(), &EvaluationResult{
+		Decision:   DecisionAllow,
+		BudgetInfo: []*tables.TableBudget{{ID: "budget-1", TeamID: &teamID, MaxLimit: 100, CurrentUsage: 10}},
+	})
+	assert.Equal(t, oldResolved, *store.events["already-resolved"].ResolvedAt)
+	assert.Equal(t, int64(0), store.resolveRows, "already-resolved rows must not be updated")
+	assert.Equal(t, 0, store.createCalls)
 }

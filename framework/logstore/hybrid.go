@@ -1656,6 +1656,17 @@ func (h *HybridLogStore) CreateWebhookDelivery(ctx context.Context, delivery *We
 	return h.inner.CreateWebhookDelivery(ctx, delivery)
 }
 
+// ListWebhookDeliveriesByAsyncJobIDs delegates to the inner store when it
+// supports the grouped lookup; stores without it degrade to an empty map.
+func (h *HybridLogStore) ListWebhookDeliveriesByAsyncJobIDs(ctx context.Context, asyncJobIDs []string) (map[string][]WebhookDelivery, error) {
+	if lister, ok := h.inner.(interface {
+		ListWebhookDeliveriesByAsyncJobIDs(context.Context, []string) (map[string][]WebhookDelivery, error)
+	}); ok {
+		return lister.ListWebhookDeliveriesByAsyncJobIDs(ctx, asyncJobIDs)
+	}
+	return map[string][]WebhookDelivery{}, nil
+}
+
 // FindWebhookDeliveryByID retrieves a webhook delivery attempt by its ID.
 func (h *HybridLogStore) FindWebhookDeliveryByID(ctx context.Context, id string) (*WebhookDelivery, error) {
 	return h.inner.FindWebhookDeliveryByID(ctx, id)

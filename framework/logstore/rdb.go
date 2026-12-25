@@ -5799,6 +5799,28 @@ func (s *RDBLogStore) CreateWebhookDelivery(ctx context.Context, delivery *Webho
 	return s.db.WithContext(ctx).Create(delivery).Error
 }
 
+// ListWebhookDeliveriesByAsyncJobIDs returns delivery history rows grouped by
+// async_job_id. Alert events are queued with async_job_id=alert_events.id, so
+// this lets the alerting API attach real delivery outcomes without a
+// per-event round-trip.
+func (s *RDBLogStore) ListWebhookDeliveriesByAsyncJobIDs(ctx context.Context, asyncJobIDs []string) (map[string][]WebhookDelivery, error) {
+	out := make(map[string][]WebhookDelivery)
+	if len(asyncJobIDs) == 0 {
+		return out, nil
+	}
+	var rows []WebhookDelivery
+	if err := s.db.WithContext(ctx).
+		Where("async_job_id IN ?", asyncJobIDs).
+		Order("created_at ASC, id ASC").
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.AsyncJobID] = append(out[row.AsyncJobID], row)
+	}
+	return out, nil
+}
+
 // FindWebhookDeliveryByID retrieves a webhook delivery attempt by its ID.
 func (s *RDBLogStore) FindWebhookDeliveryByID(ctx context.Context, id string) (*WebhookDelivery, error) {
 	var delivery WebhookDelivery

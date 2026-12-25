@@ -806,6 +806,25 @@ func TestDeliverTest(t *testing.T) {
 	assert.NotEmpty(t, headers.Get("webhook-signature"), "test deliveries go through the production signing path")
 }
 
+// TestDeliverTestNon2xxReturnsError pins the real-feedback half of K4: a
+// receiver error must surface as an error (with the status code preserved) so
+// the rule test-send endpoint never reports "delivered" for a 500.
+func TestDeliverTestNon2xxReturnsError(t *testing.T) {
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("boom"))
+	}))
+	defer receiver.Close()
+
+	endpoint := testEndpoint("ep-1", receiver.URL)
+	f := newFixture(t, endpoint)
+
+	status, err := f.dispatcher.DeliverTest(context.Background(), endpoint, tables.WebhookEventAsyncJobCompleted)
+	require.Error(t, err)
+	assert.Equal(t, http.StatusInternalServerError, status)
+	assert.Contains(t, err.Error(), "receiver responded 500")
+}
+
 func TestRetryBackoffBounds(t *testing.T) {
 	tuning := tuningFor(nil) // defaults: initial 30s, max 30m
 	expected := []time.Duration{

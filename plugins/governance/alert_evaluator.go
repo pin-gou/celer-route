@@ -59,6 +59,9 @@ type AlertEvaluatorStore interface {
 	// UpdateAlertEventDeliveryStatus flips an event row from pending to
 	// delivered/skipped after the enqueue attempt.
 	UpdateAlertEventDeliveryStatus(ctx context.Context, id, status string) error
+	// MarkAlertEventsResolved stamps resolved_at on unresolved events for the
+	// (rule, scope) pair when the metric falls back below the threshold.
+	MarkAlertEventsResolved(ctx context.Context, ruleID, scopeType, scopeID string, resolvedAt time.Time) (int64, error)
 }
 
 // NewAlertEvaluator builds a stopped evaluator. dispatcher may be nil when
@@ -233,6 +236,15 @@ func (e *AlertEvaluator) evaluateOne(ctx context.Context, scopeType, scopeID str
 			continue
 		}
 		if !rule.ShouldFire(value) {
+			// Recovery lifecycle (S5): the metric no longer breaches this
+			// rule, so any unresolved firing event for this (rule, scope)
+			// pair is marked resolved. The store only touches rows with
+			// resolved_at IS NULL, so repeated below-threshold evaluations are
+			// no-ops and never overwrite an earlier resolved_at. Resolution
+			// never enqueues a webhook.
+			if _, err := e.store.MarkAlertEventsResolved(ctx, rule.ID, scopeType, scopeID, e.now()); err != nil {
+				e.logger.Warn("alert: resolve events for rule %s failed: %v", rule.ID, err)
+			}
 			continue
 		}
 		e.fireAndEnqueue(ctx, rule, scopeType, scopeID, value, max, spec)

@@ -2716,6 +2716,9 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 	// wired below (G6/C-4) so writes to alert_rules invalidate the in-
 	// process cache the hot path reads.
 	alertingHandler := handlers.NewAlertingHandler(s.Config.ConfigStore, s.WebhookDispatcher, s.SidekiqRunner)
+	if s.Config.LogsStore != nil {
+		alertingHandler.SetLogsStore(s.Config.LogsStore)
+	}
 	if gov, gpErr := s.getGovernancePlugin(); gpErr == nil && gov != nil {
 		if gp, ok := gov.(*governance.GovernancePlugin); ok {
 			// Share the evaluator's cache with the handler: both are

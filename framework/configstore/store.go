@@ -1179,6 +1179,8 @@ type ConfigStore interface {
 	ListAlertEvents(ctx context.Context, params AlertEventsQueryParams) ([]tables.TableAlertEvent, int64, error)
 	LatestAlertEventForRule(ctx context.Context, ruleID, scopeType, scopeID string, since time.Time) (*tables.TableAlertEvent, error)
 	UpdateAlertEventDeliveryStatus(ctx context.Context, id, status string) error
+	MarkAlertEventsResolved(ctx context.Context, ruleID, scopeType, scopeID string, resolvedAt time.Time) (int64, error)
+	SetAlertDeliveryLookup(lookup AlertDeliveryLookupFunc)
 
 	// Budget snapshots (Phase 3 / 02-alerting projection source)
 	CreateBudgetSnapshot(ctx context.Context, snap *tables.TableBudgetSnapshot) error
