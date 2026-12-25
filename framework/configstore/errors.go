@@ -26,6 +26,12 @@ var ErrInvitationNotFound = errors.New("invitation not found")
 // this error instead of creating a duplicate team_members row.
 var ErrInvitationNotUsable = errors.New("invitation is no longer valid")
 
+// ErrUserDisabled is returned when a password reset / invitation acceptance or
+// an admin reset-token request targets a disabled user account. Disabled users
+// must be explicitly re-enabled by an admin rather than silently reactivated
+// through a token. Handlers map it to 409 Conflict.
+var ErrUserDisabled = errors.New("user account is disabled")
+
 // ErrLastTeamOwner is returned when a role update or membership removal would
 // leave a team with no active owner. The handler maps it to 409 Conflict so
 // the admin promotes another owner before demoting or removing the last one.

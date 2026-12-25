@@ -146,7 +146,7 @@ func TestMemberAccountChangePasswordRevokesOwnSessionsOnly(t *testing.T) {
 	ctx.Request.Header.SetCookie(MemberSessionCookieName, encodeMemberToken("user-1", "u1-random-1"))
 	postJSON(ctx, map[string]string{
 		"current_password": "OldPass123",
-		"new_password":     "NewPass456",
+		"new_password":     "NewPass4567!",
 	})
 	h.changePassword(ctx)
 
@@ -161,7 +161,7 @@ func TestMemberAccountChangePasswordRevokesOwnSessionsOnly(t *testing.T) {
 	if ok, err := user.VerifyPassword("OldPass123"); err != nil || ok {
 		t.Fatalf("old password must stop working, got ok=%v err=%v", ok, err)
 	}
-	if ok, err := user.VerifyPassword("NewPass456"); err != nil || !ok {
+	if ok, err := user.VerifyPassword("NewPass4567!"); err != nil || !ok {
 		t.Fatalf("new password must verify, got ok=%v err=%v", ok, err)
 	}
 
@@ -189,7 +189,7 @@ func TestMemberAccountChangePasswordRejectsWrongCurrentPassword(t *testing.T) {
 	ctx := memberAccountCtx("user-1")
 	postJSON(ctx, map[string]string{
 		"current_password": "WrongPassword",
-		"new_password":     "NewPass456",
+		"new_password":     "NewPass4567!",
 	})
 	h.changePassword(ctx)
 
@@ -211,10 +211,13 @@ func TestMemberAccountChangePasswordValidation(t *testing.T) {
 
 	h := NewMemberAccountHandler(store)
 	cases := []map[string]string{
-		{"current_password": "", "new_password": "NewPass456"},
+		{"current_password": "", "new_password": "NewPass4567!"},
 		{"current_password": "OldPass123", "new_password": ""},
 		{"current_password": "OldPass123", "new_password": "short"},
 		{"current_password": "OldPass123", "new_password": "        "},
+		{"current_password": "OldPass123", "new_password": "abcd1234"},
+		{"current_password": "OldPass123", "new_password": "lowercase12!"},
+		{"current_password": "OldPass123", "new_password": "NoSpecialChars1"},
 	}
 	for _, body := range cases {
 		ctx := memberAccountCtx("user-1")
@@ -236,7 +239,7 @@ func TestMemberAccountChangePasswordRequiresSession(t *testing.T) {
 	store := newFakeMemberConfigStore()
 	h := NewMemberAccountHandler(store)
 	ctx := memberAccountCtx("")
-	postJSON(ctx, map[string]string{"current_password": "x", "new_password": "NewPass456"})
+	postJSON(ctx, map[string]string{"current_password": "x", "new_password": "NewPass4567!"})
 	h.changePassword(ctx)
 	if ctx.Response.StatusCode() != fasthttp.StatusUnauthorized {
 		t.Fatalf("want 401, got %d", ctx.Response.StatusCode())

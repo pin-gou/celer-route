@@ -1,5 +1,5 @@
 import { KnownProvidersNames } from "@/lib/constants/logs";
-import { isRedacted } from "@/lib/utils/validation";
+import { getPasswordPolicyFailureKeys, isRedacted, type PasswordPolicyFailureKey } from "@/lib/utils/validation";
 import { z } from "zod";
 import i18n from "@/lib/i18n/config";
 
@@ -1698,19 +1698,39 @@ export const budgetOverrideFormSchema = z
 		path: ["cycles"],
 	});
 
-// Invitation accept form schema (/invite/$token).
-// Password must be at least 8 characters and mix letters with digits; the
-// backend only rejects empty passwords, so the strength rule is a UI guardrail
-// that keeps reset-password and first-time-accept consistent.
+// Shared password-policy copy mapping for member-facing forms. The rule set
+// itself lives in getPasswordPolicyFailureKeys (same 12+ / upper / lower /
+// digit / special baseline the Go backend enforces via
+// framework/auth.GetPasswordPolicyFailures), so UI and backend never drift.
+const PASSWORD_POLICY_FAILURE_SUFFIX: Record<PasswordPolicyFailureKey, string> = {
+	tooShort: "TooShort",
+	uppercase: "RequiresUppercase",
+	lowercase: "RequiresLowercase",
+	number: "RequiresNumber",
+	special: "RequiresSpecial",
+};
+
+function passwordPolicyIssueMessage(password: string, namespace: "inviteAccept" | "memberSettings"): string {
+	const firstFailure = getPasswordPolicyFailureKeys(password, false)[0];
+	if (!firstFailure) return "";
+	const prefix = namespace === "inviteAccept" ? "password" : "newPassword";
+	return t(`governance-ui:${namespace}.errors.${prefix}${PASSWORD_POLICY_FAILURE_SUFFIX[firstFailure]}`);
+}
+
+// Invitation accept form schema (/invite/$token), also used for admin-issued
+// password reset links. The backend enforces the same policy before hashing.
 export const inviteAcceptFormSchema = z
 	.object({
 		display_name: z.string().trim().max(100, t("governance-ui:inviteAccept.errors.displayNameTooLong")).optional(),
 		password: z
 			.string()
 			.min(1, t("governance-ui:inviteAccept.errors.passwordRequired"))
-			.min(8, t("governance-ui:inviteAccept.errors.passwordTooShort"))
-			.refine((value) => /[A-Za-z]/.test(value) && /\d/.test(value), {
-				message: t("governance-ui:inviteAccept.errors.passwordWeak"),
+			.superRefine((value, ctx) => {
+				if (value === "") return;
+				const message = passwordPolicyIssueMessage(value, "inviteAccept");
+				if (message) {
+					ctx.addIssue({ code: "custom", message });
+				}
 			}),
 		confirm_password: z.string().min(1, t("governance-ui:inviteAccept.errors.confirmPasswordRequired")),
 	})
@@ -1739,9 +1759,12 @@ export const memberPasswordFormSchema = z
 		new_password: z
 			.string()
 			.min(1, t("governance-ui:memberSettings.errors.newPasswordRequired"))
-			.min(8, t("governance-ui:memberSettings.errors.newPasswordTooShort"))
-			.refine((value) => /[A-Za-z]/.test(value) && /\d/.test(value), {
-				message: t("governance-ui:memberSettings.errors.newPasswordWeak"),
+			.superRefine((value, ctx) => {
+				if (value === "") return;
+				const message = passwordPolicyIssueMessage(value, "memberSettings");
+				if (message) {
+					ctx.addIssue({ code: "custom", message });
+				}
 			}),
 		confirm_password: z.string().min(1, t("governance-ui:memberSettings.errors.confirmPasswordRequired")),
 	})

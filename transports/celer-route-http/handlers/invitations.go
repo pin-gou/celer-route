@@ -10,6 +10,7 @@ import (
 	"github.com/fasthttp/router"
 	"github.com/google/uuid"
 	"github.com/pin-gou/celer-route/core/schemas"
+	"github.com/pin-gou/celer-route/framework/auth"
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/pin-gou/celer-route/framework/encrypt"
@@ -598,6 +599,13 @@ func (h *InvitationHandler) acceptInvitation(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "password is required")
 		return
 	}
+	// Members share the exact admin password baseline (12+ chars with upper,
+	// lower, digit, special). Enforce it before bcrypt hashing so weak
+	// passwords never reach the store, regardless of what the UI allowed.
+	if failures := auth.GetPasswordPolicyFailures(payload.Password); len(failures) > 0 {
+		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("password must include %s", strings.Join(failures, ", ")))
+		return
+	}
 	passwordHash, err := encrypt.Hash(payload.Password)
 	if err != nil {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to hash password: %v", err))
@@ -620,6 +628,8 @@ func (h *InvitationHandler) acceptInvitation(ctx *fasthttp.RequestCtx) {
 		case errors.Is(err, configstore.ErrInvitationNotFound),
 			errors.Is(err, configstore.ErrInvitationNotUsable):
 			SendError(ctx, fasthttp.StatusGone, "Invitation is no longer valid")
+		case errors.Is(err, configstore.ErrUserDisabled):
+			SendError(ctx, fasthttp.StatusConflict, "User account is disabled; ask an administrator to re-enable the account before accepting a password reset")
 		default:
 			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to accept invitation: %v", err))
 		}

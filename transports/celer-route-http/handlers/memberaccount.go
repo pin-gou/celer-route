@@ -9,15 +9,13 @@ import (
 
 	"github.com/fasthttp/router"
 	"github.com/pin-gou/celer-route/core/schemas"
+	"github.com/pin-gou/celer-route/framework/auth"
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
 )
 
-const (
-	memberDisplayNameMaxRunes = 100
-	memberPasswordMinLength   = 8
-)
+const memberDisplayNameMaxRunes = 100
 
 // MemberAccountHandler exposes member self-service account endpoints:
 // updating the profile display name, changing the password, and signing out
@@ -134,8 +132,8 @@ func (h *MemberAccountHandler) changePassword(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "new_password is required")
 		return
 	}
-	if utf8.RuneCountInString(payload.NewPassword) < memberPasswordMinLength {
-		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("new_password must be at least %d characters", memberPasswordMinLength))
+	if failures := auth.GetPasswordPolicyFailures(payload.NewPassword); len(failures) > 0 {
+		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("new_password must include %s", strings.Join(failures, ", ")))
 		return
 	}
 

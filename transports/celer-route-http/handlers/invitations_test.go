@@ -227,6 +227,9 @@ func (f *fakeInvitationStore) AcceptInvitationTx(ctx context.Context, in configs
 	}
 
 	user, exists := f.usersByMail[strings.ToLower(inv.Email)]
+	if exists && user.Status == tables.UserStatusDisabled {
+		return nil, configstore.ErrUserDisabled
+	}
 	if !exists {
 		user = &tables.TableUser{
 			ID:          "u-new-" + in.Token[:4],
@@ -326,7 +329,7 @@ func TestAcceptInvitationRollsBackWhenMembershipWriteFails(t *testing.T) {
 
 	h := &InvitationHandler{store: store}
 	ctx := acceptCtx("tok-rollback", map[string]any{
-		"password": "correct-horse-battery",
+		"password": "Correct-Horse-Battery1!",
 	})
 	h.acceptInvitation(ctx)
 
@@ -355,7 +358,7 @@ func TestAcceptInvitationRollsBackWhenInvitationBurnFails(t *testing.T) {
 	store.failOnInv = true
 
 	h := &InvitationHandler{store: store}
-	ctx := acceptCtx("tok-burnfail", map[string]any{"password": "correct-horse-battery"})
+	ctx := acceptCtx("tok-burnfail", map[string]any{"password": "Correct-Horse-Battery1!"})
 	h.acceptInvitation(ctx)
 
 	if ctx.Response.StatusCode() != fasthttp.StatusInternalServerError {
@@ -377,7 +380,7 @@ func TestAcceptInvitationHappyPath(t *testing.T) {
 
 	h := &InvitationHandler{store: store}
 	ctx := acceptCtx("tok-ok", map[string]any{
-		"password":     "correct-horse-battery",
+		"password":     "Correct-Horse-Battery1!",
 		"display_name": "Carol",
 	})
 	h.acceptInvitation(ctx)
@@ -412,7 +415,7 @@ func TestAcceptInvitationRejectsExpiredToken(t *testing.T) {
 	store.seedInvitation(inv)
 
 	h := &InvitationHandler{store: store}
-	ctx := acceptCtx("tok-expired", map[string]any{"password": "correct-horse-battery"})
+	ctx := acceptCtx("tok-expired", map[string]any{"password": "Correct-Horse-Battery1!"})
 	h.acceptInvitation(ctx)
 
 	if ctx.Response.StatusCode() != fasthttp.StatusGone {
@@ -447,7 +450,7 @@ func TestAcceptInvitationRequiresPassword(t *testing.T) {
 func TestAcceptInvitationUnknownToken(t *testing.T) {
 	store := newFakeInvitationStore()
 	h := &InvitationHandler{store: store}
-	ctx := acceptCtx("tok-never-existed", map[string]any{"password": "correct-horse-battery"})
+	ctx := acceptCtx("tok-never-existed", map[string]any{"password": "Correct-Horse-Battery1!"})
 	h.acceptInvitation(ctx)
 
 	if ctx.Response.StatusCode() != fasthttp.StatusGone {
@@ -627,7 +630,7 @@ func TestAcceptInvitationExistingActiveUserResetsPassword(t *testing.T) {
 
 	h := &InvitationHandler{store: store}
 	ctx := acceptCtx("tok-reset", map[string]any{
-		"password":     "new-password-123",
+		"password":     "StrongPassword1!",
 		"display_name": "Ignored Name",
 	})
 	h.acceptInvitation(ctx)
@@ -645,7 +648,7 @@ func TestAcceptInvitationExistingActiveUserResetsPassword(t *testing.T) {
 	if u.PasswordHash == nil {
 		t.Fatalf("password hash was not updated")
 	}
-	if ok, err := encrypt.CompareHash(*u.PasswordHash, "new-password-123"); err != nil || !ok {
+	if ok, err := encrypt.CompareHash(*u.PasswordHash, "StrongPassword1!"); err != nil || !ok {
 		t.Fatalf("new password hash does not match new password (ok=%v err=%v)", ok, err)
 	}
 	if ok, _ := encrypt.CompareHash(*u.PasswordHash, "old-password"); ok {
@@ -957,7 +960,7 @@ func TestAcceptInvitationPersistsOwnerRole(t *testing.T) {
 	store.seedInvitation(inv)
 
 	h := &InvitationHandler{store: store}
-	ctx := acceptCtx("tok-owner-accept", map[string]any{"password": "correct-horse-battery"})
+	ctx := acceptCtx("tok-owner-accept", map[string]any{"password": "Correct-Horse-Battery1!"})
 	h.acceptInvitation(ctx)
 
 	if ctx.Response.StatusCode() != fasthttp.StatusCreated {
@@ -1426,5 +1429,86 @@ func TestDeclineInvitationUnknownTokenGone(t *testing.T) {
 	h.declineInvitation(ctx)
 	if ctx.Response.StatusCode() != fasthttp.StatusGone {
 		t.Fatalf("want 410, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+}
+
+// TestAcceptInvitationEnforcesAdminPasswordPolicy pins that the public accept
+// endpoint (used for both first-time invitation acceptance and admin-issued
+// password reset tokens) rejects weak passwords with 400 and never writes.
+func TestAcceptInvitationEnforcesAdminPasswordPolicy(t *testing.T) {
+	weak := []string{
+		"a",
+		"abcd1234",
+		"lowercase12!",
+		"NoSpecialChars1",
+		"UPPERCASE123!",
+		"NoDigitsHere!",
+	}
+	for _, password := range weak {
+		store := newFakeInvitationStore()
+		store.seedInvitation(usableInvitation("tok-weak", "team-7", "weak@example.com"))
+
+		h := &InvitationHandler{store: store}
+		ctx := acceptCtx("tok-weak", map[string]any{"password": password})
+		h.acceptInvitation(ctx)
+
+		if ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
+			t.Fatalf("password %q: want 400, got %d (body=%s)", password, ctx.Response.StatusCode(), ctx.Response.Body())
+		}
+		if store.called("AcceptInvitationTx") {
+			t.Fatalf("password %q: weak password must not reach the store", password)
+		}
+		if inv := store.invitationByToken("tok-weak"); inv == nil || inv.Status != tables.InvitationStatusPending {
+			t.Fatalf("password %q: invitation must stay pending, got %+v", password, inv)
+		}
+	}
+
+	store := newFakeInvitationStore()
+	store.seedInvitation(usableInvitation("tok-strong", "team-7", "strong@example.com"))
+	h := &InvitationHandler{store: store}
+	ctx := acceptCtx("tok-strong", map[string]any{"password": "StrongPassword1!"})
+	h.acceptInvitation(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusCreated {
+		t.Fatalf("strong password: want 201, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if inv := store.invitationByToken("tok-strong"); inv == nil || inv.Status != tables.InvitationStatusAccepted {
+		t.Fatalf("strong password: invitation should be accepted, got %+v", inv)
+	}
+}
+
+// TestAcceptInvitationRejectsDisabledUserWith409 pins that a reset token or
+// invitation cannot silently reactivate a disabled account: the handler maps
+// ErrUserDisabled to 409 Conflict and leaves the account disabled and the
+// invitation unburned.
+func TestAcceptInvitationRejectsDisabledUserWith409(t *testing.T) {
+	store := newFakeInvitationStore()
+	oldHash := "$2a$10$disabledoldhashvalue"
+	user := &tables.TableUser{
+		ID:           "user-disabled",
+		Email:        "disabled@example.com",
+		DisplayName:  "Disabled User",
+		PasswordHash: &oldHash,
+		Status:       tables.UserStatusDisabled,
+		Role:         tables.UserRoleMember,
+	}
+	store.seedUser(user)
+	store.seedInvitation(usableInvitation("tok-disabled", "team-7", "disabled@example.com"))
+
+	h := &InvitationHandler{store: store}
+	ctx := acceptCtx("tok-disabled", map[string]any{"password": "StrongPassword1!"})
+	h.acceptInvitation(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusConflict {
+		t.Fatalf("want 409, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	got := store.userByID("user-disabled")
+	if got.Status != tables.UserStatusDisabled {
+		t.Fatalf("disabled user must stay disabled, got %q", got.Status)
+	}
+	if got.PasswordHash == nil || *got.PasswordHash != oldHash {
+		t.Fatalf("disabled user password hash must stay unchanged")
+	}
+	if inv := store.invitationByToken("tok-disabled"); inv == nil || inv.Status != tables.InvitationStatusPending {
+		t.Fatalf("invitation must stay pending, got %+v", inv)
 	}
 }

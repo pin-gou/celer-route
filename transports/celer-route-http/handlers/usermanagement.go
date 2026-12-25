@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -201,6 +202,7 @@ func (h *UserManagementHandler) updateUser(ctx *fasthttp.RequestCtx) {
 			return
 		}
 	}
+	wasDisabled := user.Status == tables.UserStatusDisabled
 	if payload.Status != nil {
 		switch *payload.Status {
 		case tables.UserStatusPending, tables.UserStatusActive, tables.UserStatusDisabled:
@@ -211,9 +213,32 @@ func (h *UserManagementHandler) updateUser(ctx *fasthttp.RequestCtx) {
 		}
 	}
 	user.UpdatedAt = time.Now().UTC()
-	if err := h.store.UpdateUser(ctx, user); err != nil {
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to update user: %v", err))
-		return
+	// Flipping status to disabled uses the same atomic path as the disable
+	// endpoint so the status flip and member-session revocation land together.
+	if payload.Status != nil && *payload.Status == tables.UserStatusDisabled {
+		if err := h.store.DisableUserAndRevokeSessions(ctx, user); err != nil {
+			if errors.Is(err, configstore.ErrNotFound) {
+				SendError(ctx, fasthttp.StatusNotFound, "User not found")
+				return
+			}
+			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to disable user: %v", err))
+			return
+		}
+	} else {
+		if err := h.store.UpdateUser(ctx, user); err != nil {
+			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to update user: %v", err))
+			return
+		}
+		// Re-enabling must never resurrect old cookies. Disabling already
+		// deletes member sessions, but accounts disabled before that fix (or
+		// by another path) could still carry legacy rows — sweep them again
+		// when flipping disabled -> active.
+		if wasDisabled && payload.Status != nil && *payload.Status == tables.UserStatusActive {
+			if err := h.store.DeleteMemberSessionsByUserID(ctx, user.ID); err != nil {
+				SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to revoke member sessions: %v", err))
+				return
+			}
+		}
 	}
 	SendJSON(ctx, map[string]any{"user": memberUserView(user)})
 }
@@ -241,7 +266,14 @@ func (h *UserManagementHandler) disableUser(ctx *fasthttp.RequestCtx) {
 	}
 	user.Status = tables.UserStatusDisabled
 	user.UpdatedAt = time.Now().UTC()
-	if err := h.store.UpdateUser(ctx, user); err != nil {
+	// Status flip and member-session revocation are one atomic transaction:
+	// disabling must invalidate existing member cookies immediately, and
+	// re-enabling later must not resurrect them (the rows are already gone).
+	if err := h.store.DisableUserAndRevokeSessions(ctx, user); err != nil {
+		if errors.Is(err, configstore.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusNotFound, "User not found")
+			return
+		}
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to disable user: %v", err))
 		return
 	}
@@ -288,6 +320,10 @@ func (h *UserManagementHandler) resetPasswordToken(ctx *fasthttp.RequestCtx) {
 	}
 	if user == nil {
 		SendError(ctx, fasthttp.StatusNotFound, "User not found")
+		return
+	}
+	if user.Status == tables.UserStatusDisabled {
+		SendError(ctx, fasthttp.StatusConflict, "User account is disabled; re-enable the user before issuing a password reset token")
 		return
 	}
 	payload := struct {

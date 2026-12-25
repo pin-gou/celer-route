@@ -371,30 +371,30 @@
 
 ### Phase 5：成员密码策略对齐与重置/停用的会话撤销（P1 · S4 + K2）
 
-- [ ] 5.1 **red before green**：先补/改失败测试并确认按预期失败：
+- [x] 5.1 **red before green**：先补/改失败测试并确认按预期失败：
   - `transports/celer-route-http/handlers/invitations_test.go`：邀请接受/重置密码令牌接受提交弱密码（如 `"a"`、8 位字母+数字）返回 400 且不创建/不更新用户；符合 `GetPasswordPolicyFailures`（12 位 + 大写 + 小写 + 数字 + 特殊字符）的密码接受成功；
   - `transports/celer-route-http/handlers/memberaccount_test.go`：成员自助改密弱密码（含原 8 位混编）返回 400、强密码成功且撤销该用户 member 会话（既有测试保持）；
   - 重置接受事务：已有 active 用户通过重置令牌接受新密码时，既有 member 会话在事务内被删除（旧 cookie 后续请求 401），admin 会话与其他用户的 member 会话不受影响；重置令牌对 `status=disabled` 用户返回 409 且用户保持 disabled、密码/成员关系/邀请状态不被静默改写；
   - `transports/celer-route-http/handlers/usermanagement_test.go`（无则作为新测试文件补入）：`disableUser` 删除该用户 member 会话（旧 cookie 失效）；重新启用用户后旧 cookie 仍失效（不复活）；`updateUser` 将状态改为 `disabled` 同样撤销 member 会话；`resetPasswordToken` 对 disabled 用户返回 409 不创建邀请；
   - `framework/configstore` 测试：`AcceptInvitationTx` 撤销仅目标用户的 `kind=member` 会话、保留 admin 会话与其他用户会话；disabled 用户返回新 sentinel error 且事务无副作用（邀请未被消耗/标记 accepted）；停用用户事务同时删除会话。
-- [ ] 5.2 后端密码策略：
+- [x] 5.2 后端密码策略：
   - `transports/celer-route-http/handlers/invitations.go` `acceptInvitation`：在 hash 前调用 `auth.GetPasswordPolicyFailures(payload.Password)`，非空返回 400（错误消息列出可读策略失败项或统一可本地化消息，含下一步提示）；保留空密码校验与 token 事务校验；
   - `transports/celer-route-http/handlers/memberaccount.go` `changePassword`：移除 `memberPasswordMinLength=8` 的单独最小长度限制，改用 `auth.GetPasswordPolicyFailures(payload.NewPassword)` 返回 400；保留当前密码校验、会话撤销顺序（先删 session 再存 hash，失败安全语义保持）；
   - 复用 `framework/auth.GetPasswordPolicyFailures`（不另建第二套校验）。
-- [ ] 5.3 后端会话/账号生命周期：
+- [x] 5.3 后端会话/账号生命周期：
   - `framework/configstore/rdb.go` `AcceptInvitationTx`：解析已有用户时若 `user.Status == tables.UserStatusDisabled`，返回新 sentinel error（如 `ErrUserDisabled`，在 `framework/configstore/errors.go` 定义并映射/处理），不修改用户/成员/邀请；对新建/pending/active 用户按现状设置 hash、active、成员关系、burn token 后，在同一事务内删除该用户既有 `kind=member` 会话（复用/抽取 `deleteMemberSessionsByUserIDTx` 逻辑，与 `DeleteMemberSessionsByUserID` 一致；不删 admin 行、不触碰 user_id NULL 旧行）；
   - `framework/configstore` 增加/扩展原子停用方法（如 `DisableUserAndRevokeSessions(ctx, userID, now)`，更新 status=disabled 与删除该用户 member 会话在同一事务；若扩展 `ConfigStore` 接口需同步所有实现/测试 fake）；`transports/celer-route-http/handlers/usermanagement.go`：
     - `disableUser` 使用原子方法（disabled 状态与撤销会话一起成功/失败）；
     - `updateUser` 当 `payload.Status` 设置为 `disabled` 时同样撤销 member 会话（与 disable 语义一致）；状态设为 active（重新启用）不改/不恢复旧会话；
     - `resetPasswordToken` 对 `user.Status == tables.UserStatusDisabled` 返回 409 并说明需先重新启用用户，不创建邀请；
   - handlers 映射 `configstore.ErrUserDisabled`（在 acceptInvitation 等路径）为 409 可读消息；不新增迁移。
-- [ ] 5.4 UI 密码策略与行内错误：
+- [x] 5.4 UI 密码策略与行内错误：
   - `ui/lib/utils/validation.ts` 复用 `getPasswordPolicyFailures`（已存在 12 位+四类字符），为 zod 提供统一校验 helper/文案键（不重复实现规则）；
   - `ui/lib/types/schemas.ts`：`inviteAcceptFormSchema.password` 与 `memberPasswordFormSchema.new_password` 升级为 12 位 + 大写 + 小写 + 数字 + 特殊字符（复用共享校验规则与本地化错误消息）；保留 confirm 匹配校验、行内错误路径；注释更新（不再写「backend only rejects empty」）；
   - `ui/app/invite/$token/views/invitationAcceptView.tsx`、`ui/app/member/settings/views/memberSettingsView.tsx`：更新密码提示文案/行内错误展示（覆盖重置密码同一 `/invite/$token` 页面）；保留既有 testid，新增密码策略错误 testid（如 `invite-password-error`、`member-settings-password-error`）；
   - `ui/locales/en/governance-ui.json`、`zh-CN/governance-ui.json`：更新 inviteAccept/memberSettings 密码策略提示与错误文案（en/zh 键集一致；token 语境注意「令牌/词元」）。
-- [ ] 5.5 vitest：更新 `ui/src/__tests__/components/invitationAcceptView.test.tsx`、`ui/src/__tests__/components/memberPortal/memberSettingsView.test.tsx`（及受影响测试）：弱密码（8 位混编、缺大写/特殊等）显示行内错误且不提交；强密码提交成功；重置/邀请页面提示 12 位策略与后端一致；既有测试更新不删有效覆盖。
-- [ ] 5.6 **provider-harness 豁免说明**：仅 admin/member 端点、framework auth/configstore、UI，无 provider wire 改动（若发现需要 wire 变更则重审）。
+- [x] 5.5 vitest：更新 `ui/src/__tests__/components/invitationAcceptView.test.tsx`、`ui/src/__tests__/components/memberPortal/memberSettingsView.test.tsx`（及受影响测试）：弱密码（8 位混编、缺大写/特殊等）显示行内错误且不提交；强密码提交成功；重置/邀请页面提示 12 位策略与后端一致；既有测试更新不删有效覆盖。
+- [x] 5.6 **provider-harness 豁免说明**：仅 admin/member 端点、framework auth/configstore、UI，无 provider wire 改动（若发现需要 wire 变更则重审）。
 
 **涉及文件**：
 - `transports/celer-route-http/handlers/invitations.go`、`invitations_test.go`

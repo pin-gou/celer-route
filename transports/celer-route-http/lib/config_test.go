@@ -1283,6 +1283,10 @@ func (m *MockConfigStore) UpdateUserLastLoginAt(ctx context.Context, id string, 
 	return nil
 }
 
+func (m *MockConfigStore) DisableUserAndRevokeSessions(ctx context.Context, user *tables.TableUser) error {
+	return nil
+}
+
 func (m *MockConfigStore) DeleteUser(ctx context.Context, id string) error {
 	return nil
 }

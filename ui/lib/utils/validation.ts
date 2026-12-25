@@ -192,18 +192,31 @@ export function isRedacted(value: string): boolean {
 	return false;
 }
 
-const PASSWORD_REQUIREMENTS = [
-	{ label: "at least 12 characters", test: (password: string) => password.length >= 12 },
-	{ label: "one uppercase letter", test: (password: string) => /[A-Z]/.test(password) },
-	{ label: "one lowercase letter", test: (password: string) => /[a-z]/.test(password) },
-	{ label: "one number", test: (password: string) => /\d/.test(password) },
-	{ label: "one special character", test: (password: string) => /[^A-Za-z0-9]/.test(password) },
+export type PasswordPolicyFailureKey = "tooShort" | "uppercase" | "lowercase" | "number" | "special";
+
+const PASSWORD_REQUIREMENTS: Array<{ label: string; key: PasswordPolicyFailureKey; test: (password: string) => boolean }> = [
+	{ label: "at least 12 characters", key: "tooShort", test: (password) => password.length >= 12 },
+	{ label: "one uppercase letter", key: "uppercase", test: (password) => /[A-Z]/.test(password) },
+	{ label: "one lowercase letter", key: "lowercase", test: (password) => /[a-z]/.test(password) },
+	{ label: "one number", key: "number", test: (password) => /\d/.test(password) },
+	{ label: "one special character", key: "special", test: (password) => /[^A-Za-z0-9]/.test(password) },
 ];
 
 /**
- * Returns the password-policy requirements that are not satisfied.
+ * Returns the password-policy requirements that are not satisfied, as stable
+ * keys so callers (zod schemas / UI) can map each failure to localized copy
+ * without duplicating the rule set. Mirrors framework/auth.GetPasswordPolicyFailures.
  * Existing credentials are skipped only when the caller explicitly confirms
  * that the password field has not been edited.
+ */
+export function getPasswordPolicyFailureKeys(password?: string, isUnchanged = false): PasswordPolicyFailureKey[] {
+	if (!password || isUnchanged) return [];
+	return PASSWORD_REQUIREMENTS.filter((requirement) => !requirement.test(password)).map((requirement) => requirement.key);
+}
+
+/**
+ * Returns the password-policy requirements that are not satisfied as the
+ * canonical English labels shared with framework/auth.GetPasswordPolicyFailures.
  */
 export function getPasswordPolicyFailures(password?: string, isUnchanged = false): string[] {
 	if (!password || isUnchanged) return [];

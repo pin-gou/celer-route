@@ -22,6 +22,7 @@ func newPhase2TestStore(t *testing.T) *RDBConfigStore {
 		&tables.TableTeamMember{},
 		&tables.TableInvitation{},
 		&tables.TableKeyRequest{},
+		&tables.SessionsTable{},
 	))
 	return store
 }

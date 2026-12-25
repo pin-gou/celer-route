@@ -30,6 +30,9 @@ type fakeMemberConfigStore struct {
 	sessions    map[string]*tables.SessionsTable // keyed by random half of encoded token
 	teams       map[string]*tables.TableTeam
 	memberships []tables.TableTeamMember
+	invitations []*tables.TableInvitation
+
+	disableRevokeCalls int
 }
 
 func newFakeMemberConfigStore() *fakeMemberConfigStore {
@@ -112,6 +115,38 @@ func (f *fakeMemberConfigStore) DeleteMemberSessionsByUserID(_ context.Context, 
 			delete(f.sessions, token)
 		}
 	}
+	return nil
+}
+
+func (f *fakeMemberConfigStore) DisableUserAndRevokeSessions(_ context.Context, user *tables.TableUser) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if user == nil {
+		return errors.New("user is required")
+	}
+	if err := user.BeforeSave(nil); err != nil {
+		return err
+	}
+	user.Status = tables.UserStatusDisabled
+	f.users[strings.ToLower(user.Email)] = user
+	f.usersByID[user.ID] = user
+	for token, s := range f.sessions {
+		if s.Kind == tables.SessionKindMember && s.UserID != nil && *s.UserID == user.ID {
+			delete(f.sessions, token)
+		}
+	}
+	f.disableRevokeCalls++
+	return nil
+}
+
+func (f *fakeMemberConfigStore) CreateInvitation(_ context.Context, inv *tables.TableInvitation) error {
+	if err := inv.BeforeSave(nil); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cp := *inv
+	f.invitations = append(f.invitations, &cp)
 	return nil
 }
 

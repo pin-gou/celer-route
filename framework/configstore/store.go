@@ -530,6 +530,11 @@ type ConfigStore interface {
 	// UpdateUserLastLoginAt is a targeted column update so the session
 	// middleware doesn't need to read-modify-write the entire user row.
 	UpdateUserLastLoginAt(ctx context.Context, id string, at time.Time) error
+	// DisableUserAndRevokeSessions saves the supplied user row (status=disabled)
+	// and deletes that user's member-kind sessions in one transaction. Used by
+	// both the disable endpoint and the status=disabled update path so the
+	// status flip and session revocation cannot diverge.
+	DisableUserAndRevokeSessions(ctx context.Context, user *tables.TableUser) error
 	DeleteUser(ctx context.Context, id string) error
 
 	// Team-member CRUD (Phase 1).
@@ -590,7 +595,10 @@ type ConfigStore interface {
 	// a still-pending invitation that a retry would double-apply.
 	//
 	// Returns ErrInvitationNotFound / ErrInvitationNotUsable (both map to 410
-	// Gone at the handler layer) when the token is unknown or already spent.
+	// Gone at the handler layer) when the token is unknown or already spent,
+	// and ErrUserDisabled (409 Conflict) when the email belongs to a disabled
+	// account. Existing member sessions for the user are revoked inside the
+	// same transaction.
 	AcceptInvitationTx(ctx context.Context, in AcceptInvitationInput) (*AcceptInvitationOutput, error)
 	// RotateInvitationToken re-issues a pending invitation link atomically:
 	// rotates the token, resets expires_at to now+DefaultInvitationTTL, keeps

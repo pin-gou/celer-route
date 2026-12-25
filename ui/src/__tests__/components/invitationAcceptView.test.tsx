@@ -129,8 +129,8 @@ describe("InvitationAcceptView", () => {
 	it("shows inline validation error when passwords do not match", async () => {
 		mocks.queryState.data = pendingInvitation;
 		render(<InvitationAcceptView token="tok-1" />);
-		fireEvent.change(screen.getByTestId("invite-accept-password"), { target: { value: "Password123" } });
-		fireEvent.change(screen.getByTestId("invite-accept-confirm-password"), { target: { value: "Password124" } });
+		fireEvent.change(screen.getByTestId("invite-accept-password"), { target: { value: "StrongPassword1!" } });
+		fireEvent.change(screen.getByTestId("invite-accept-confirm-password"), { target: { value: "StrongPassword2!" } });
 		fireEvent.click(screen.getByTestId("invite-accept-submit"));
 		await waitFor(() => {
 			const message = screen.getByTestId("invite-accept-confirm-password-error").textContent ?? "";
@@ -175,17 +175,44 @@ describe("InvitationAcceptView", () => {
 		});
 		render(<InvitationAcceptView token="tok-1" />);
 		fireEvent.change(screen.getByTestId("invite-accept-display-name"), { target: { value: "New Member" } });
-		fireEvent.change(screen.getByTestId("invite-accept-password"), { target: { value: "Password123" } });
-		fireEvent.change(screen.getByTestId("invite-accept-confirm-password"), { target: { value: "Password123" } });
+		fireEvent.change(screen.getByTestId("invite-accept-password"), { target: { value: "StrongPassword1!" } });
+		fireEvent.change(screen.getByTestId("invite-accept-confirm-password"), { target: { value: "StrongPassword1!" } });
 		fireEvent.click(screen.getByTestId("invite-accept-submit"));
 		await waitFor(() => {
 			expect(screen.getByTestId("invite-accept-success")).toBeTruthy();
 		});
 		expect(mocks.accept).toHaveBeenCalledWith({
 			token: "tok-1",
-			body: { password: "Password123", display_name: "New Member" },
+			body: { password: "StrongPassword1!", display_name: "New Member" },
 		});
 		expect(screen.getByTestId("invite-accept-success").textContent).toContain("inviteAccept.successDescWithEmail");
 		expect(screen.getByTestId("invite-accept-go-member")).toBeTruthy();
+	});
+	it("shows an inline policy error for an 8-character mixed password and does not submit", async () => {
+		mocks.queryState.data = pendingInvitation;
+		render(<InvitationAcceptView token="tok-1" />);
+		fireEvent.change(screen.getByTestId("invite-accept-password"), { target: { value: "Pass1234" } });
+		fireEvent.change(screen.getByTestId("invite-accept-confirm-password"), { target: { value: "Pass1234" } });
+		fireEvent.click(screen.getByTestId("invite-accept-submit"));
+		await waitFor(() => {
+			const message = screen.getByTestId("invite-accept-password-error").textContent ?? "";
+			expect(message.length).toBeGreaterThan(0);
+			expect(message).not.toContain("inviteAccept.");
+		});
+		expect(mocks.accept).not.toHaveBeenCalled();
+	});
+
+	it("shows an inline policy error when the password lacks an uppercase letter or special character", async () => {
+		mocks.queryState.data = pendingInvitation;
+		render(<InvitationAcceptView token="tok-1" />);
+		fireEvent.change(screen.getByTestId("invite-accept-password"), { target: { value: "lowercase12!" } });
+		fireEvent.change(screen.getByTestId("invite-accept-confirm-password"), { target: { value: "lowercase12!" } });
+		fireEvent.click(screen.getByTestId("invite-accept-submit"));
+		await waitFor(() => {
+			const message = screen.getByTestId("invite-accept-password-error").textContent ?? "";
+			expect(message.length).toBeGreaterThan(0);
+			expect(message).not.toContain("inviteAccept.");
+		});
+		expect(mocks.accept).not.toHaveBeenCalled();
 	});
 });

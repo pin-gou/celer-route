@@ -6443,10 +6443,18 @@ func (s *RDBConfigStore) DeleteSession(ctx context.Context, token string) error 
 // sessions.user_id existed (user_id NULL) cannot be matched here — they are
 // left to expire naturally within the 30-day session lifetime.
 func (s *RDBConfigStore) DeleteMemberSessionsByUserID(ctx context.Context, userID string) error {
+	return deleteMemberSessionsByUserIDTx(s.DB().WithContext(ctx), userID)
+}
+
+// deleteMemberSessionsByUserIDTx is the transaction-scoped core of
+// DeleteMemberSessionsByUserID. Every revocation path (password change,
+// sign-out-all, reset acceptance, user disable) funnels through this filter
+// so admin sessions, other users, and legacy user_id NULL rows stay intact.
+func deleteMemberSessionsByUserIDTx(tx *gorm.DB, userID string) error {
 	if userID == "" {
 		return nil
 	}
-	return s.DB().WithContext(ctx).
+	return tx.
 		Where("kind = ? AND user_id = ?", tables.SessionKindMember, userID).
 		Delete(&tables.SessionsTable{}).Error
 }
@@ -6537,6 +6545,26 @@ func (s *RDBConfigStore) CreateUser(ctx context.Context, user *tables.TableUser)
 // single call without a per-column method.
 func (s *RDBConfigStore) UpdateUser(ctx context.Context, user *tables.TableUser) error {
 	return s.DB().WithContext(ctx).Save(user).Error
+}
+
+// DisableUserAndRevokeSessions saves the user row (status=disabled) and
+// deletes that user's member-kind sessions in one transaction. Admin sessions,
+// other users' sessions, and legacy member rows with user_id NULL are left
+// untouched. Re-enabling a user later only flips status back — the old session
+// rows are already gone, so old cookies cannot revive.
+func (s *RDBConfigStore) DisableUserAndRevokeSessions(ctx context.Context, user *tables.TableUser) error {
+	if user == nil || strings.TrimSpace(user.ID) == "" {
+		return ErrNotFound
+	}
+	if user.Status != tables.UserStatusDisabled {
+		return errors.New("disable user: status must be disabled")
+	}
+	return s.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(user).Error; err != nil {
+			return err
+		}
+		return deleteMemberSessionsByUserIDTx(tx, user.ID)
+	})
 }
 
 // UpdateUserLastLoginAt is a targeted column update for the member-login
@@ -6854,8 +6882,12 @@ type AcceptInvitationOutput struct {
 // returns ErrInvitationNotUsable.
 //
 // Sentinel errors the handler maps to HTTP status codes:
-//   - ErrInvitationNotFound  → 410 Gone
-//   - ErrInvitationNotUsable → 410 Gone
+//   - ErrNotFound / ErrInvitationNotFound → 410 Gone
+//   - ErrInvitationNotUsable              → 410 Gone
+//   - ErrUserDisabled                     → 409 Conflict
+//
+// Existing member sessions for the resolved user are deleted inside the same
+// transaction so a password reset invalidates stolen cookies atomically.
 func (s *RDBConfigStore) AcceptInvitationTx(ctx context.Context, in AcceptInvitationInput) (*AcceptInvitationOutput, error) {
 	if strings.TrimSpace(in.Token) == "" {
 		return nil, ErrInvitationNotFound
@@ -6910,6 +6942,12 @@ func (s *RDBConfigStore) AcceptInvitationTx(ctx context.Context, in AcceptInvita
 				UpdatedAt:   in.Now,
 			}
 		}
+		// A disabled account must be explicitly re-enabled by an admin before
+		// any invite / reset token can be accepted. Refuse before touching the
+		// row so a reset link can never silently reactivate a frozen account.
+		if userExists && user.Status == tables.UserStatusDisabled {
+			return ErrUserDisabled
+		}
 		hash := in.PasswordHash
 		user.PasswordHash = &hash
 		user.Status = tables.UserStatusActive
@@ -6960,6 +6998,16 @@ func (s *RDBConfigStore) AcceptInvitationTx(ctx context.Context, in AcceptInvita
 		inv.MarkAccepted(in.Now)
 		inv.UpdatedAt = in.Now
 		if err := tx.Save(&inv).Error; err != nil {
+			return err
+		}
+
+		// 5. Revoke the user's existing member sessions in the same
+		//    transaction. This covers both first-time acceptance and an
+		//    admin-issued password reset token: stolen cookies must stop
+		//    working the moment the password is replaced. Admin sessions and
+		//    other users' sessions are untouched; legacy user_id NULL rows are
+		//    left to expire naturally.
+		if err := deleteMemberSessionsByUserIDTx(tx, user.ID); err != nil {
 			return err
 		}
 

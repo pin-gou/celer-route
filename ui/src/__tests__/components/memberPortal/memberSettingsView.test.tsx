@@ -86,8 +86,8 @@ describe("MemberSettingsView", () => {
 	it("shows an inline error and does not submit when new passwords do not match", async () => {
 		render(<MemberSettingsView />);
 		fireEvent.change(screen.getByTestId("member-settings-current-password"), { target: { value: "OldPass123" } });
-		fireEvent.change(screen.getByTestId("member-settings-new-password"), { target: { value: "NewPass123" } });
-		fireEvent.change(screen.getByTestId("member-settings-confirm-password"), { target: { value: "NewPass124" } });
+		fireEvent.change(screen.getByTestId("member-settings-new-password"), { target: { value: "NewPass123!" } });
+		fireEvent.change(screen.getByTestId("member-settings-confirm-password"), { target: { value: "NewPass124!" } });
 		fireEvent.click(screen.getByTestId("member-settings-password-submit"));
 
 		await waitFor(() => {
@@ -98,31 +98,35 @@ describe("MemberSettingsView", () => {
 		expect(mocks.changePassword).not.toHaveBeenCalled();
 	});
 
-	it("requires a new password of at least 8 characters with letters and numbers", async () => {
-		render(<MemberSettingsView />);
-		fireEvent.change(screen.getByTestId("member-settings-current-password"), { target: { value: "OldPass123" } });
-		fireEvent.change(screen.getByTestId("member-settings-new-password"), { target: { value: "short" } });
-		fireEvent.change(screen.getByTestId("member-settings-confirm-password"), { target: { value: "short" } });
-		fireEvent.click(screen.getByTestId("member-settings-password-submit"));
+	it.each(["short", "Pass1234", "lowercase12!", "NoSpecialChars1"])(
+		"rejects weak new password %s with an inline policy error",
+		async (weakPassword) => {
+			render(<MemberSettingsView />);
+			fireEvent.change(screen.getByTestId("member-settings-current-password"), { target: { value: "OldPass123" } });
+			fireEvent.change(screen.getByTestId("member-settings-new-password"), { target: { value: weakPassword } });
+			fireEvent.change(screen.getByTestId("member-settings-confirm-password"), { target: { value: weakPassword } });
+			fireEvent.click(screen.getByTestId("member-settings-password-submit"));
 
-		await waitFor(() => {
-			const message = screen.getByTestId("member-settings-new-password-error").textContent ?? "";
-			expect(message.length).toBeGreaterThan(0);
-		});
-		expect(mocks.changePassword).not.toHaveBeenCalled();
-	});
+			await waitFor(() => {
+				const message = screen.getByTestId("member-settings-new-password-error").textContent ?? "";
+				expect(message.length).toBeGreaterThan(0);
+				expect(message).not.toContain("memberSettings.");
+			});
+			expect(mocks.changePassword).not.toHaveBeenCalled();
+		},
+	);
 
 	it("submits a valid password change and navigates back to /member", async () => {
 		render(<MemberSettingsView />);
 		fireEvent.change(screen.getByTestId("member-settings-current-password"), { target: { value: "OldPass123" } });
-		fireEvent.change(screen.getByTestId("member-settings-new-password"), { target: { value: "NewPass123" } });
-		fireEvent.change(screen.getByTestId("member-settings-confirm-password"), { target: { value: "NewPass123" } });
+		fireEvent.change(screen.getByTestId("member-settings-new-password"), { target: { value: "NewPass4567!" } });
+		fireEvent.change(screen.getByTestId("member-settings-confirm-password"), { target: { value: "NewPass4567!" } });
 		fireEvent.click(screen.getByTestId("member-settings-password-submit"));
 
 		await waitFor(() => {
 			expect(mocks.changePassword).toHaveBeenCalledWith({
 				current_password: "OldPass123",
-				new_password: "NewPass123",
+				new_password: "NewPass4567!",
 			});
 		});
 		await waitFor(() => {

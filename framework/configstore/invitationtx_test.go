@@ -255,7 +255,7 @@ func TestAcceptInvitationTxReactivatesRemovedMember(t *testing.T) {
 		ID:          uuid.New().String(),
 		Email:       "frank@example.com",
 		DisplayName: "Frank",
-		Status:      tables.UserStatusDisabled,
+		Status:      tables.UserStatusPending,
 		Role:        tables.UserRoleMember,
 		CreatedAt:   now,
 		UpdatedAt:   now,
@@ -309,4 +309,169 @@ func TestAcceptInvitationTxRejectsEmptyHash(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, inv)
 	assert.Equal(t, tables.InvitationStatusPending, inv.Status)
+}
+
+// TestAcceptInvitationTxRejectsDisabledUser pins that a disabled account can
+// never be silently re-activated by accepting an invitation or reset token:
+// the transaction must fail with ErrUserDisabled and leave the user, membership,
+// password hash, and invitation untouched.
+func TestAcceptInvitationTxRejectsDisabledUser(t *testing.T) {
+	store := newPhase2TestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	oldHash := "$2a$10$oldoldoldoldoldoldoldoldold"
+	user := &tables.TableUser{
+		ID:           uuid.New().String(),
+		Email:        "disabled@example.com",
+		DisplayName:  "Disabled",
+		PasswordHash: &oldHash,
+		Status:       tables.UserStatusDisabled,
+		Role:         tables.UserRoleMember,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	require.NoError(t, store.CreateUser(ctx, user))
+	require.NoError(t, store.CreateTeamMember(ctx, &tables.TableTeamMember{
+		ID:         uuid.New().String(),
+		TeamID:     "team-1",
+		UserID:     user.ID,
+		RoleInTeam: tables.TeamMemberRoleMember,
+		Status:     tables.TeamMemberStatusRemoved,
+		JoinedAt:   now,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}))
+	seedInvitationTxTest(t, store, "tok-tx-disabled", "team-1", "disabled@example.com")
+
+	out, err := store.AcceptInvitationTx(ctx, AcceptInvitationInput{
+		Token:        "tok-tx-disabled",
+		PasswordHash: "$2a$10$newnewnewnewnewnewnewnewnew",
+		Now:          time.Now().UTC(),
+	})
+	require.ErrorIs(t, err, ErrUserDisabled)
+	assert.Nil(t, out)
+
+	gotUser, err := store.GetUserByID(ctx, user.ID)
+	require.NoError(t, err)
+	require.NotNil(t, gotUser)
+	assert.Equal(t, tables.UserStatusDisabled, gotUser.Status, "disabled status must not be flipped to active")
+	require.NotNil(t, gotUser.PasswordHash)
+	assert.Equal(t, oldHash, *gotUser.PasswordHash, "password hash must not be rewritten")
+
+	gotMember, err := store.GetTeamMembership(ctx, "team-1", user.ID)
+	require.NoError(t, err)
+	require.NotNil(t, gotMember)
+	assert.Equal(t, tables.TeamMemberStatusRemoved, gotMember.Status, "membership must not be activated")
+
+	inv, err := store.GetInvitationByToken(ctx, "tok-tx-disabled")
+	require.NoError(t, err)
+	require.NotNil(t, inv)
+	assert.Equal(t, tables.InvitationStatusPending, inv.Status, "invitation must not be burned")
+	assert.Nil(t, inv.AcceptedAt)
+}
+
+// TestAcceptInvitationTxRevokesTargetMemberSessions pins the reset-password
+// session revocation boundary: accepting an invitation (first accept or an
+// admin-issued reset token) removes only the target user's member sessions
+// inside the same transaction; admin sessions, other users' member sessions,
+// and legacy user_id=NULL member rows survive.
+func TestAcceptInvitationTxRevokesTargetMemberSessions(t *testing.T) {
+	store := newPhase2TestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	target := &tables.TableUser{
+		ID:          uuid.New().String(),
+		Email:       "target@example.com",
+		DisplayName: "Target",
+		Status:      tables.UserStatusActive,
+		Role:        tables.UserRoleMember,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	require.NoError(t, store.CreateUser(ctx, target))
+	seedInvitationTxTest(t, store, "tok-tx-reset", "team-1", "target@example.com")
+
+	u1 := target.ID
+	u2 := "user-2"
+	seedSession(t, store, "target-member-1", tables.SessionKindMember, sessionStrPtr(u1))
+	seedSession(t, store, "target-member-2", tables.SessionKindMember, sessionStrPtr(u1))
+	seedSession(t, store, "other-member", tables.SessionKindMember, sessionStrPtr(u2))
+	seedSession(t, store, "target-admin", tables.SessionKindAdmin, sessionStrPtr(u1))
+	seedSession(t, store, "legacy-member", tables.SessionKindMember, nil)
+
+	_, err := store.AcceptInvitationTx(ctx, AcceptInvitationInput{
+		Token:        "tok-tx-reset",
+		PasswordHash: "$2a$10$newnewnewnewnewnewnewnewnew",
+		Now:          time.Now().UTC(),
+	})
+	require.NoError(t, err)
+
+	assertSessionNil := func(token string) {
+		t.Helper()
+		sess, err := store.GetSession(ctx, token)
+		require.NoError(t, err)
+		assert.Nilf(t, sess, "session %s should have been revoked", token)
+	}
+	assertSessionPresent := func(token string) {
+		t.Helper()
+		sess, err := store.GetSession(ctx, token)
+		require.NoError(t, err)
+		assert.NotNilf(t, sess, "session %s must remain", token)
+	}
+	assertSessionNil("target-member-1")
+	assertSessionNil("target-member-2")
+	assertSessionPresent("other-member")
+	assertSessionPresent("target-admin")
+	assertSessionPresent("legacy-member")
+}
+
+// TestDisableUserAndRevokeSessions pins the atomic offboarding operation:
+// the status flip to disabled and deletion of the user's member sessions land
+// together, while admin/other-user/legacy sessions are untouched.
+func TestDisableUserAndRevokeSessions(t *testing.T) {
+	store := newPhase2TestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	user := &tables.TableUser{
+		ID:          uuid.New().String(),
+		Email:       "offboard@example.com",
+		DisplayName: "Offboard",
+		Status:      tables.UserStatusActive,
+		Role:        tables.UserRoleMember,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	require.NoError(t, store.CreateUser(ctx, user))
+
+	seedSession(t, store, "offboard-member", tables.SessionKindMember, sessionStrPtr(user.ID))
+	seedSession(t, store, "other-member", tables.SessionKindMember, sessionStrPtr("user-2"))
+	seedSession(t, store, "offboard-admin", tables.SessionKindAdmin, sessionStrPtr(user.ID))
+	seedSession(t, store, "legacy-member", tables.SessionKindMember, nil)
+
+	user.Status = tables.UserStatusDisabled
+	user.UpdatedAt = time.Now().UTC()
+	require.NoError(t, store.DisableUserAndRevokeSessions(ctx, user))
+
+	got, err := store.GetUserByID(ctx, user.ID)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, tables.UserStatusDisabled, got.Status)
+
+	assertSessionGone := func(token string, wantGone bool) {
+		t.Helper()
+		sess, err := store.GetSession(ctx, token)
+		require.NoError(t, err)
+		if wantGone {
+			assert.Nilf(t, sess, "session %s should have been revoked", token)
+		} else {
+			assert.NotNilf(t, sess, "session %s must remain", token)
+		}
+	}
+	assertSessionGone("offboard-member", true)
+	assertSessionGone("other-member", false)
+	assertSessionGone("offboard-admin", false)
+	assertSessionGone("legacy-member", false)
 }
