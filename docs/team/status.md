@@ -30,8 +30,8 @@
 | `standard_prices`（`standard_price.go`） | 版本化标准价簿，`(provider, model, effective_from)`，`model="*"` 为 provider 默认行，USD；`effective_from ≤ end` 取价（无精确行回退 wildcard） | 已实现：`/api/reports/standard-prices` list / 新建版本（PUT）/ 仅删未来行（DELETE）/ sync（`multiplier` + `dry_run` 预览，按 `(provider, model)` 去重、跳过已存在生效版本并返回 `created/skipped/proposed`）/ preview（日志聚合估算影响）；复用旧 id 或重复版本返回 409；USD-only，`fx_rate` 写路径 no-op；actor/reason 审计字段未实现（需后续迁移） |
 | `team_pricing_profiles`（`team_pricing_profile.go`） | 团队定价档：`mode`=standard/actual，`margin_multiplier ≥ 1` | 已实现：`/api/reports/team-pricing-profiles` CRUD + 团队详情配置 UI；cost 报表按 profile 生效（standard×margin / actual 取 actual；无 profile 默认 standard×1.0） |
 | `billing_reconciliations`（`billing_reconciliation.go`） | 对账批次：供应商 usage API / 发票 / 手工，对比 Σactual 与供应商账单 | 已实现：list/capabilities/upload CSV/manual/run/detail/export/preview/apply；capabilities 运行时推导（当前未注入 usage client → `usage_api_available=false`，推荐 invoice/manual）；发票/手工按 `(provider, period)` 复用同期 usage_api pending/error/unsupported 批次（保留 batch id 与 gateway 侧，响应 `reused`）；apply 事务写 datasheet + `governance_model_pricing.additional_attributes` 校准标记（`cost_reconciliation_ratio/batch_id/at`）、刷新 `ModelCatalog.ReloadPricing`、不改 `standard_prices`，防重复 apply（409）与 24h sync 覆盖；历史日志需 cost-recalc；apply 快照仍存 `notes` 文本（结构化表留后续迁移）；run 为 on-demand inline（另有可注册/入队 job，无后台定时 ticker）；外部 usage API 客户端未实现 |
-| `alert_rules` / `alert_events`（`alertrule.go` / `alert_event.go`） | 告警规则与触发事件 | 已实现：`/api/alert-rules`、`/api/alert-events`；软阈值走 `AlertEvaluator`，硬阈值走 sidekiq 异步投递 |
-| `budget_snapshots`（`budgetsnapshot.go`） | 每小时预算采样，用于耗尽时间预测 | 已实现：`budgetsnapshotjob` + `/api/governance/budgets/{id}/projection` |
+| `alert_rules` / `alert_events`（`alertrule.go` / `alert_event.go`） | 告警规则与触发事件 | 已实现：`/api/alert-rules` CRUD/测试发送、`/api/alert-events` 列表/详情（支持 rule/scope/event/delivery status/`state=firing\|resolved`/时间窗口过滤）；规则 metric 为 `budget_usage_percent` / `budget_usage_amount` / `spend_rate` / `error_rate`（`cache_miss_rate` 422），comparison 仅 `gte`/`lte`，status 仅 `enabled`/`disabled`，通道仅现有 webhook endpoint（`webhook_id`）；软阈值走 `AlertEvaluator`（百分比/金额在请求热路径内联评估，spend_rate/error_rate 由 `alert_metric` sidekiq 任务从 `budget_snapshots`/logstore 计算），冷却命中零写入；指标回落时写 `resolved_at` 恢复事件；**硬阈值 402 走独立系统级 `budget.exceeded` 事件**：只投递给订阅该事件的已启用 webhook endpoint，按 `(scope_type, scope_id, budget_id)` 60 分钟冷却去重，不写 `alert_events`；**`AlertNotificationJob` 死路径已删除且不再注册**；规则删除后事件仍可读（orphan `rule_deleted`），事件可读取规则名/归属与真实投递结果（从 `webhook_deliveries` join）；测试发送真实返回每通道 delivered/failed/disabled/not_subscribed/endpoint_not_found；默认零新增迁移 |
+| `budget_snapshots`（`budgetsnapshot.go`） | 每小时预算采样（可手动触发），用于耗尽时间预测与 spend_rate 评估 | 已实现：`budgetsnapshotjob`（每小时 ticker + `POST /api/alert-rules/snapshot-budgets` 立即采样并返回真实 `job_id`）+ `/api/governance/budgets/{id}/projection`；投影取当前预算窗口内最新 N 条快照（UTC 归一化边界，SQLite/非 UTC 主机一致），风险阈值统一为 high ≥90% 或 ≤24h、medium ≥75% 或 ≤72h；`rate <= 0` 仍按当前用量百分比判风险；响应带 `reason_code`/`risk_thresholds` 供本地化；预算预测页与规则详情复用同一端点并互链 |
 
 > 注意：任务描述里写的 `model_configs` 实际表名是 `governance_model_configs`。
 
@@ -96,7 +96,8 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
 | 团队模型策略（D6 ACL）与 `/v1/models` 同步收窄 | ✅ 已实现 |
 | Provider key 凭证轮换 | ✅ 已实现 |
 | 分账闭环（价簿 / 网关盈亏 / 对账 / 缓存节省 / 闲置 key / 预算预测） | ✅ 已实现（默认零新增迁移/配置；边界见下方未实现项与地雷 #5/#14/#15） |
-| 告警闭环（规则 / 事件 / 通知 / 投影） | ✅ 已实现（`cache_miss_rate` 指标为 P1，创建即 422） |
+| 告警闭环（规则 / 事件 / 投递 / 投影） | ✅ 已实现：规则 CRUD 与实体选择器表单、Webhook `events` 订阅 `alert.budget_threshold`/`alert.spend_rate`/`alert.error_rate`/`budget.exceeded`、金额/百分比/消费速率/错误率评估、冷却零写入与 `resolved_at` 恢复、硬阈值 `budget.exceeded` 订阅+60m 去重、事件中心/详情（orphan 可查）、真实投递结果与测试发送反馈、预算投影窗口/风险/手动采样、`user`/`model` scope 语义、团队详情预算区只读告警/预测链接；`cache_miss_rate` 仍创建即 422；默认零新增迁移/配置（仅扩展既有 `webhooks[].events` 枚举） |
+| 告警未实现边界 | ❌ Slack/SMTP 通道未实现（`AlertChannel` 仅保留兼容字段，UI/README 已隐藏并标注仅支持 webhook）；严重度分级未实现（无 `severity` 列，UI 已移除）；成员端/团队 owner 告警中心与 RBAC 新资源未实现（当前告警面仅 admin，团队详情提供只读跳转）；事件投递失败重试/耗尽结果可查但不支持告警事件自动重投；无告警事件/快照保留清理策略 |
 | 存量 `allow_all_keys` 团队 VK 的批量迁移 | ❌ 未实现（刻意只提供只读排查端点，修复需逐 key 显式列 key） |
 | 成员创建 VK 的 201 响应裁剪 provider key 元数据（R9） | ❌ 未实现（保留 additive/兼容现状，留作目标 5 安全项） |
 | 团队 `cost-by-vk` 的 SQL 级 team 过滤 | ✅ 已实现：cost-by-vk 传入 `TeamIDs` 查询真实 VK 排行，不再先查全站再内存筛团队行 |
@@ -133,8 +134,7 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
    重写，需运行既有 cost-recalc；重复 apply 返回 409，ratio > 5× 的异常账单在 preview 阶段阻止 apply。
 6. **成员额度只在 `scope=user` + wildcard `model_name` 这一条模型配置上表达**；
    若要扩展到按模型分别限额，需要改 `applyMemberQuota` 的单预算假设。
-7. **`budget.exceeded` 硬告警与软阈值告警走两条路径**：软阈值在请求热路径内联评估（规则有进程内 TTL 缓存，
-   写规则后需失效缓存）；硬告警记录 `alert_event` 后交给 sidekiq 异步投递，不阻塞 402 响应。
+7. **`budget.exceeded` 硬告警与软阈值告警走两条路径**：软阈值在请求热路径内联评估百分比/金额规则（规则有进程内 TTL 缓存，写规则后需失效缓存；`spend_rate`/`error_rate` 由 `alert_metric` 任务评估），冷却命中直接返回且零写入，指标回落会写 `resolved_at`；硬阈值 402 不写 `alert_event`、不经 `AlertNotificationJob`（该死路径已删除），而是由 `EnqueueBudgetExceeded` 向订阅 `budget.exceeded` 的已启用 webhook endpoint 扇出，并按 `(scope_type, scope_id, budget_id)` 60 分钟进程内冷却去重。事件状态以 `resolved_at` 为准（无= firing，有= resolved）；`delivery_status=delivered` 只表示已入队，真实结果从 `webhook_deliveries`（`async_job_id=event.id`）关联展示。
 8. **最后一名 active owner 守卫**：成员角色更新、管理员移除以及成员自助退出团队（`DELETE /api/member/teams/{team_id}`）
    都在事务内统计 active owner（invited/removed 的 owner 不计入），目标为最后一名 active owner 时返回 409；
    `join_team` 审批永远只建/恢复 `member`，不会绕过 owner 分配路径。

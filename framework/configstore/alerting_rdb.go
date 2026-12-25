@@ -714,6 +714,9 @@ func (s *RDBConfigStore) CreateBudgetSnapshot(ctx context.Context, snap *tables.
 	if snap.SampledAt.IsZero() {
 		snap.SampledAt = time.Now().UTC()
 	}
+	// Store SampledAt in UTC so window filtering compares uniform timestamp
+	// text on SQLite (where offset-bearing strings sort lexicographically).
+	snap.SampledAt = snap.SampledAt.UTC()
 	if snap.BudgetID == "" {
 		return errors.New("budget snapshot budget_id is required")
 	}
@@ -768,7 +771,11 @@ func (s *RDBConfigStore) currentBudgetWindowStart(ctx context.Context, budgetID 
 	if windowStart.IsZero() {
 		return time.Time{}, false
 	}
-	return windowStart, true
+	// Budget timestamps inherit the host local zone (e.g. time.Now() at
+	// create/reset), while snapshots are stored in UTC. SQLite compares the
+	// timestamp text, so a non-UTC boundary would filter out every in-window
+	// sample. Normalise the comparison boundary to UTC.
+	return windowStart.UTC(), true
 }
 
 // LatestBudgetSnapshot returns the most-recent sample for a budget, or

@@ -204,31 +204,55 @@ Step4 User 预算 / 限流 / user 作用域模型配置
 ### 业务模型
 
 - 规则 `alert_rules`：范围（global / team / virtual_key / customer / user / model）×
-  指标（预算消耗率、预算金额、消费速率、错误率；cache_miss_rate 留作 P1，创建即 422，UI 隐藏）×
-  阈值方向 × 严重度 × 通知通道（webhook / Slack / SMTP）。
-- 事件 `alert_events`：triggered / resolved，记录观测值。
-- 快照 `budget_snapshots`：每小时采样，用于拟合“预计多久耗尽”。
+  指标（预算消耗率 `budget_usage_percent`、预算金额 `budget_usage_amount`、消费速率 `spend_rate`、错误率 `error_rate`；`cache_miss_rate` 暂不支持，创建即 422、UI 隐藏）×
+  阈值方向（仅 `gte` / `lte`）× 启停状态（`enabled` / `disabled`）× 冷却时间 × 通知通道（**仅现有签名 webhook endpoint**，通过 `webhook_id` 绑定；Slack / SMTP 暂不支持，结构字段仅兼容保留）。
+- 事件 `alert_events`：记录触发观测值/阈值/消息与投递状态；**恢复状态以 `resolved_at` 为唯一来源**（无 = firing，有 = resolved，不另设 status 列）；删除规则后历史事件仍可查（orphan 标记）。
+- 投递 `webhook_deliveries`：真实投递结果（成功/失败/重试/耗尽）；`alert_events.delivery_status=delivered` 只表示**已入队**，UI 区分「已入队」与真实投递结果。
+- 快照 `budget_snapshots`：每小时采样（并支持管理员「立即采样」），用于拟合“预计多久耗尽”与消费速率评估。
+- 规则/事件/测试发送全部为 admin 面；投递复用既有 webhook endpoint 订阅（`webhooks[].events` 支持 `alert.budget_threshold` / `alert.spend_rate` / `alert.error_rate` / `budget.exceeded`）。
 
 ### 业务流程
 
 ```
-① 软阈值（请求热路径）
+① 软阈值（请求热路径 + 指标后台评估）
    治理检查时 AlertEvaluator.EvaluateSoftThresholds
-     → 读规则（进程内 TTL 缓存）→ 命中阈值 → 写 alert_event
-     → 冷却时间防重复触发 → 投递 webhook/Slack/SMTP
+     ├─ budget_usage_percent / budget_usage_amount：请求热路径内联评估（规则进程内 TTL 缓存，写规则后失效）
+     ├─ spend_rate / error_rate：alert_metric 后台任务从 budget_snapshots / logstore 滚动窗口计算
+     → 命中阈值 → 写 alert_event（金额按金额比较、百分比按百分比比较）
+     → 冷却窗内直接返回且零写入（不写 skipped、不刷新冷却基准）
+     → 投递到规则绑定且订阅对应 alert.* 事件的已启用 webhook endpoint（真实结果从 webhook_deliveries 关联）
+     → 下一次评估指标回落不再命中 → 写 resolved_at 恢复（不重复投递）
 
 ② 硬阈值（402 budget.exceeded）
-   记录 alert_event → 交给 sidekiq AlertNotificationJob 异步重投
-     → 不阻塞 402 响应；进程重启也可重试补投
+   系统级事件，独立于 alert_rules，不写 alert_event、不经 AlertNotificationJob（该死路径已删除）
+     → 向订阅 budget.exceeded 的已启用 webhook endpoint 广播
+     → 同一 (scope_type, scope_id, budget_id) 60 分钟冷却去重（持续 402 只通知一次）
+     → 不阻塞 402 响应
 
-③ 预测
-   每小时 budget_snapshot → /api/governance/budgets/{id}/projection
-     → 报表 budget-forecast 展示耗尽时间
+③ 预测与采样
+   每小时 budget_snapshot（或管理员在预算预测页/规则详情手动「立即采样」，返回真实 job_id）
+     → /api/governance/budgets/{id}/projection（取当前预算窗口内最新 N 条快照）
+     → 风险口径：high ≥90% 用量或 ≤24h 耗尽；medium ≥75% 或 ≤72h；rate<=0 也按用量百分比判风险
+     → 报表 budget-forecast 与规则详情展示预测/风险/样本数/新鲜度并互链
+
+④ 可查与验证
+   事件中心 /workspace/alerting/events（按规则/scope/事件/投递状态/state/时间窗口过滤；orphan 事件可访问）
+     → 事件详情展示观测值、恢复时间线、真实投递结果
+   规则详情展示最近事件、预算投影与编辑/启停/删除；测试发送按通道真实返回
+     delivered / failed / disabled / not_subscribed / endpoint_not_found（不再假成功）
 ```
+
+### 业务边界（仍未实现 / 刻意延后）
+
+- **通道**：仅支持既有 webhook endpoint 协议（复用签名、SSRF 保护、队列重试与投递历史）；Slack / SMTP 暂不支持，UI/README 隐藏，安全评审后再评估。
+- **严重度**：不实现 warning/critical 分级（无 `severity` 列，UI 已移除虚假严重度展示）；若未来需要另立 additive 迁移评审。
+- **可见性**：当前告警面仅 admin（既有中间件）；成员端/团队 owner 告警中心与 RBAC 新资源留待目标 5 一起评审，团队详情预算区只提供只读的告警/预测跳转链接。
+- **投递语义**：`delivered` 是「已入队」，真实结果从 `webhook_deliveries` 关联展示；告警事件不提供自动重投入口（投递失败可在 Webhook 投递历史中查看）。
+- **配置与迁移**：默认零新增数据库迁移/配置项/环境变量，仅对既有 `webhooks[].events` 做告警事件枚举扩展；无告警/快照保留清理策略。
 
 ### 业务价值
 
-从“撞墙才 402”变成“快撞墙前预警 + 有推送通道 + 有历史事件可查”。
+从“撞墙才 402”变成“快撞墙前预警 + 有订阅式推送通道 + 有真实投递结果与历史可查 + 可预测耗尽风险”。
 
 ---
 
@@ -262,7 +286,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置
    ↓
 日志带用户/团队归属 → 报表按人/团队分账 + 缓存节省 + 闲置排查
    ↓
-告警规则监控预算/消费/错误率 → 事件 → webhook/Slack/SMTP
+告警规则监控预算/消费/错误率 → 事件 → 订阅告警事件的 webhook endpoint（硬阈值 402 走独立 budget.exceeded + 冷却去重）
    ↓
 按需对账（供应商账单/发票/手工 vs 网关实际成本）→ preview → apply 校准 actual 侧 datasheet（不改 standard_prices；历史日志需 cost-recalc 重算）
 ```
@@ -280,6 +304,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置
 | 阶段 7 | 每部署可配 Argon2id salt |
 | 阶段 8 | 身份与成员体系体验闭环：`/invite/$token` 落地页、`/member/*` 独立门户、审批队列、成员自助账户与密钥、管理端用户编辑/重新启用、owner 分配与最后 owner 约束 |
 | 阶段 9 | 目标 3 分账闭环收口：cost 标准账单/团队定价档接入、对账使用能力状态与 manual/批次复用 + apply 缓存刷新/同步保护、价簿版本化与 Sync 预览去重、统一 UTC 窗口与维度/预测降级、`logs.cost_accuracy` 写入、导出与闲置 key/预算预测体验、E2E 与文档同步 |
+| 阶段 10 | 目标 4 告警闭环收口：金额/百分比/消费速率/错误率评估与冷却零写入、`resolved_at` 恢复、硬阈值 `budget.exceeded` 订阅+去重、Webhook 告警事件订阅表单、规则 CRUD 实体选择器与详情修复、全局事件中心/详情/真实投递结果/测试发送反馈、预算投影最新窗口/风险口径/手动采样、`user`/`model` scope 与团队预算只读互链、过时文案清理、E2E alerting smoke + local 运行时验证与文档同步 |
 
 ## 刻意取舍
 
@@ -300,3 +325,5 @@ Step4 User 预算 / 限流 / user 作用域模型配置
 仍未纳入本目标的边界：成员创建 VK 的 201 响应暂不裁剪 provider key 元数据（R9 留作目标 5 安全项）；
 存量 `allow_all_keys=true` 团队 VK 仍只提供只读排查端点，需逐 key 显式迁移；成员/团队 owner 标准账单视图、
 价簿 actor/reason 审计字段、对账结构化快照、外部 usage API 客户端与定时对账 ticker 留待后续目标/迁移评审。
+目标 4 的未实现边界：Slack/SMTP 通道、严重度分级、成员/团队 owner 告警中心与新 RBAC 资源暂不实现（默认零新增迁移/配置）；
+告警事件不提供自动重投。

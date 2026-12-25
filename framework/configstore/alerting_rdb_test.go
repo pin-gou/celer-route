@@ -403,6 +403,47 @@ func TestBudgetSnapshotListRespectsLastResetBoundary(t *testing.T) {
 	assert.Equal(t, 15.0, samples[0].UsedAmount)
 }
 
+// TestBudgetSnapshotListFiltersCurrentWindowAcrossTimeZones guards the local
+// runtime timezone edge: budgets created on a host whose local zone is not UTC
+// carry LastReset/CreatedAt in that zone, while snapshot SampledAt is stamped
+// in UTC. SQLite compares the stored timestamp text, so the window boundary
+// must be normalised to UTC or every in-window sample is filtered out and the
+// projection/spend_rate evaluator sees zero snapshots.
+func TestBudgetSnapshotListFiltersCurrentWindowAcrossTimeZones(t *testing.T) {
+	store := newAlertingTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	localZone := time.FixedZone("CST", 8*3600)
+	anchorLocal := now.Add(-30 * time.Hour).In(localZone) // current 1d window starts at now-6h
+	budget := &tables.TableBudget{
+		ID:            "b-window-tz",
+		MaxLimit:      100,
+		ResetDuration: "1d",
+		LastReset:     anchorLocal,
+		CurrentUsage:  40,
+		CreatedAt:     anchorLocal,
+		UpdatedAt:     anchorLocal,
+	}
+	require.NoError(t, store.DB().Create(budget).Error)
+
+	for _, s := range []struct {
+		at   time.Time
+		used float64
+	}{
+		{now.Add(-10 * time.Hour), 10}, // previous window
+		{now.Add(-1 * time.Hour), 40},  // current window
+	} {
+		require.NoError(t, store.CreateBudgetSnapshot(ctx, &tables.TableBudgetSnapshot{
+			BudgetID: "b-window-tz", UsedAmount: s.used, MaxAmount: 100, SampledAt: s.at,
+		}))
+	}
+
+	samples, err := store.ListBudgetSnapshotsForBudget(ctx, "b-window-tz", 200)
+	require.NoError(t, err)
+	require.Len(t, samples, 1, "in-window snapshot must survive regardless of host timezone")
+	assert.Equal(t, 40.0, samples[0].UsedAmount)
+}
+
 // TestAlertEventDeliveryStatusUpdate is a quick smoke test for the
 // enqueue → status update path the AlertEvaluator uses to flip an event
 // from pending to delivered/failed after the dispatcher decides.

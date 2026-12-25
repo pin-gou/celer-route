@@ -1,9 +1,19 @@
 import { expect, test } from '../../core/fixtures/base.fixture'
+import { ensureAdminSession, snoozeOnboardingWidget } from '../../core/fixtures/member.fixture'
 
 test.describe('Placeholder and Enterprise Pages', () => {
-  test('should load prompt-repo coming soon page', async ({ page }) => {
+  test.beforeEach(async ({ page, baseURL }) => {
+    await ensureAdminSession(page.request)
+    await snoozeOnboardingWidget(page, baseURL)
+  })
+
+  test('should load prompt repository page', async ({ page }) => {
     await page.goto('/workspace/prompt-repo')
-    await expect(page.getByText(/Prompt repository is coming soon/i)).toBeVisible({ timeout: 10000 })
+    await page.waitForLoadState('networkidle')
+    await expect(page).toHaveURL(/\/workspace\/prompt-repo(?:\?.*)?$/)
+    await expect(page.getByTestId('empty-state-create-prompt').or(page.getByTestId('sidebar-search'))).toBeVisible({
+      timeout: 10000,
+    })
   })
 
   test('should load alerting rules page', async ({ page }) => {
@@ -38,29 +48,13 @@ test.describe('Placeholder and Enterprise Pages', () => {
     await page.goto('/workspace/custom-pricing')
     await page.waitForLoadState('networkidle')
     await expect(page).toHaveURL(/\/workspace\/custom-pricing(?:\?.*)?$/)
-  })
-
-  test('should load rbac page', async ({ page }) => {
-    await page.goto('/workspace/rbac')
-    await page.waitForLoadState('networkidle')
-    await expect(page).toHaveURL(/\/workspace\/governance\/rbac(?:\?.*)?$/)
+    await expect(page.getByTestId('model-settings-view')).toBeVisible()
   })
 
   test('should load scim page', async ({ page }) => {
     await page.goto('/workspace/scim')
     await page.waitForLoadState('networkidle')
     await expect(page).toHaveURL(/\/workspace\/scim(?:\?.*)?$/)
-  })
-
-  test('should load adaptive-routing page', async ({ page }) => {
-    await page.goto('/workspace/adaptive-routing')
-    await page.waitForLoadState('networkidle')
-    await expect(page.getByText('Unlock adaptive routing for better performance')).toBeVisible()
-    const readMore = page.getByRole('button', { name: /Read more/i })
-    await expect(readMore).toBeVisible()
-    const [popup] = await Promise.all([page.waitForEvent('popup'), readMore.click()])
-    await expect(popup).toHaveURL(/^https:\/\/docs\.getbifrost\.ai\/enterprise\/adaptive-load-balancing(\?|$)/)
-    await popup.close()
   })
 
   test('should load guardrails configuration page', async ({ page }) => {

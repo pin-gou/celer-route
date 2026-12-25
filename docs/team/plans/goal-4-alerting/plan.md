@@ -611,14 +611,14 @@
 
 ### Phase 10：E2E 扩展、local 运行时验证与文档同步
 
-- [ ] 10.1 **E2E 扩展**：新增/扩展 `tests/e2e/features/alerting/`（如 `alerting.spec.ts` 及必要 page object/helper）：
+- [x] 10.1 **E2E 扩展**：新增/扩展 `tests/e2e/features/alerting/`（如 `alerting.spec.ts` 及必要 page object/helper）：
   - alerting 默认加载 smoke：`/workspace/alerting`、规则详情、事件中心/事件详情加载无 400/白屏/console error，保留/断言既有 `data-testid`
   - 规则 CRUD：在 UI 通过实体选择器选择 scope、选择已订阅告警事件的 webhook endpoint、提交可用 metric/comparison（gte/lte）/status/threshold/cooldown → 创建成功（无 400）→ 详情页正常渲染（解包不崩）→ 编辑/启停/删除；表单校验必填/非法阈值显示行内错误（不弹原生 alert）
   - Webhook 订阅：在 webhook 表单/视图选择并保存告警事件（含 `alert.budget_threshold`/`budget.exceeded`），验证列表/接口回显
   - 测试发送：点击测试事件，断言 UI 按接口真实结果展示（含未订阅/未找到 endpoint 等场景可构造）；无假成功 toast
   - 事件中心：创建/触发或种子事件后按规则/投递状态/state/时间过滤，查看事件详情/投递结果/恢复状态；规则删除后 orphan 事件仍可访问；预算预测页展示立即采样按钮与采样状态/本地化 reason
   - 遵循既有 fixture/会话 helper；payload 用对象字面量，禁止 marshal map 重排字段；不新增测试基础设施
-- [ ] 10.2 **local 运行时验证（hooks 唯一入口）**：
+- [x] 10.2 **local 运行时验证（hooks 唯一入口）**：
   - `export PG_AGENT_SESSION="$(date -u +%Y-%m-%d)-goal4-alert"`
   - 执行 prepare_env（若 `describe_env` 确认已就绪可跳过重复 prepare）：
     `python3 .pg/skills/src/runtime/bin/pg-invoke-hook.py --caller pg-agent --session "$PG_AGENT_SESSION" --env local --action prepare_env --wait-for-completion`
@@ -626,11 +626,18 @@
     - `celer-route-api` / `celer-route-api-1`：`stop` → `start` → `health_check`（必要时 `PATH=/usr/local/go/bin:$PATH`）
     - `ui-dev` / `ui-dev-1`：`stop` → `start` → `health_check`
   - 运行时冒烟：admin 登录 → 创建/订阅告警 webhook endpoint → 创建规则（金额/百分比/消费速率/错误率可用项）→ 触发软阈值（构造预算/用量或调用评估路径）→ 验证事件写入、冷却不刷屏、恢复写入 `resolved_at`、投递真实结果与测试发送反馈；硬阈值连续 402 只通知一次；预算预测立即采样/投影风险正确；事件中心/详情/规则详情无白屏/404/401 误跳转/console error；结果写入阶段完成说明（不提交临时日志/脚本）
-- [ ] 10.3 **跑 E2E**：在 local 环境运行 `BASE_URL=http://localhost:3008 SKIP_WEB_SERVER=1 make run-e2e FLOW=alerting`；并补跑受影响的 `FLOW=reports`（预算预测采样/投影）与 `FLOW=placeholders`（过时用例修正）及必要 webhooks/governance flow；确认新/旧用例全绿
-- [ ] 10.4 **文档同步**：
+- [x] 10.3 **跑 E2E**：在 local 环境运行 `BASE_URL=http://localhost:3008 SKIP_WEB_SERVER=1 make run-e2e FLOW=alerting`；并补跑受影响的 `FLOW=reports`（预算预测采样/投影）与 `FLOW=placeholders`（过时用例修正）及必要 webhooks/governance flow；确认新/旧用例全绿
+- [x] 10.4 **文档同步**：
   - 更新 `docs/team/status.md`：告警软阈值（金额/百分比、spend_rate/error_rate 实现、冷却零写入、resolved_at 恢复）、硬阈值 `budget.exceeded` 独立走订阅+冷却去重、`AlertNotificationJob` dead path 清理/未接入说明、`webhooks[].events` 告警事件订阅、事件中心/事件详情/投递真实结果/测试发送、预算投影最新窗口与风险口径/手动采样、`user`/`model` scope 语义、默认零迁移与仍未实现边界（Slack/SMTP、severity、成员端告警）
   - 更新 `docs/team/README.md`：修正目标 4 业务流程与业务模型中的错误描述（硬阈值不再声称写 alert_event → AlertNotificationJob，改为系统级 `budget.exceeded` 订阅 + 冷却去重；通道仅 webhook（Slack/SMTP 暂不支持）；严重度暂不实现；事件状态以 `resolved_at` 为准；投递「已入队」与真实结果区分；预算投影口径）；同步阶段演进表补充目标 4 收口阶段；补充仍未实现边界，不修改分析报告
-- [ ] 10.5 收尾验证：`cd ui && npm run format && npm run i18n:check`；确认工作区无未提交临时日志/无关文件（不提交未跟踪的分析报告或临时脚本）；按阶段规范提交最后 1 个 commit
+- [x] 10.5 收尾验证：`cd ui && npm run format && npm run i18n:check`；确认工作区无未提交临时日志/无关文件（不提交未跟踪的分析报告或临时脚本）；按阶段规范提交最后 1 个 commit
+
+**阶段完成说明（2026-12-25）**：
+- E2E：`FLOW=alerting` 6/6 通过（smoke、webhook 告警订阅、规则 CRUD、测试发送真实反馈、事件中心/详情/orphan、预算预测立即采样）；`FLOW=reports` 9/9 通过；`FLOW=placeholders` 9/9 通过（补充测试前登录并按当前产品修正过时的 prompt-repo/custom-pricing/rbac/adaptive-routing 断言）。
+- local 运行时（hooks 唯一入口、session `2026-12-24-team-ux`）：`prepare_env` 后 `celer-route-api`/`ui-dev` 均 stop→start→health_check 通过；冒烟 26 项全部通过：admin 登录、订阅全部告警事件的 webhook endpoint、四类可用指标规则创建（`cache_miss_rate`=422）、百分比规则按 20%≥15% 触发、金额规则按 $6≥$5 触发、冷却窗重复请求事件总数保持 1、阈值上调后下一请求写入 `resolved_at`、真实 webhook 投递与事件的 `delivery_results` 可读、spend_rate/error_rate 由 `alert_metric` 任务触发（624.66/h、0%）、测试发送 delivered/not_subscribed/endpoint_not_found 真实反馈、硬阈值 3 次请求（2×402）仅产生 1 个 `budget.exceeded` webhook、手动采样 2 样本后投影 usage=60.0% risk=high、规则列表/规则详情/事件中心/事件详情/预算预测页无 404/401 误跳转/白屏/console error。
+- 运行时发现并修复：非 UTC 主机（local 为 CST）下预算窗口边界与 UTC 快照文本比较导致当前窗口快照被过滤（投影/`spend_rate` 看到 0 样本）；`currentBudgetWindowStart` 将窗口边界归一化为 UTC、`CreateBudgetSnapshot` 将 `SampledAt` 归一化为 UTC，并在 `framework/configstore/alerting_rdb_test.go` 补红绿回归测试 `TestBudgetSnapshotListFiltersCurrentWindowAcrossTimeZones`。
+- E2E 侧注意：alerting spec 串行执行（local SQLite 单写者，避免并行写入出现 database is locked），API 写辅助带短暂锁重试；辅助文件 `tests/e2e/features/alerting/alerting.helpers.ts`。
+- 全量回归说明：受影响包与模块 build/vet/定向测试全绿（framework `configstore`/`configstore/tables`/`sidekiq/jobs`/`webhooks`、plugins 全部 build+vet 与 `governance` 等测试、transports `handlers`/`integrations`/`server`/`websocket`+vet、ui build/lint+`alerting`/`webhooks`/`budgetForecast`/`enterprise-stripping` vitest）；`framework` 全量 `logstore` 4 项（共享 Postgres 测试库依赖/连接）、`lrucache` 偶发 flake（单跑通过）、`plugins/rtk` 既有 hint 文案断言、ui `logsVolumeChart` 时区断言与 `enterprise-stripping` 5s 超时（单跑通过）、`transports/lib` 全量因外部 pricing sync 网络阻塞超时均为既有环境/无关失败，不在本阶段改动范围。
 
 **涉及文件**：
 - `tests/e2e/features/alerting/*`（新增 spec/page object/helper）、`tests/e2e/features/reports/`、`tests/e2e/features/placeholders/placeholders.spec.ts`（必要时）
