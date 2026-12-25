@@ -75,7 +75,9 @@
 		"reportsBudgetForecast": "Budget forecast",
 		"reportsIdleKeys": "Idle keys",
 		"extensions": "Extensions",
-		"keyRequests": "Key Requests"
+		"keyRequests": "Key Requests",
+		"alertingRules": "Alert rules",
+		"alertingEvents": "Event center"
 	},
 	"action": {
 		"save": "Save",

@@ -727,3 +727,89 @@ func TestAlertEventUUIDIDRoundtrip(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Equal(t, id, got.ID)
 }
+
+// TestAlertRuleReadableSummaryAndCooldown covers the additive rule-list /
+// rule-detail fields: readable scope name, latest event (delivery status +
+// real delivery summary), metric carried onto events, and cooldown computed
+// from the newest non-skipped firing event.
+func TestAlertRuleReadableSummaryAndCooldown(t *testing.T) {
+	store := newAlertingTestStore(t)
+	ctx := context.Background()
+	require.NoError(t, store.DB().Exec("CREATE TABLE governance_teams (id varchar(255) PRIMARY KEY, name varchar(255))").Error)
+	require.NoError(t, store.DB().Exec("INSERT INTO governance_teams (id, name) VALUES ('t-summary', 'Summary Team')").Error)
+
+	rule := &tables.TableAlertRule{
+		Name:            "Team 80%",
+		ScopeType:       tables.AlertScopeTeam,
+		ScopeID:         "t-summary",
+		Metric:          tables.AlertMetricBudgetUsagePercent,
+		Comparison:      tables.AlertComparisonGTE,
+		Threshold:       80,
+		CooldownMinutes: 60,
+		Status:          tables.AlertStatusEnabled,
+		Channels:        []tables.AlertChannel{{Type: tables.AlertChannelTypeWebhook, WebhookID: "wh_1"}},
+	}
+	require.NoError(t, store.CreateAlertRule(ctx, rule))
+
+	now := time.Now().UTC()
+	delivered := &tables.TableAlertEvent{
+		RuleID:         rule.ID,
+		ScopeType:      tables.AlertScopeTeam,
+		ScopeID:        "t-summary",
+		Event:          string(tables.WebhookEventAlertBudgetThreshold),
+		MetricValue:    85,
+		Threshold:      80,
+		DeliveryStatus: tables.AlertEventDeliveryStatusDelivered,
+		TriggeredAt:    now.Add(-10 * time.Minute),
+	}
+	require.NoError(t, store.CreateAlertEvent(ctx, delivered))
+	skipped := &tables.TableAlertEvent{
+		RuleID:         rule.ID,
+		ScopeType:      tables.AlertScopeTeam,
+		ScopeID:        "t-summary",
+		Event:          string(tables.WebhookEventAlertBudgetThreshold),
+		MetricValue:    90,
+		Threshold:      80,
+		DeliveryStatus: tables.AlertEventDeliveryStatusSkipped,
+		TriggeredAt:    now.Add(-1 * time.Minute),
+	}
+	require.NoError(t, store.CreateAlertEvent(ctx, skipped))
+
+	store.SetAlertDeliveryLookup(func(_ context.Context, ids []string) (map[string][]AlertDeliveryRecord, error) {
+		out := map[string][]AlertDeliveryRecord{}
+		for _, id := range ids {
+			if id == delivered.ID {
+				out[id] = []AlertDeliveryRecord{{
+					ID: "d1", WebhookID: "run-1", EndpointID: "wh_1", AsyncJobID: id,
+					AttemptNo: 1, Outcome: "delivered", StatusCode: 204, CreatedAt: now,
+				}}
+			}
+		}
+		return out, nil
+	})
+
+	got, err := store.GetAlertRuleByID(ctx, rule.ID)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "Summary Team", got.ScopeName)
+	require.NotNil(t, got.LastTriggeredAt)
+	assert.Equal(t, skipped.ID, got.LastEventID, "latest event should be the most recent trigger")
+	assert.Equal(t, tables.AlertEventDeliveryStatusSkipped, got.LastEventDeliveryStatus)
+	require.NotNil(t, got.CooldownUntil, "cooldown is driven by the newest non-skipped firing event")
+	assert.True(t, got.CooldownUntil.After(now))
+
+	// Delivery summary falls back to the newest real-delivery-enriched event
+	// when the latest row is skipped.
+	ev, err := store.GetAlertEventByID(ctx, delivered.ID)
+	require.NoError(t, err)
+	require.NotNil(t, ev)
+	assert.Equal(t, tables.AlertMetricBudgetUsagePercent, ev.Metric)
+	assert.Equal(t, "delivered", ev.DeliverySummary)
+
+	rules, total, err := store.ListAlertRules(ctx, AlertRulesQueryParams{ScopeType: tables.AlertScopeTeam, ScopeID: "t-summary"})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	require.Len(t, rules, 1)
+	assert.Equal(t, "Summary Team", rules[0].ScopeName)
+	assert.NotNil(t, rules[0].CooldownUntil)
+}

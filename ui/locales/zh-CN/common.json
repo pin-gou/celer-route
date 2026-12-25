@@ -75,7 +75,9 @@
 		"reportsBudgetForecast": "预算预测",
 		"reportsIdleKeys": "闲置密钥",
 		"extensions": "扩展",
-		"keyRequests": "成员申请"
+		"keyRequests": "成员申请",
+		"alertingRules": "告警规则",
+		"alertingEvents": "事件中心"
 	},
 	"action": {
 		"save": "保存",

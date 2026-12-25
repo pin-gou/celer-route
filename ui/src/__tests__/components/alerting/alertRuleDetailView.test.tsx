@@ -18,7 +18,23 @@ const mocks = vi.hoisted(() => ({
 		isError: false,
 		error: undefined as unknown,
 	},
+	budgets: [] as Array<{
+		id: string;
+		max_limit: number;
+		reset_duration: string;
+		current_usage: number;
+		last_reset: string;
+		owner_type?: string;
+		owner_id?: string;
+		owner_name?: string;
+	}>,
+	projection: undefined as unknown,
 	lastEventsParams: undefined as unknown,
+	lastProjectionBudgetId: undefined as unknown,
+	navigate: vi.fn(),
+	updateRule: vi.fn(),
+	deleteRule: vi.fn(),
+	testRule: vi.fn(),
 }));
 
 vi.mock("@/lib/store", () => ({
@@ -31,19 +47,56 @@ vi.mock("@/lib/store", () => ({
 		mocks.lastEventsParams = params;
 		return { ...mocks.eventsResult, refetch: vi.fn() };
 	},
-	useGetBudgetProjectionQuery: () => ({
-		data: undefined,
+	useGetBudgetsQuery: () => ({
+		data: { budgets: mocks.budgets, count: mocks.budgets.length },
 		isLoading: false,
 		isError: false,
 		error: undefined,
 	}),
-	useTestAlertRuleMutation: () => [vi.fn(), { isLoading: false }],
+	useGetWebhookEndpointsQuery: () => ({
+		data: { endpoints: [{ id: "wh-1", name: "Ops webhook", url: "https://ops.example.com/hook", events: [], disabled: false }] },
+		isLoading: false,
+		isError: false,
+	}),
+	useGetWebhookEndpointQuery: () => ({ data: undefined, isLoading: false, isError: false }),
+	useGetBudgetProjectionQuery: (budgetId: string) => {
+		mocks.lastProjectionBudgetId = budgetId;
+		return {
+			data: mocks.projection,
+			isLoading: false,
+			isError: false,
+			error: undefined,
+		};
+	},
+	useUpdateAlertRuleMutation: () => [mocks.updateRule, { isLoading: false }],
+	useDeleteAlertRuleMutation: () => [mocks.deleteRule, { isLoading: false }],
+	useTestAlertRuleMutation: () => [mocks.testRule, { isLoading: false }],
 	getErrorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error ?? "")),
 }));
 
 vi.mock("@tanstack/react-router", () => ({
 	useParams: () => ({ ruleId: "rule-1" }),
-	Link: ({ children }: { children?: ReactNode }) => <a>{children}</a>,
+	useNavigate: () => mocks.navigate,
+	Link: ({
+		to,
+		search,
+		params,
+		children,
+		...rest
+	}: {
+		to?: string;
+		search?: Record<string, string>;
+		params?: Record<string, string>;
+		children?: ReactNode;
+	}) => {
+		const resolved = (to ?? "").replace(/\$\w+/g, (k) => params?.[k.slice(1)] ?? k);
+		const query = search ? `?${new URLSearchParams(search).toString()}` : "";
+		return (
+			<a href={`${resolved}${query}`} {...rest}>
+				{children}
+			</a>
+		);
+	},
 }));
 
 vi.mock("sonner", () => ({
@@ -144,7 +197,17 @@ describe("AlertRuleDetailView (Phase 4)", () => {
 			isError: false,
 			error: undefined,
 		};
+		mocks.budgets = [];
+		mocks.projection = undefined;
 		mocks.lastEventsParams = undefined;
+		mocks.lastProjectionBudgetId = undefined;
+		mocks.navigate.mockReset();
+		mocks.updateRule.mockReset();
+		mocks.updateRule.mockReturnValue({ unwrap: () => Promise.resolve({}) });
+		mocks.deleteRule.mockReset();
+		mocks.deleteRule.mockReturnValue({ unwrap: () => Promise.resolve({ deleted: "rule-1" }) });
+		mocks.testRule.mockReset();
+		mocks.testRule.mockReturnValue({ unwrap: () => Promise.resolve({ channels: [] }) });
 	});
 
 	it("unwraps { rule, recent_events } and renders real event fields without crashing", () => {
@@ -212,5 +275,119 @@ describe("AlertRuleDetailView (Phase 4)", () => {
 		expect(errorRow.textContent).toContain("events exploded");
 		expect(screen.queryByTestId("alerting-events-empty")).toBeNull();
 		expect(screen.queryByText("noEvents")).toBeNull();
+	});
+
+	it("shows real delivery results and a readable scope/channel name", () => {
+		mocks.ruleDetail = {
+			rule: { ...baseRule, scope_type: "team", scope_id: "team-1", scope_name: "Team One" },
+			recent_events: [firingEvent],
+		};
+		mocks.eventsResult.data = eventsResponse([
+			{
+				...firingEvent,
+				scope_type: "team",
+				scope_id: "team-1",
+				scope_name: "Team One",
+				metric: "budget_usage_percent",
+				delivery_results: [
+					{
+						webhook_id: "wh-1",
+						endpoint_name: "Ops webhook",
+						attempts: 2,
+						status: "failed",
+						status_code: 500,
+						error: "receiver responded 500",
+					},
+				],
+			},
+		]);
+		render(<AlertRuleDetailView />);
+		expect(screen.getByTestId("alerting-detail-scope").textContent).toContain("Team One");
+		const delivery = screen.getByTestId("alerting-event-delivery-ev-1");
+		expect(delivery.textContent).toContain("Ops webhook");
+		expect(delivery.textContent).toContain("deliveryResult_failed");
+		expect(delivery.textContent).toContain("receiver responded 500");
+	});
+
+	it("only queries the projection for the budget linked to the rule scope, never the rule id", () => {
+		mocks.budgets = [
+			{
+				id: "budget-team-1",
+				max_limit: 100,
+				reset_duration: "1d",
+				current_usage: 60,
+				last_reset: "2026-01-01T00:00:00Z",
+				owner_type: "team",
+				owner_id: "team-1",
+			},
+		];
+		mocks.projection = {
+			budget_id: "budget-team-1",
+			used_amount: 60,
+			max_amount: 100,
+			usage_percent: 60,
+			risk_level: "medium",
+			has_projection: false,
+			reason: "raw reason",
+			reason_code: "no_snapshots",
+			sample_count: 0,
+		};
+		mocks.ruleDetail = { rule: { ...baseRule, scope_type: "team", scope_id: "team-1" }, recent_events: [] };
+		render(<AlertRuleDetailView />);
+
+		expect(mocks.lastProjectionBudgetId).toBe("budget-team-1");
+		expect(mocks.lastProjectionBudgetId).not.toBe("rule-1");
+		const projectionCard = screen.getByTestId("alerting-detail-budget-projection");
+		expect(projectionCard.textContent).toContain("budgetProjection.reason_no_snapshots");
+		const forecastLink = projectionCard.querySelector('a[href*="/workspace/reports/budget-forecast"]');
+		expect(forecastLink?.getAttribute("href")).toContain("budget_id=budget-team-1");
+	});
+
+	it("hides the projection card when no budget matches the rule scope", () => {
+		render(<AlertRuleDetailView />);
+		expect(screen.queryByTestId("alerting-detail-budget-projection")).toBeNull();
+		expect(screen.getByTestId("alerting-detail-no-budget-link").textContent).toContain("budgetProjection.noLinkedBudget");
+		expect(mocks.lastProjectionBudgetId).toBe("");
+	});
+
+	it("renders per-channel test send feedback instead of a fake success toast", async () => {
+		mocks.testRule.mockReturnValue({
+			unwrap: () =>
+				Promise.resolve({
+					event_id: "ev-test",
+					channels: [
+						{ webhook_id: "wh-1", status: "delivered", status_code: 204 },
+						{ webhook_id: "wh-missing", status: "endpoint_not_found", error: "webhook endpoint not found" },
+					],
+					summary: { total: 2, delivered: 1, failed: 1, skipped: 0, ok: false },
+					warning: "1 of 2 channel(s) were not delivered",
+				}),
+		});
+		render(<AlertRuleDetailView />);
+		fireEvent.click(screen.getByTestId("alerting-detail-test"));
+		await waitFor(() => expect(screen.getByTestId("alerting-detail-test-results")).toBeTruthy());
+		expect(screen.getByTestId("alerting-detail-test-result-0").textContent).toContain("testStatus_delivered");
+		expect(screen.getByTestId("alerting-detail-test-result-1").textContent).toContain("testStatus_endpoint_not_found");
+		expect(screen.getByTestId("alerting-detail-test-warning").textContent).toContain("1 of 2");
+	});
+
+	it("offers edit, enable/disable and delete operations", async () => {
+		render(<AlertRuleDetailView />);
+		expect(screen.getByTestId("alerting-detail-edit")).toBeTruthy();
+		expect(screen.getByTestId("alerting-detail-toggle")).toBeTruthy();
+		expect(screen.getByTestId("alerting-detail-delete")).toBeTruthy();
+
+		fireEvent.click(screen.getByTestId("alerting-detail-toggle"));
+		await waitFor(() => expect(mocks.updateRule).toHaveBeenCalledTimes(1));
+		expect(mocks.updateRule.mock.calls[0][0]).toMatchObject({
+			id: "rule-1",
+			body: { status: "disabled", name: "Budget threshold" },
+		});
+		expect(mocks.updateRule.mock.calls[0][0].body).not.toHaveProperty("last_event_id");
+
+		fireEvent.click(screen.getByTestId("alerting-detail-delete"));
+		fireEvent.click(await screen.findByTestId("alerting-detail-delete-confirm"));
+		await waitFor(() => expect(mocks.deleteRule).toHaveBeenCalledWith("rule-1"));
+		await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith({ to: "/workspace/alerting" }));
 	});
 });

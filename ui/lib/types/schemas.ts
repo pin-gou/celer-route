@@ -2019,7 +2019,7 @@ export const alertRuleFormSchema = z
 			message: t("alerting:validation.scopeTypeInvalid"),
 		}),
 		scope_id: z.string().trim(),
-		metric: z.enum(["budget_usage_percent", "budget_usage_amount"], {
+		metric: z.enum(["budget_usage_percent", "budget_usage_amount", "spend_rate", "error_rate"], {
 			message: t("alerting:validation.metricInvalid"),
 		}),
 		threshold: alertRuleThresholdField,

@@ -150,7 +150,22 @@
 			"invalidWindow": "所选时间窗口无效，请检查开始与结束日期（UTC）。",
 			"notFound": "该预算已不存在。",
 			"loadFailed": "加载预算预测失败，请尝试刷新。"
-		}
+		},
+		"sampleNow": "立即采样",
+		"sampling": "正在采样…",
+		"sampleQueued": "采样任务已入队（{{jobId}}）",
+		"sampleStatus": "任务状态：{{status}}",
+		"sampleFailed": "触发采样任务失败。",
+		"neverSampled": "尚未采样",
+		"sampleCount": "{{count}} 个样本",
+		"staleWarning": "最近采样已超过 2 小时，采样可能已停更。",
+		"reason_no_snapshots": "暂无预算快照；可点击「立即采样」或等待每小时采样。",
+		"reason_no_window_snapshots": "当前预算重置窗口内暂无预算快照。",
+		"reason_insufficient_samples": "当前预算窗口内至少需要两个样本才能预测消费速率。",
+		"reason_non_positive_rate": "当前预算窗口内消费持平或下降，无法预测耗尽时间。",
+		"viewLinkedAlerts": "查看该归属的告警事件",
+		"viewLinkedRules": "查看告警规则",
+		"note2": "快照时间戳以 UTC 存储并按您所在时区显示；预算重置窗口按 UTC 计算。"
 	},
 	"idleKeys": {
 		"title": "闲置密钥",

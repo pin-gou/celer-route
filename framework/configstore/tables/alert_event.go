@@ -77,6 +77,7 @@ type TableAlertEvent struct {
 	// delivery_summary join webhook_deliveries by async_job_id=event.id.
 	RuleName        string                     `gorm:"-" json:"rule_name,omitempty"`
 	RuleDeleted     bool                       `gorm:"-" json:"rule_deleted,omitempty"`
+	Metric          string                     `gorm:"-" json:"metric,omitempty"`
 	ScopeName       string                     `gorm:"-" json:"scope_name,omitempty"`
 	Channels        []AlertEventChannelSummary `gorm:"-" json:"channels,omitempty"`
 	DeliveryResults []AlertEventDeliveryResult `gorm:"-" json:"delivery_results,omitempty"`

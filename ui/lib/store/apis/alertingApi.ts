@@ -42,6 +42,15 @@ export interface AlertRule {
 	channels: AlertChannel[];
 	created_at: string;
 	updated_at: string;
+	// Additive read-only summary fields returned by the rule list/detail query
+	// layer (framework/configstore/alerting_rdb.go). Not sent on write.
+	scope_name?: string;
+	last_triggered_at?: string;
+	last_event_id?: string;
+	last_event_delivery_status?: AlertDeliveryStatus;
+	last_event_delivery_summary?: string;
+	last_event_resolved_at?: string | null;
+	cooldown_until?: string;
 }
 
 export interface AlertRulesListParams {
@@ -76,13 +85,37 @@ export interface AlertRuleUpsertRequest {
 // Mirrors framework/configstore/tables/alert_event.go. The event row stores
 // the firing snapshot (event/metric_value/threshold/message/delivery_status)
 // plus the recovery timestamp; recovery state is derived from resolved_at.
-// rule_name is additive and may be absent until the backend joins it.
+// rule_name/metric/scope_name/channels/delivery_* are additive read-only
+// fields joined by the query layer.
+export interface AlertEventChannelSummary {
+	type: string;
+	webhook_id?: string;
+	name?: string;
+	disabled?: boolean;
+}
+
+export interface AlertEventDeliveryResult {
+	webhook_id: string;
+	endpoint_id?: string;
+	endpoint_name?: string;
+	event?: string;
+	attempts: number;
+	outcome?: string;
+	status: "delivered" | "retrying" | "failed" | "exhausted" | string;
+	status_code?: number;
+	error?: string;
+	last_attempt_at?: string;
+}
+
 export interface AlertEvent {
 	id: string;
 	rule_id: string;
 	rule_name?: string;
+	rule_deleted?: boolean;
 	scope_type: AlertScope;
 	scope_id: string;
+	scope_name?: string;
+	metric?: AlertMetric | string;
 	event: string;
 	metric_value: number;
 	threshold: number;
@@ -92,6 +125,9 @@ export interface AlertEvent {
 	triggered_at: string;
 	resolved_at: string | null;
 	created_at?: string;
+	channels?: AlertEventChannelSummary[];
+	delivery_results?: AlertEventDeliveryResult[];
+	delivery_summary?: string;
 }
 
 export interface AlertRuleDetailResponse {
@@ -134,15 +170,30 @@ export interface AlertEventsListResponse {
 
 export interface AlertTestChannelResult {
 	webhook_id?: string;
-	status?: string;
+	status?: "delivered" | "failed" | "disabled" | "not_subscribed" | "endpoint_not_found" | string;
 	status_code?: number;
 	error?: string;
+}
+
+export interface AlertTestSummary {
+	total: number;
+	delivered: number;
+	failed: number;
+	skipped: number;
+	ok: boolean;
 }
 
 export interface AlertTestRuleResponse {
 	event_id?: string;
 	channels: AlertTestChannelResult[];
+	summary?: AlertTestSummary;
 	warning?: string;
+}
+
+export interface SnapshotBudgetsNowResponse {
+	status: string;
+	job_id: string;
+	kind?: string;
 }
 
 /** Which webhook event a rule metric delivers; used for endpoint subscription hints. */
@@ -246,6 +297,12 @@ export const alertingApi = baseApi.injectEndpoints({
 			query: (id) => ({ url: `/alert-events/${encodeURIComponent(id)}`, method: "GET" }),
 			providesTags: (_r, _e, id) => [{ type: "AlertEvents", id }],
 		}),
+
+		snapshotBudgetsNow: builder.mutation<SnapshotBudgetsNowResponse, void>({
+			query: () => ({ url: "/alert-rules/snapshot-budgets", method: "POST" }),
+			// Sampling writes budget_snapshots, so any cached projection must refresh.
+			invalidatesTags: ["GatewayDelta"],
+		}),
 	}),
 });
 
@@ -258,4 +315,5 @@ export const {
 	useTestAlertRuleMutation,
 	useListAlertEventsQuery,
 	useGetAlertEventQuery,
+	useSnapshotBudgetsNowMutation,
 } = alertingApi;

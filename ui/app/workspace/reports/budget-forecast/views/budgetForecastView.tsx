@@ -5,14 +5,16 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { parseAsSafeString } from "@/lib/queryParamsParser";
-import { getErrorMessage, useGetBudgetsQuery, useGetBudgetProjectionQuery } from "@/lib/store";
+import { getErrorMessage, useGetBudgetsQuery, useGetBudgetProjectionQuery, useSnapshotBudgetsNowMutation } from "@/lib/store";
 import type { Budget } from "@/lib/types/governance";
 import { formatUSDSummary } from "@/lib/utils/currency";
-import { localizeBudgetForecastError } from "@/lib/utils/reportMessages";
+import { isBudgetSnapshotStale, localizeBudgetForecastError, localizeBudgetProjectionReason } from "@/lib/utils/reportMessages";
+import { Link } from "@tanstack/react-router";
 import { Coins, RefreshCw, TrendingDown, TrendingUp } from "lucide-react";
 import { useQueryStates } from "nuqs";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 
 const BUDGET_OWNER_TYPES = ["team", "virtual_key", "customer", "model_config", "provider_config", "unassigned"] as const;
 
@@ -50,6 +52,20 @@ function budgetOwnerType(budget: Budget): string {
 
 function budgetOwnerID(budget: Budget): string {
 	return budget.owner_id || budget.team_id || budget.virtual_key_id || budget.customer_id || "";
+}
+
+function alertScopeForBudgetOwner(ownerType: string): string | null {
+	switch (ownerType) {
+		case "team":
+		case "virtual_key":
+		case "customer":
+		case "user":
+			return ownerType;
+		case "model_config":
+			return "model";
+		default:
+			return null;
+	}
 }
 
 // BudgetProjectionRow — renders a single budget's projection. The query
@@ -170,19 +186,61 @@ function BudgetProjectionRow({ budget }: { budget: Budget }) {
 								</span>
 							</div>
 						)}
-						{data.sampled_at && (
-							<p className="text-muted-foreground text-xs">
-								{t("budgetForecast.lastSampled")} {dateFormatter.format(new Date(data.sampled_at))}
-							</p>
-						)}
 					</div>
 				) : (
 					<div className="border-t pt-2">
 						<p className="text-muted-foreground text-xs" data-testid={`budget-forecast-no-projection-${budgetId}`}>
-							{data.reason ?? t("budgetForecast.noProjectionReason")}
+							{localizeBudgetProjectionReason(data.reason_code, data.reason, t)}
 						</p>
 					</div>
 				)}
+
+				<div className="flex flex-wrap items-center gap-2 border-t pt-2 text-xs" data-testid={`budget-forecast-freshness-${budgetId}`}>
+					{data.sampled_at ? (
+						<span className="text-muted-foreground" data-testid={`budget-forecast-sampled-${budgetId}`}>
+							{t("budgetForecast.lastSampled")} {dateFormatter.format(new Date(data.sampled_at))}
+						</span>
+					) : (
+						<span className="text-muted-foreground" data-testid={`budget-forecast-sampled-${budgetId}`}>
+							{t("budgetForecast.neverSampled")}
+						</span>
+					)}
+					{data.sample_count !== undefined && (
+						<span className="text-muted-foreground" data-testid={`budget-forecast-samples-${budgetId}`}>
+							{t("budgetForecast.sampleCount", { count: data.sample_count })}
+						</span>
+					)}
+					{isBudgetSnapshotStale(data.sampled_at) && (
+						<span className="text-amber-600 dark:text-amber-400" data-testid={`budget-forecast-stale-${budgetId}`}>
+							{t("budgetForecast.staleWarning")}
+						</span>
+					)}
+				</div>
+
+				{(() => {
+					const scopeType = alertScopeForBudgetOwner(ownerType);
+					if (!scopeType || !ownerID) return null;
+					return (
+						<div className="flex flex-wrap items-center gap-3 text-xs">
+							<Link
+								to="/workspace/alerting/events"
+								search={{ scope_type: scopeType, scope_id: ownerID }}
+								className="text-primary hover:underline"
+								data-testid={`budget-forecast-alerts-${budgetId}`}
+							>
+								{t("budgetForecast.viewLinkedAlerts")} →
+							</Link>
+							<Link
+								to="/workspace/alerting"
+								search={{ scope_type: scopeType, scope_id: ownerID }}
+								className="text-primary hover:underline"
+								data-testid={`budget-forecast-rules-${budgetId}`}
+							>
+								{t("budgetForecast.viewLinkedRules")} →
+							</Link>
+						</div>
+					);
+				})()}
 			</CardContent>
 		</Card>
 	);
@@ -196,9 +254,12 @@ function BudgetProjectionRow({ budget }: { budget: Budget }) {
 export default function BudgetForecastView() {
 	const { t } = useTranslation("reports");
 	const { data, isLoading, isError, error, refetch, isFetching } = useGetBudgetsQuery();
+	const [sampleBudgetsNow, { isLoading: isSampling }] = useSnapshotBudgetsNowMutation();
+	const [sampleStatus, setSampleStatus] = useState<{ status: string; job_id: string } | null>(null);
 	const [filters, setFilters] = useQueryStates({
 		scope: parseAsSafeString.withDefault(""),
 		team_id: parseAsSafeString.withDefault(""),
+		budget_id: parseAsSafeString.withDefault(""),
 	});
 
 	const budgets = useMemo(() => data?.budgets ?? [], [data?.budgets]);
@@ -206,6 +267,7 @@ export default function BudgetForecastView() {
 		() =>
 			budgets.filter((budget) => {
 				const ownerType = budgetOwnerType(budget);
+				if (filters.budget_id && budget.id !== filters.budget_id) return false;
 				if (filters.scope && ownerType !== filters.scope) return false;
 				if (filters.team_id) {
 					if (ownerType !== "team") return false;
@@ -213,7 +275,7 @@ export default function BudgetForecastView() {
 				}
 				return true;
 			}),
-		[budgets, filters.scope, filters.team_id],
+		[budgets, filters.budget_id, filters.scope, filters.team_id],
 	);
 
 	const teamFallbackOption = useMemo(() => {
@@ -223,9 +285,20 @@ export default function BudgetForecastView() {
 		return { value: filters.team_id, label: matched.owner_name?.trim() || filters.team_id };
 	}, [budgets, filters.team_id]);
 
-	const hasFilters = !!filters.scope || !!filters.team_id;
+	const hasFilters = !!filters.scope || !!filters.team_id || !!filters.budget_id;
 	const clearFilters = () => {
-		void setFilters({ scope: null, team_id: null });
+		void setFilters({ scope: null, team_id: null, budget_id: null });
+	};
+
+	const onSampleNow = async () => {
+		try {
+			const result = await sampleBudgetsNow().unwrap();
+			setSampleStatus({ status: result.status, job_id: result.job_id });
+			toast.success(t("budgetForecast.sampleQueued", { jobId: result.job_id }));
+			void refetch();
+		} catch {
+			toast.error(t("budgetForecast.sampleFailed"));
+		}
 	};
 
 	return (
@@ -238,15 +311,33 @@ export default function BudgetForecastView() {
 					</h1>
 					<p className="text-muted-foreground mt-1 text-sm">{t("budgetForecast.subtitle")}</p>
 				</div>
-				<button
-					type="button"
-					onClick={() => refetch()}
-					className="text-muted-foreground hover:text-foreground flex items-center gap-1 text-sm"
-					data-testid="budget-forecast-refresh"
-				>
-					<RefreshCw className={isFetching ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
-					{t("refresh")}
-				</button>
+				<div className="flex flex-wrap items-center gap-3">
+					{sampleStatus && (
+						<span className="text-muted-foreground text-xs" data-testid="budget-forecast-sample-status">
+							{t("budgetForecast.sampleStatus", { status: sampleStatus.status })} · {sampleStatus.job_id}
+						</span>
+					)}
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						onClick={() => void onSampleNow()}
+						disabled={isSampling}
+						data-testid="budget-forecast-sample-now"
+					>
+						<RefreshCw className={isSampling ? "mr-1 h-3.5 w-3.5 animate-spin" : "mr-1 h-3.5 w-3.5"} />
+						{isSampling ? t("budgetForecast.sampling") : t("budgetForecast.sampleNow")}
+					</Button>
+					<button
+						type="button"
+						onClick={() => refetch()}
+						className="text-muted-foreground hover:text-foreground flex items-center gap-1 text-sm"
+						data-testid="budget-forecast-refresh"
+					>
+						<RefreshCw className={isFetching ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
+						{t("refresh")}
+					</button>
+				</div>
 			</header>
 
 			{isLoading && (
@@ -340,8 +431,9 @@ export default function BudgetForecastView() {
 				<CardHeader>
 					<CardTitle className="text-sm">{t("budgetForecast.notesTitle")}</CardTitle>
 				</CardHeader>
-				<CardContent>
+				<CardContent className="space-y-1">
 					<p className="text-muted-foreground text-xs">{t("budgetForecast.note1")}</p>
+					<p className="text-muted-foreground text-xs">{t("budgetForecast.note2")}</p>
 				</CardContent>
 			</Card>
 		</div>

@@ -530,3 +530,62 @@ func TestAlertEventHandlersStateOrphanAndDeliveryResults(t *testing.T) {
 	assert.Empty(t, detail["rule_name"])
 	assert.Equal(t, "delivered", detail["delivery_summary"])
 }
+
+// TestAlertRuleHandlersAdditiveSummary verifies the list/detail responses
+// expose the additive scope_name / last_event_* / cooldown_until fields the
+// admin UI renders without extra round-trips.
+func TestAlertRuleHandlersAdditiveSummary(t *testing.T) {
+	store := newAlertingHandlerTestStore(t)
+	ctx := context.Background()
+	require.NoError(t, store.DB().Create(&tables.TableTeam{ID: "t-h", Name: "Handler Team"}).Error)
+
+	rule := &tables.TableAlertRule{
+		Name:            "Handler summary",
+		ScopeType:       tables.AlertScopeTeam,
+		ScopeID:         "t-h",
+		Metric:          tables.AlertMetricBudgetUsagePercent,
+		Comparison:      tables.AlertComparisonGTE,
+		Threshold:       80,
+		CooldownMinutes: 60,
+		Status:          tables.AlertStatusEnabled,
+	}
+	require.NoError(t, store.CreateAlertRule(ctx, rule))
+	ev := &tables.TableAlertEvent{
+		RuleID:      rule.ID,
+		ScopeType:   tables.AlertScopeTeam,
+		ScopeID:     "t-h",
+		Event:       string(tables.WebhookEventAlertBudgetThreshold),
+		MetricValue: 85,
+		Threshold:   80,
+		TriggeredAt: time.Now().UTC(),
+	}
+	require.NoError(t, store.CreateAlertEvent(ctx, ev))
+	require.NoError(t, store.UpdateAlertEventDeliveryStatus(ctx, ev.ID, tables.AlertEventDeliveryStatusDelivered))
+
+	h := NewAlertingHandler(store, nil, nil)
+
+	listCtx := newAlertingRequestCtx(http.MethodGet, "/api/alert-rules", "", nil)
+	h.listAlertRules(listCtx)
+	require.Equal(t, fasthttp.StatusOK, listCtx.Response.StatusCode(), "body: %s", listCtx.Response.Body())
+	listPayload := decodeJSONResponse(t, listCtx)
+	rules, ok := listPayload["rules"].([]any)
+	require.True(t, ok)
+	require.Len(t, rules, 1)
+	row := rules[0].(map[string]any)
+	assert.Equal(t, "Handler Team", row["scope_name"])
+	assert.Equal(t, ev.ID, row["last_event_id"])
+	assert.Equal(t, tables.AlertEventDeliveryStatusDelivered, row["last_event_delivery_status"])
+	assert.NotEmpty(t, row["last_triggered_at"])
+	assert.NotEmpty(t, row["cooldown_until"])
+
+	detailCtx := newAlertingRequestCtx(http.MethodGet, "/api/alert-rules/"+rule.ID, "", map[string]string{"id": rule.ID})
+	h.getAlertRule(detailCtx)
+	require.Equal(t, fasthttp.StatusOK, detailCtx.Response.StatusCode(), "body: %s", detailCtx.Response.Body())
+	detailPayload := decodeJSONResponse(t, detailCtx)
+	ruleObj := detailPayload["rule"].(map[string]any)
+	assert.Equal(t, "Handler Team", ruleObj["scope_name"])
+	assert.Equal(t, ev.ID, ruleObj["last_event_id"])
+	recent := detailPayload["recent_events"].([]any)
+	require.Len(t, recent, 1)
+	assert.Equal(t, tables.AlertMetricBudgetUsagePercent, recent[0].(map[string]any)["metric"])
+}

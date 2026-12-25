@@ -61,6 +61,36 @@ vi.mock("@/components/entitySelectors/virtualKeySelector", () => ({
 	),
 }));
 
+vi.mock("@/components/entitySelectors/userSelector", () => ({
+	UserSelector: ({
+		value,
+		onChange,
+		fallbackOption,
+	}: {
+		value: string;
+		onChange: (value: string) => void;
+		fallbackOption?: { value: string; label: string } | null;
+	}) => (
+		<button
+			type="button"
+			data-testid="mock-user-selector"
+			data-value={value}
+			data-fallback={fallbackOption?.value ?? ""}
+			onClick={() => onChange("user-1")}
+		>
+			{value || "none"}
+		</button>
+	),
+}));
+
+vi.mock("@/components/entitySelectors/modelConfigSelector", () => ({
+	ModelConfigSelector: ({ value, onChange }: { value: string; onChange: (value: string) => void }) => (
+		<button type="button" data-testid="mock-model-selector" data-value={value} onClick={() => onChange("mc-1")}>
+			{value || "none"}
+		</button>
+	),
+}));
+
 vi.mock("@/components/entitySelectors/webhookEndpointSelector", () => ({
 	WebhookEndpointSelector: ({ value, onChange }: { value: string; onChange: (value: string) => void }) => (
 		<button type="button" data-testid="mock-webhook-selector" data-value={value} onClick={() => onChange("wh-1")}>
@@ -163,7 +193,7 @@ describe("AlertRuleSheet (Phase 3)", () => {
 		render(<AlertRuleSheet open onOpenChange={vi.fn()} rule={null} onSubmit={mocks.onSubmit} isSubmitting={false} />);
 
 		const metrics = await openOptions("alerting-metric");
-		expect(metrics).toEqual(["metric_budget_usage_percent", "metric_budget_usage_amount"]);
+		expect(metrics).toEqual(["metric_budget_usage_percent", "metric_budget_usage_amount", "metric_spend_rate", "metric_error_rate"]);
 		fireEvent.keyDown(screen.getByTestId("alerting-metric"), { key: "Escape" });
 
 		const comparisons = await openOptions("alerting-comparison");
@@ -223,6 +253,39 @@ describe("AlertRuleSheet (Phase 3)", () => {
 		expect(within(scopeWrapper).getByTestId("mock-team-selector").getAttribute("data-fallback")).toBe("team-9");
 		expect(within(scopeWrapper).queryByPlaceholderText("UUID")).toBeNull();
 		expect(screen.getByTestId("mock-webhook-selector").getAttribute("data-value")).toBe("wh-existing");
+	});
+
+	it("supports user/model scopes through entity selectors and spend_rate/error_rate metrics", async () => {
+		render(<AlertRuleSheet open onOpenChange={vi.fn()} rule={null} onSubmit={mocks.onSubmit} isSubmitting={false} />);
+		fireEvent.change(screen.getByTestId("alerting-name"), { target: { value: "User spend rate" } });
+		await selectOption("alerting-scope-type", "scope_user");
+		fireEvent.click(screen.getByTestId("mock-user-selector"));
+		await selectOption("alerting-metric", "metric_spend_rate");
+		fireEvent.change(screen.getByTestId("alerting-threshold"), { target: { value: "5" } });
+		fireEvent.change(screen.getByTestId("alerting-cooldown"), { target: { value: "10" } });
+		fireEvent.click(screen.getByTestId("mock-webhook-selector"));
+		fireEvent.click(screen.getByTestId("alerting-submit"));
+		await waitFor(() => expect(mocks.onSubmit).toHaveBeenCalledTimes(1));
+		expect(mocks.onSubmit).toHaveBeenCalledWith(
+			expect.objectContaining({
+				scope_type: "user",
+				scope_id: "user-1",
+				metric: "spend_rate",
+			}),
+		);
+
+		mocks.onSubmit.mockReset();
+		mocks.onSubmit.mockResolvedValue(undefined);
+		await selectOption("alerting-scope-type", "scope_model");
+		fireEvent.click(screen.getByTestId("mock-model-selector"));
+		fireEvent.click(screen.getByTestId("alerting-submit"));
+		await waitFor(() => expect(mocks.onSubmit).toHaveBeenCalledTimes(1));
+		expect(mocks.onSubmit).toHaveBeenCalledWith(
+			expect.objectContaining({
+				scope_type: "model",
+				scope_id: "mc-1",
+			}),
+		);
 	});
 
 	it("warns when the selected webhook endpoint is not subscribed or disabled", async () => {

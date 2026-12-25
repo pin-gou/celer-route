@@ -335,6 +335,13 @@ export interface BudgetProjection {
 	risk_level: string;
 }
 
+export interface BudgetRiskThresholds {
+	high_usage_percent?: number;
+	medium_usage_percent?: number;
+	high_hours_to_exhaustion?: number;
+	medium_hours_to_exhaustion?: number;
+}
+
 export interface BudgetProjectionResponse {
 	budget_id: string;
 	used_amount: number;
@@ -346,6 +353,10 @@ export interface BudgetProjectionResponse {
 	projection?: BudgetProjection;
 	has_projection: boolean;
 	reason?: string;
+	/** Stable localizable reason code (no_snapshots / no_window_snapshots / insufficient_samples / non_positive_rate). */
+	reason_code?: string;
+	/** Risk classification thresholds advertised by the projection endpoint. */
+	risk_thresholds?: BudgetRiskThresholds;
 }
 
 // ── Idle keys ─────────────────────────────────────────────────────

@@ -150,7 +150,22 @@
 			"invalidWindow": "The selected time window is invalid. Check the start and end dates (UTC).",
 			"notFound": "This budget no longer exists.",
 			"loadFailed": "Unable to load the budget forecast. Try refreshing."
-		}
+		},
+		"sampleNow": "Sample now",
+		"sampling": "Sampling…",
+		"sampleQueued": "Sampling job queued ({{jobId}})",
+		"sampleStatus": "Job status: {{status}}",
+		"sampleFailed": "Failed to enqueue the sampling job.",
+		"neverSampled": "Never sampled",
+		"sampleCount": "{{count}} sample(s)",
+		"staleWarning": "Last sample is older than 2 hours; sampling may have stopped.",
+		"reason_no_snapshots": "No budget snapshots available yet; click Sample now or wait for the hourly sample.",
+		"reason_no_window_snapshots": "No budget snapshots in the current budget reset window yet.",
+		"reason_insufficient_samples": "At least two snapshots in the current budget window are required to project a spending rate.",
+		"reason_non_positive_rate": "Spending is flat or decreasing in the current budget window; no exhaustion time is projected.",
+		"viewLinkedAlerts": "View alerts for this owner",
+		"viewLinkedRules": "View alert rules",
+		"note2": "Snapshot timestamps are stored in UTC and displayed in your local timezone; budget reset windows are evaluated in UTC."
 	},
 	"idleKeys": {
 		"title": "Idle keys",

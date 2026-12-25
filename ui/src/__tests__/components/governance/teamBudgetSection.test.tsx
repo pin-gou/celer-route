@@ -15,6 +15,17 @@ vi.mock("sonner", () => ({
 	toast: { success: vi.fn(), error: vi.fn() },
 }));
 
+vi.mock("@tanstack/react-router", () => ({
+	Link: ({ to, search, children, ...rest }: { to?: string; search?: Record<string, string>; children?: ReactNode }) => {
+		const query = search ? `?${new URLSearchParams(search).toString()}` : "";
+		return (
+			<a href={`${to ?? ""}${query}`} {...rest}>
+				{children}
+			</a>
+		);
+	},
+}));
+
 vi.mock("react-i18next", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("react-i18next")>();
 	return {
@@ -47,5 +58,17 @@ describe("TeamBudgetSection — actual-cost boundary", () => {
 
 		expect(screen.getByTestId("team-budget-actual-boundary").textContent).toBe("teams.budget.actualCostBoundary");
 		expect(screen.getByTestId("team-budget-row-b-1").textContent).toContain("$25");
+	});
+
+	it("offers read-only links to the team's recent alerts and budget forecast", () => {
+		render(<TeamBudgetSection team={team} />);
+
+		expect(screen.getByTestId("team-budget-row-b-1-alerts").getAttribute("href")).toBe(
+			"/workspace/alerting/events?scope_type=team&scope_id=team-1",
+		);
+		expect(screen.getByTestId("team-budget-row-b-1-forecast").getAttribute("href")).toBe(
+			"/workspace/reports/budget-forecast?team_id=team-1&budget_id=b-1",
+		);
+		expect(screen.getByTestId("team-budget-row-b-1-alerts").textContent).toContain("teams.budget.viewAlerts");
 	});
 });

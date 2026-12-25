@@ -842,7 +842,9 @@
 			"maxRequests": "Maximum requests",
 			"calendarAligned": "Align to calendar cycle",
 			"calendarAlignedDesc": "Reset budgets and rate limits at the start of each period instead of rolling from creation date. Applies to durations of a day or longer.",
-			"invalidBudget": "Every budget line needs a limit of zero or more."
+			"invalidBudget": "Every budget line needs a limit of zero or more.",
+			"viewAlerts": "Recent alerts",
+			"viewForecast": "Budget forecast"
 		},
 		"memberUsage": {
 			"title": "Member usage (this month)",

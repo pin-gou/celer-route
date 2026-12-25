@@ -487,24 +487,24 @@
 
 ### Phase 8：事件中心与规则产品面——事件页、详情操作、真实投递、投影 UI 与互链（P1/P2 · R4/T4/T1/T2/T5/R5/R6/R7 UI/V2–V5）
 
-- [ ] 8.1 **red before green（vitest）**：先写/改失败用例——
+- [x] 8.1 **red before green（vitest）**：先写/改失败用例——
   - 事件中心列表/详情渲染与筛选（按规则/scope/event/投递状态/时间窗口/state，nuqs query state，orphan 事件可读、投递真实结果展示、错误态非空态）；先确认失败
   - 规则详情：编辑/删除/启停入口、投递明细（真实结果，区分「已入队」与「已送达」）、投影卡片仅在可关联 budget_id 时展示且不会误传 `ruleId` 作 budgetId、测试发送按每通道真实结果 toast/行内反馈；规则列表最近触发/最近投递/快速启停、作用域/通道可读名称与单位；先确认失败
   - 预算预测页「立即采样」按钮展示 job 状态/上次采样/样本数/本地化 reason；先确认失败
-- [ ] 8.2 新增路由目录 `ui/app/workspace/alerting/events/{layout.tsx,page.tsx,views/}`（及事件详情路由 `$eventId` 若需要）：
+- [x] 8.2 新增路由目录 `ui/app/workspace/alerting/events/{layout.tsx,page.tsx,views/}`（及事件详情路由 `$eventId` 若需要）：
   - 全局事件中心列表：读取后端后端真实字段（`event/scope/rule_name/metric_value/threshold/message/delivery_status/真实投递结果/triggered_at/resolved_at`），支持 rule_id/scope_type/scope_id/event/投递状态/state/时间窗口过滤（nuqs）与分页；筛选选项本地化；删除规则后的 orphan 事件仍可访问并展示标记；错误/空态区分
   - 事件详情：展示观测值/阈值/单位/消息/范围可读归属（scope_id 解析 team/VK/customer/user/model 名称，回退 id）、触发→恢复时间、投递通道与 `webhook_deliveries` 真实结果/失败原因、关联规则跳转（规则已删显示 orphan）；保留/新增 `alert-events-*` testid
   - 复用表格/卡片组件；不手写实体 picker（筛选若有实体选择走 `ui/components/entitySelectors/` 或现有选择器；关联规则名用查询结果）
-- [ ] 8.3 `ui/app/workspace/alerting/views/alertRulesTable.tsx` + `$ruleId/views/alertRuleDetailView.tsx` + `ui/lib/store/apis/alertingApi.ts`：
+- [x] 8.3 `ui/app/workspace/alerting/views/alertRulesTable.tsx` + `$ruleId/views/alertRuleDetailView.tsx` + `ui/lib/store/apis/alertingApi.ts`：
   - 列表增加最近触发时间/最近投递状态/冷却中/命中过信息（后端 additive 字段或事件查询 summaries 如需要，同步补后端小改与测试）、快速 enable/disable（复用 update mutation）、可读作用域/通道名称与阈值单位、metric/comparison/status 全中文化；保留既有 testid，新增必要 testid
   - 详情增加编辑/删除/启停（复用 alertRuleSheet 与 delete mutation，确认弹窗）、投递明细/事件列表（真实结果）、测试发送反馈逐通道展示（成功/失败/未找到 endpoint/未订阅/disabled，不再永远成功 toast）；修正投影卡片绑定（移除 `budget_consumption` 判断与 `ruleId→budgetId` 误用；规则无 budget_id 时隐藏或给出说明，改为在预算预测/团队预算卡片按 budget_id 展示投影并支持关联告警规则查询）
   - `alertingApi.ts` 补齐事件中心查询参数/响应类型（含 additive 可读字段、真实投递结果、`state`、`start_time/end_time`）、规则摘要 additive 字段、测试发送每通道结果类型、投影响应 job/status 与 reason 字段；细粒度 tags 谨慎设计（事件列表/详情/规则列表/规则详情）
-- [ ] 8.4 预算预测与团队详情互链：
+- [x] 8.4 预算预测与团队详情互链：
   - `ui/app/workspace/reports/budget-forecast/views/budgetForecastView.tsx` + `reportsApi.ts`：新增「立即采样」（调用 `POST /api/alert-rules/snapshot-budgets`，展示 job 状态/刷新）、展示 `lastSampled`/`sample_count`/采样停更提示/窗口重置提示与本地化 `reason`；保留既有 `budget-forecast-*` testid，新增采样/新鲜度 testid；与目标 3 归属筛选兼容
   - 团队详情预算区（`ui/app/workspace/governance/teams/$teamId/views/teamBudgetSection.tsx`）增加只读「该预算最近告警/预测」入口（跳转告警事件按 team 预筛/预算预测；不新增成员端点/权限枚举）；规则详情/预算预测互相跳转（T1）
   - `ui/hooks/useNavItems.tsx`：Alerting 导航子项/入口统一（避免重复/依赖折叠不稳定，确认既有可达性），新增事件中心入口；`ui/app/workspace/alerting/page.tsx` 增加事件中心/Tab 入口与 landing（保留旧 testid）
-- [ ] 8.5 i18n：`ui/locales/en/alerting.json`、`zh-CN/alerting.json`、`en/reports.json`、`zh-CN/reports.json`、`en/common.json`、`zh-CN/common.json`、`en/governance-ui.json`、`zh-CN/governance-ui.json` 补齐事件中心/详情/筛选/投递结果/投影采样/互链/错误态文案；统一 UTC/本地时区说明与时间格式（V3/R9），LLM token 用「词元」
-- [ ] 8.6 vitest：新增/更新 alerting 事件中心/详情/规则列表/规则详情/预算预测采样/团队入口用例；确认既有 testid 保留与新增 testid 覆盖
+- [x] 8.5 i18n：`ui/locales/en/alerting.json`、`zh-CN/alerting.json`、`en/reports.json`、`zh-CN/reports.json`、`en/common.json`、`zh-CN/common.json`、`en/governance-ui.json`、`zh-CN/governance-ui.json` 补齐事件中心/详情/筛选/投递结果/投影采样/互链/错误态文案；统一 UTC/本地时区说明与时间格式（V3/R9），LLM token 用「词元」
+- [x] 8.6 vitest：新增/更新 alerting 事件中心/详情/规则列表/规则详情/预算预测采样/团队入口用例；确认既有 testid 保留与新增 testid 覆盖
 
 **涉及文件**：
 - `ui/app/workspace/alerting/events/layout.tsx`、`page.tsx`、`views/*`（含事件详情视图/路由如需要）

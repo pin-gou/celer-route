@@ -1,5 +1,7 @@
 import { CustomerSelector } from "@/components/entitySelectors/customerSelector";
+import { ModelConfigSelector } from "@/components/entitySelectors/modelConfigSelector";
 import { TeamSelector } from "@/components/entitySelectors/teamSelector";
+import { UserSelector } from "@/components/entitySelectors/userSelector";
 import { VirtualKeySelector } from "@/components/entitySelectors/virtualKeySelector";
 import { WebhookEndpointSelector } from "@/components/entitySelectors/webhookEndpointSelector";
 import { Button } from "@/components/ui/button";
@@ -17,10 +19,10 @@ import { Controller, useFieldArray, useForm, useWatch } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { type AlertTranslate, localizeAlertError } from "./alertMessages";
 
-const SCOPE_OPTIONS: AlertRuleFormValues["scope_type"][] = ["global", "team", "customer", "virtual_key"];
-// Only metrics with an evaluator are offered in P0. spend_rate / error_rate
-// stay hidden until their evaluator lands; cache_miss_rate is never exposed.
-const METRIC_OPTIONS: AlertRuleFormValues["metric"][] = ["budget_usage_percent", "budget_usage_amount"];
+const SCOPE_OPTIONS: AlertRuleFormValues["scope_type"][] = ["global", "team", "customer", "virtual_key", "user", "model"];
+// Every metric with an evaluator is offered; cache_miss_rate has none and is
+// rejected by the backend with 422, so it stays hidden.
+const METRIC_OPTIONS: AlertRuleFormValues["metric"][] = ["budget_usage_percent", "budget_usage_amount", "spend_rate", "error_rate"];
 const COMPARISON_OPTIONS: AlertRuleFormValues["comparison"][] = ["gte", "lte"];
 const STATUS_OPTIONS: AlertRuleFormValues["status"][] = ["enabled", "disabled"];
 
@@ -38,11 +40,14 @@ function toFormValues(rule: AlertRule | null): AlertRuleFormValues {
 			channels: [{ type: "webhook", webhook_id: "" }],
 		};
 	}
+	const metric = METRIC_OPTIONS.includes(rule.metric as AlertRuleFormValues["metric"])
+		? (rule.metric as AlertRuleFormValues["metric"])
+		: "budget_usage_percent";
 	return {
 		name: rule.name,
 		scope_type: rule.scope_type,
 		scope_id: rule.scope_id,
-		metric: rule.metric === "budget_usage_amount" ? "budget_usage_amount" : "budget_usage_percent",
+		metric,
 		threshold: String(rule.threshold),
 		comparison: rule.comparison,
 		cooldown_minutes: String(rule.cooldown_minutes),
@@ -198,7 +203,13 @@ export function AlertRuleSheet({ open, onOpenChange, rule, onSubmit, isSubmittin
 											if (scopeType === "virtual_key") {
 												return <VirtualKeySelector value={field.value} onChange={field.onChange} fallbackOption={fallbackOption} />;
 											}
-											return <span className="text-muted-foreground text-xs">{t(`scope_${scopeType}`)}</span>;
+											if (scopeType === "user") {
+												return <UserSelector value={field.value} onChange={field.onChange} fallbackOption={fallbackOption} />;
+											}
+											if (scopeType === "model") {
+												return <ModelConfigSelector value={field.value} onChange={field.onChange} fallbackOption={fallbackOption} />;
+											}
+											return <span className="text-muted-foreground text-xs">{t("scope_global")}</span>;
 										}}
 									/>
 								</div>

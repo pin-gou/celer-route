@@ -1,0 +1,202 @@
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { getErrorMessage, useGetAlertEventQuery } from "@/lib/store";
+import { Link, useParams } from "@tanstack/react-router";
+import { ArrowLeft, BellRing, Clock, History, Loader2, Send } from "lucide-react";
+import { useMemo } from "react";
+import { useTranslation } from "react-i18next";
+import {
+	deliveryStatusVariant,
+	eventLabel,
+	formatDuration,
+	formatMetricValue,
+	recoveryState,
+	recoveryVariant,
+	scopeDisplayName,
+} from "../../../views/alertFormat";
+import { EventDeliveryResults } from "../../views/eventDeliveryResults";
+
+export default function AlertEventDetailView() {
+	const { eventId } = useParams({ from: "/workspace/alerting/events/$eventId" });
+	const { t } = useTranslation("alerting");
+	const { data: event, isLoading, isError, error, refetch } = useGetAlertEventQuery(eventId);
+
+	const orphan = useMemo(() => !!event && (event.rule_deleted || !event.rule_name), [event]);
+
+	if (isLoading) {
+		return (
+			<div className="flex min-h-[40vh] items-center justify-center" data-testid="alert-event-detail-loading">
+				<Loader2 className="text-muted-foreground h-6 w-6 animate-spin" />
+			</div>
+		);
+	}
+
+	if (isError || !event) {
+		return (
+			<div className="mx-auto max-w-3xl space-y-4 p-8" data-testid="alert-event-detail-error">
+				<h1 className="text-foreground text-xl font-semibold">{t("eventDetail_notFound")}</h1>
+				<p className="text-muted-foreground text-sm">{getErrorMessage(error) || t("eventDetail_loadFailed")}</p>
+				<div className="flex items-center gap-2">
+					<Button variant="outline" size="sm" onClick={() => refetch()} data-testid="alert-event-detail-retry">
+						{t("events_retry")}
+					</Button>
+					<Button asChild variant="outline">
+						<Link to="/workspace/alerting/events">
+							<ArrowLeft className="mr-2 h-4 w-4" /> {t("eventDetail_back")}
+						</Link>
+					</Button>
+				</div>
+			</div>
+		);
+	}
+
+	const state = recoveryState(event);
+	const metric = event.metric;
+
+	return (
+		<div className="mx-auto max-w-4xl space-y-6 p-6" data-testid="alert-event-detail">
+			<header className="flex flex-wrap items-start justify-between gap-3">
+				<div>
+					<Button asChild variant="ghost" size="sm" className="mb-2">
+						<Link to="/workspace/alerting/events" data-testid="alert-event-detail-back">
+							<ArrowLeft className="mr-1 h-3 w-3" /> {t("eventDetail_back")}
+						</Link>
+					</Button>
+					<h1 className="text-foreground flex items-center gap-2 text-2xl font-semibold">
+						<History className="h-6 w-6" /> {eventLabel(event.event, t)}
+					</h1>
+					<p className="text-muted-foreground mt-1 font-mono text-xs">{event.id}</p>
+				</div>
+				<div className="flex flex-wrap items-center gap-2">
+					<Badge variant={recoveryVariant(event)}>{t(`status_${state}`)}</Badge>
+					{orphan && (
+						<Badge variant="outline" data-testid="alert-event-detail-orphan">
+							{t("ruleDeleted")}
+						</Badge>
+					)}
+				</div>
+			</header>
+
+			<div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+				<Card>
+					<CardHeader>
+						<CardTitle className="text-base">{t("eventDetail_value")}</CardTitle>
+					</CardHeader>
+					<CardContent className="space-y-1 text-sm">
+						<div className="text-xl font-semibold" data-testid="alert-event-detail-value">
+							{formatMetricValue(metric, event.metric_value)}
+						</div>
+						<div className="text-muted-foreground text-xs">
+							{t("eventDetail_threshold")}: {formatMetricValue(metric, event.threshold)}
+						</div>
+					</CardContent>
+				</Card>
+				<Card>
+					<CardHeader>
+						<CardTitle className="text-base">{t("eventDetail_scope")}</CardTitle>
+					</CardHeader>
+					<CardContent className="space-y-1 text-sm">
+						<Badge variant="outline">{t(`scope_${event.scope_type}`)}</Badge>
+						{event.scope_type !== "global" && (
+							<div className="text-muted-foreground text-xs break-words" data-testid="alert-event-detail-scope-name">
+								{scopeDisplayName(event.scope_type, event.scope_id, event.scope_name, t)}
+							</div>
+						)}
+					</CardContent>
+				</Card>
+				<Card>
+					<CardHeader>
+						<CardTitle className="text-base">{t("eventDetail_rule")}</CardTitle>
+					</CardHeader>
+					<CardContent className="space-y-2 text-sm">
+						{orphan ? (
+							<div className="text-muted-foreground text-xs" data-testid="alert-event-detail-orphan-id">
+								{t("ruleDeleted")} · <span className="font-mono">{event.rule_id}</span>
+							</div>
+						) : (
+							<Button asChild variant="link" size="sm" className="h-auto px-0" data-testid="alert-event-detail-rule-link">
+								<Link to="/workspace/alerting/$ruleId" params={{ ruleId: event.rule_id }}>
+									<BellRing className="mr-1 h-3 w-3" /> {event.rule_name}
+								</Link>
+							</Button>
+						)}
+						{event.rule_id && (
+							<Button asChild variant="link" size="sm" className="block h-auto px-0 text-xs">
+								<Link to="/workspace/alerting/events" search={{ rule_id: event.rule_id }}>
+									{t("eventDetail_viewRuleEvents")} →
+								</Link>
+							</Button>
+						)}
+					</CardContent>
+				</Card>
+			</div>
+
+			<Card>
+				<CardHeader>
+					<CardTitle className="text-base">{t("eventDetail_message")}</CardTitle>
+				</CardHeader>
+				<CardContent>
+					<p className="text-sm break-words" data-testid="alert-event-detail-message">
+						{event.message || "—"}
+					</p>
+				</CardContent>
+			</Card>
+
+			<Card data-testid="alert-event-detail-timeline">
+				<CardHeader>
+					<CardTitle className="flex items-center gap-2 text-base">
+						<Clock className="h-4 w-4" />
+						{t("eventDetail_recovery")}
+					</CardTitle>
+					<CardDescription>{t("timezoneNote")}</CardDescription>
+				</CardHeader>
+				<CardContent className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-3">
+					<div>
+						<p className="text-muted-foreground text-xs">{t("eventDetail_triggered")}</p>
+						<p data-testid="alert-event-detail-triggered">{new Date(event.triggered_at).toLocaleString()}</p>
+					</div>
+					<div>
+						<p className="text-muted-foreground text-xs">{t("eventDetail_resolved")}</p>
+						<p data-testid="alert-event-detail-resolved">
+							{event.resolved_at ? new Date(event.resolved_at).toLocaleString() : t("eventDetail_stillFiring")}
+						</p>
+					</div>
+					<div>
+						<p className="text-muted-foreground text-xs">{t("eventDetail_duration")}</p>
+						<p data-testid="alert-event-detail-duration">
+							{event.resolved_at ? formatDuration(event.triggered_at, event.resolved_at, t) : "—"}
+						</p>
+					</div>
+				</CardContent>
+			</Card>
+
+			<Card data-testid="alert-event-detail-delivery">
+				<CardHeader>
+					<CardTitle className="flex items-center gap-2 text-base">
+						<Send className="h-4 w-4" />
+						{t("eventDetail_delivery")}
+					</CardTitle>
+					<CardDescription>{t("eventDetail_deliveryNote")}</CardDescription>
+				</CardHeader>
+				<CardContent className="space-y-3">
+					<div className="flex flex-wrap items-center gap-2 text-sm">
+						<span className="text-muted-foreground text-xs">{t("col_delivery_status")}</span>
+						<Badge variant={deliveryStatusVariant(event.delivery_status)} data-testid="alert-event-detail-delivery-status">
+							{t(`delivery_${event.delivery_status}`)}
+						</Badge>
+						{event.delivery_summary && (
+							<span className="text-muted-foreground text-xs">
+								{t("eventDetail_deliverySummary")}: {event.delivery_summary}
+							</span>
+						)}
+					</div>
+					<div className="space-y-1 text-xs">
+						<p className="text-muted-foreground">{t("eventDetail_channels")}</p>
+						<EventDeliveryResults event={event} t={t} testIdPrefix="alert-event-detail" />
+					</div>
+				</CardContent>
+			</Card>
+		</div>
+	);
+}

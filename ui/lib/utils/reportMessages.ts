@@ -188,6 +188,30 @@ export function localizeBudgetForecastError(raw: string, t: ReportTranslate): st
 	return t("budgetForecast.errors.loadFailed");
 }
 
+// Maps the projection endpoint's stable reason_code to localized copy. Falls
+// back to the raw reason string so older servers keep working.
+export function localizeBudgetProjectionReason(reasonCode: string | undefined, rawReason: string | undefined, t: ReportTranslate): string {
+	switch (reasonCode) {
+		case "no_snapshots":
+			return t("budgetForecast.reason_no_snapshots");
+		case "no_window_snapshots":
+			return t("budgetForecast.reason_no_window_snapshots");
+		case "insufficient_samples":
+			return t("budgetForecast.reason_insufficient_samples");
+		case "non_positive_rate":
+			return t("budgetForecast.reason_non_positive_rate");
+		default:
+			return rawReason && rawReason.trim() ? rawReason : t("budgetForecast.noProjectionReason");
+	}
+}
+
+export function isBudgetSnapshotStale(sampledAt: string | undefined, now: Date = new Date(), thresholdHours = 2): boolean {
+	if (!sampledAt) return false;
+	const parsed = new Date(sampledAt);
+	if (!Number.isFinite(parsed.getTime())) return false;
+	return now.getTime() - parsed.getTime() > thresholdHours * 60 * 60 * 1000;
+}
+
 export function localizeStandardPriceError(raw: string, t: ReportTranslate): string {
 	const text = lower(raw);
 	if (text.includes("already exists") || text.includes("duplicate") || text.includes("conflict")) {

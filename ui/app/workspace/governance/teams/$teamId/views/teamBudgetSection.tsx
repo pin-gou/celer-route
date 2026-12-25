@@ -10,7 +10,8 @@ import { getErrorMessage, useUpdateTeamMutation } from "@/lib/store";
 import type { Budget, RateLimit, Team } from "@/lib/types/governance";
 import { parseResetPeriod } from "@/lib/utils/governance";
 import { formatCurrencyNumber, formatCompactNumber } from "@/lib/utils/numbers";
-import { Loader2, Pencil, Wallet } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { BellRing, Loader2, Pencil, TrendingDown, Wallet } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -63,7 +64,7 @@ export default function TeamBudgetSection({ team }: { team: Team }) {
 						{budgets.length > 0 && (
 							<div className="space-y-2" data-testid="team-budget-list">
 								{budgets.map((budget) => (
-									<BudgetUsageRow key={budget.id} budget={budget} />
+									<BudgetUsageRow key={budget.id} teamId={team.id} budget={budget} />
 								))}
 							</div>
 						)}
@@ -77,7 +78,7 @@ export default function TeamBudgetSection({ team }: { team: Team }) {
 	);
 }
 
-function BudgetUsageRow({ budget }: { budget: Budget }) {
+function BudgetUsageRow({ teamId, budget }: { teamId: string; budget: Budget }) {
 	const { t } = useTranslation("governance-ui");
 	const pct = budget.max_limit > 0 ? Math.min(100, (budget.current_usage / budget.max_limit) * 100) : 0;
 	const quarterStart = budget.reset_config?.quarter_start_month;
@@ -98,6 +99,26 @@ function BudgetUsageRow({ budget }: { budget: Budget }) {
 				</span>
 			</div>
 			<Progress value={pct} className="h-1.5" />
+			<div className="flex flex-wrap items-center gap-3 pt-0.5 text-xs">
+				<Link
+					to="/workspace/alerting/events"
+					search={{ scope_type: "team", scope_id: teamId }}
+					className="text-primary inline-flex items-center gap-1 hover:underline"
+					data-testid={`team-budget-row-${budget.id}-alerts`}
+				>
+					<BellRing className="h-3 w-3" />
+					{t("teams.budget.viewAlerts")} →
+				</Link>
+				<Link
+					to="/workspace/reports/budget-forecast"
+					search={{ team_id: teamId, budget_id: budget.id }}
+					className="text-primary inline-flex items-center gap-1 hover:underline"
+					data-testid={`team-budget-row-${budget.id}-forecast`}
+				>
+					<TrendingDown className="h-3 w-3" />
+					{t("teams.budget.viewForecast")} →
+				</Link>
+			</div>
 		</div>
 	);
 }

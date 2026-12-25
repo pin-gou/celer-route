@@ -842,7 +842,9 @@
 			"maxRequests": "请求上限",
 			"calendarAligned": "按自然周期对齐",
 			"calendarAlignedDesc": "在每周期开始时重置预算与速率限制，而不是从创建日期滚动。仅对天及以上的周期生效。",
-			"invalidBudget": "每条预算都需要填写大于等于零的上限。"
+			"invalidBudget": "每条预算都需要填写大于等于零的上限。",
+			"viewAlerts": "最近告警",
+			"viewForecast": "预算预测"
 		},
 		"memberUsage": {
 			"title": "成员用量（本月）",

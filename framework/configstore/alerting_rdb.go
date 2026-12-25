@@ -94,7 +94,9 @@ func (s *RDBConfigStore) GetAlertRuleByID(ctx context.Context, id string) (*tabl
 		}
 		return nil, err
 	}
-	return &rule, nil
+	enriched := []tables.TableAlertRule{rule}
+	s.enrichAlertRules(ctx, enriched)
+	return &enriched[0], nil
 }
 
 // ListAlertRules returns one page of rules filtered by params, along with
@@ -132,6 +134,7 @@ func (s *RDBConfigStore) ListAlertRules(ctx context.Context, params AlertRulesQu
 	if err := query.Order("created_at DESC, id ASC").Offset(params.Offset).Limit(params.Limit).Find(&rules).Error; err != nil {
 		return nil, 0, err
 	}
+	s.enrichAlertRules(ctx, rules)
 	return rules, total, nil
 }
 
@@ -354,6 +357,7 @@ func (s *RDBConfigStore) enrichAlertEvents(ctx context.Context, events []tables.
 		ev := &events[i]
 		if rule, ok := rulesByID[ev.RuleID]; ok {
 			ev.RuleName = rule.Name
+			ev.Metric = rule.Metric
 			ev.RuleDeleted = false
 			if len(rule.Channels) > 0 {
 				channels := make([]tables.AlertEventChannelSummary, 0, len(rule.Channels))
@@ -464,7 +468,6 @@ func aggregateDeliverySummary(results []tables.AlertEventDeliveryResult) string 
 }
 
 func resolveAlertScopeNames(db *gorm.DB, events []tables.TableAlertEvent) map[string]string {
-	out := make(map[string]string)
 	idsByType := make(map[string]map[string]struct{})
 	for _, ev := range events {
 		if ev.ScopeID == "" || ev.ScopeType == tables.AlertScopeGlobal {
@@ -475,6 +478,91 @@ func resolveAlertScopeNames(db *gorm.DB, events []tables.TableAlertEvent) map[st
 		}
 		idsByType[ev.ScopeType][ev.ScopeID] = struct{}{}
 	}
+	return resolveAlertScopeNamesForPairs(db, idsByType)
+}
+
+// enrichAlertRules attaches the additive read-only rule summary fields used
+// by the admin list and detail views: readable scope name, the latest alert
+// event (with its delivery status + real delivery summary), and whether the
+// rule is currently inside its cooldown window. Every lookup is best-effort
+// so missing optional tables never break the rule list.
+func (s *RDBConfigStore) enrichAlertRules(ctx context.Context, rules []tables.TableAlertRule) {
+	if len(rules) == 0 {
+		return
+	}
+	db := s.DB().WithContext(ctx)
+
+	idsByType := make(map[string]map[string]struct{})
+	ruleIDs := make([]string, 0, len(rules))
+	for _, rule := range rules {
+		if rule.ScopeID != "" && rule.ScopeType != tables.AlertScopeGlobal {
+			if idsByType[rule.ScopeType] == nil {
+				idsByType[rule.ScopeType] = make(map[string]struct{})
+			}
+			idsByType[rule.ScopeType][rule.ScopeID] = struct{}{}
+		}
+		if rule.ID != "" {
+			ruleIDs = append(ruleIDs, rule.ID)
+		}
+	}
+	scopeNames := resolveAlertScopeNamesForPairs(db, idsByType)
+
+	latestByRule := make(map[string]int)
+	lastRealTriggerByRule := make(map[string]time.Time)
+	var latestEvents []tables.TableAlertEvent
+	if len(ruleIDs) > 0 {
+		var events []tables.TableAlertEvent
+		if err := db.Model(&tables.TableAlertEvent{}).
+			Where("rule_id IN ?", ruleIDs).
+			Order("triggered_at DESC, id DESC").
+			Find(&events).Error; err == nil {
+			for _, ev := range events {
+				if _, exists := latestByRule[ev.RuleID]; !exists {
+					latestByRule[ev.RuleID] = len(latestEvents)
+					latestEvents = append(latestEvents, ev)
+				}
+				if _, exists := lastRealTriggerByRule[ev.RuleID]; !exists &&
+					ev.DeliveryStatus != tables.AlertEventDeliveryStatusSkipped {
+					lastRealTriggerByRule[ev.RuleID] = ev.TriggeredAt
+				}
+			}
+			if len(latestEvents) > 0 {
+				s.enrichAlertEvents(ctx, latestEvents)
+			}
+		}
+	}
+
+	now := time.Now().UTC()
+	for i := range rules {
+		rule := &rules[i]
+		if rule.ScopeID != "" {
+			rule.ScopeName = scopeNames[rule.ScopeType+"\x00"+rule.ScopeID]
+		}
+		idx, ok := latestByRule[rule.ID]
+		if !ok || idx >= len(latestEvents) {
+			continue
+		}
+		ev := &latestEvents[idx]
+		triggeredAt := ev.TriggeredAt
+		rule.LastTriggeredAt = &triggeredAt
+		rule.LastEventID = ev.ID
+		rule.LastEventDeliveryStatus = ev.DeliveryStatus
+		rule.LastEventDeliverySummary = ev.DeliverySummary
+		rule.LastEventResolvedAt = ev.ResolvedAt
+
+		// Cooldown matches the evaluator's LatestAlertEventForRule semantics:
+		// only real (non-skipped) events advance the cooldown window.
+		if realTriggerAt, ok := lastRealTriggerByRule[rule.ID]; ok {
+			until := realTriggerAt.Add(rule.CooldownDuration())
+			if until.After(now) {
+				rule.CooldownUntil = &until
+			}
+		}
+	}
+}
+
+func resolveAlertScopeNamesForPairs(db *gorm.DB, idsByType map[string]map[string]struct{}) map[string]string {
+	out := make(map[string]string)
 	for scopeType, idSet := range idsByType {
 		ids := make([]string, 0, len(idSet))
 		for id := range idSet {

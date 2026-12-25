@@ -167,13 +167,6 @@ export function useNavItems() {
 						hasAccess: hasDashboardAccess,
 					},
 					{
-						title: t("nav.alerting"),
-						url: "/workspace/alerting",
-						icon: BellRing,
-						description: "Alert rules & incident delivery",
-						hasAccess: isDbConnected ? hasSettingsAccess : false,
-					},
-					{
 						title: t("nav.reports"),
 						url: "/workspace/reports",
 						icon: BarChart3,
@@ -414,6 +407,22 @@ export function useNavItems() {
 				icon: BellRing,
 				description: "Alert rules & incident delivery",
 				hasAccess: isDbConnected ? hasSettingsAccess : false,
+				subItems: [
+					{
+						title: t("nav.alertingRules"),
+						url: "/workspace/alerting",
+						icon: BellRing,
+						description: "Alert rules",
+						hasAccess: isDbConnected ? hasSettingsAccess : false,
+					},
+					{
+						title: t("nav.alertingEvents"),
+						url: "/workspace/alerting/events",
+						icon: History,
+						description: "Alert event center",
+						hasAccess: isDbConnected ? hasSettingsAccess : false,
+					},
+				],
 			},
 			{
 				title: t("nav.reports"),

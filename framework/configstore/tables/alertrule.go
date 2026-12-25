@@ -161,6 +161,20 @@ type TableAlertRule struct {
 	Channels        []AlertChannel `gorm:"-" json:"channels"`
 	CreatedAt       time.Time      `gorm:"index;not null" json:"created_at"`
 	UpdatedAt       time.Time      `gorm:"index;not null" json:"updated_at"`
+
+	// Additive, read-only fields populated by the query layer for the admin
+	// list/detail views. They are never persisted: scope_name resolves the
+	// scope target's display name, last_event_* mirrors the newest alert event
+	// for this rule (including the real delivery summary joined from
+	// webhook_deliveries), and cooldown_until is set while the rule is still
+	// inside its cooldown window.
+	ScopeName                string     `gorm:"-" json:"scope_name,omitempty"`
+	LastTriggeredAt          *time.Time `gorm:"-" json:"last_triggered_at,omitempty"`
+	LastEventID              string     `gorm:"-" json:"last_event_id,omitempty"`
+	LastEventDeliveryStatus  string     `gorm:"-" json:"last_event_delivery_status,omitempty"`
+	LastEventDeliverySummary string     `gorm:"-" json:"last_event_delivery_summary,omitempty"`
+	LastEventResolvedAt      *time.Time `gorm:"-" json:"last_event_resolved_at,omitempty"`
+	CooldownUntil            *time.Time `gorm:"-" json:"cooldown_until,omitempty"`
 }
 
 // TableName sets the backing table.
