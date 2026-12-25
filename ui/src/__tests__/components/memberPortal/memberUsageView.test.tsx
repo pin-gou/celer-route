@@ -77,6 +77,9 @@ vi.mock("@/lib/store", () => ({
 }));
 
 const lookup: Record<string, string> = {
+	"users.memberUsage.totalCost": "Actual cost (gateway)",
+	"users.memberUsage.totalCostHint": "Gateway actual cost this month; budgets use actual cost.",
+	"users.memberUsage.actualBoundary": "Budgets and quotas use the gateway's actual cost (actual).",
 	"users.memberUsage.teamBudgetTitle": "Team shared budget",
 	"users.memberUsage.teamBudgetSubtitle": "Read-only waterline of each active team's shared budget",
 	"users.memberUsage.teamBudgetEmpty": "No active team with a shared budget yet.",
@@ -141,6 +144,19 @@ describe("MyUsageView — team shared budget visibility", () => {
 		// Existing personal quota card stays intact alongside the team section.
 		expect(screen.getByTestId("member-quota-section")).toBeTruthy();
 		expect(screen.getByTestId("member-quota-usage").textContent).toContain("$12.00 / $50.00");
+	});
+
+	it("marks spend, quotas and team budgets as gateway actual cost without exposing standard bills", () => {
+		render(<MyUsageView />);
+
+		expect(screen.getByTestId("member-usage-actual-boundary").textContent).toBe(
+			"Budgets and quotas use the gateway's actual cost (actual).",
+		);
+		expect(screen.getAllByText("Actual cost (gateway)").length).toBeGreaterThan(0);
+		const bodyText = screen.getByTestId("member-usage").textContent ?? "";
+		expect(bodyText).not.toContain("cost_actual");
+		expect(bodyText).not.toContain("cost_standard");
+		expect(bodyText).not.toContain("delta");
 	});
 
 	it("shows an explanatory empty state when the member has no active team budgets", () => {

@@ -67,8 +67,8 @@
 		"teams": "Teams",
 		"alerting": "Alerting",
 		"reports": "Reports",
-		"reportsStandardPrices": "Standard Prices",
-		"reportsGatewayDelta": "Gateway Delta",
+		"reportsStandardPrices": "Standard prices",
+		"reportsGatewayDelta": "Gateway delta",
 		"reportsReconciliation": "Reconciliation",
 		"extensions": "Extensions",
 		"keyRequests": "Key Requests"

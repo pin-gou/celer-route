@@ -67,8 +67,8 @@
 		"teams": "团队",
 		"alerting": "告警",
 		"reports": "报表",
-		"reportsStandardPrices": "标准价格",
-		"reportsGatewayDelta": "网关偏差",
+		"reportsStandardPrices": "标准价",
+		"reportsGatewayDelta": "网关损益",
 		"reportsReconciliation": "对账",
 		"extensions": "扩展",
 		"keyRequests": "成员申请"

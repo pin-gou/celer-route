@@ -10,13 +10,14 @@ import type { GatewayDeltaResponse } from "@/lib/store/apis/reportsApi";
 const mocks = vi.hoisted(() => ({
 	queryParams: undefined as unknown,
 	data: undefined as GatewayDeltaResponse | undefined,
+	error: undefined as unknown,
 	windowState: { window: "30d", start_time: "", end_time: "" },
 }));
 
 vi.mock("@/lib/store", () => ({
 	useGetGatewayDeltaQuery: (params: unknown) => {
 		mocks.queryParams = params;
-		return { data: mocks.data, isLoading: false, error: undefined, isFetching: false };
+		return { data: mocks.error ? undefined : mocks.data, isLoading: false, error: mocks.error, isFetching: false };
 	},
 	getErrorMessage: (e: unknown) => String(e),
 }));
@@ -74,6 +75,7 @@ describe("GatewayDeltaView contract (K1)", () => {
 	beforeEach(() => {
 		mocks.queryParams = undefined;
 		mocks.data = sampleResponse;
+		mocks.error = undefined;
 		mocks.windowState = { window: "30d", start_time: "", end_time: "" };
 		vi.restoreAllMocks();
 	});
@@ -115,5 +117,29 @@ describe("GatewayDeltaView contract (K1)", () => {
 		expect(url.searchParams.get("start")).toBeNull();
 		expect(url.searchParams.get("end")).toBeNull();
 		expect(url.searchParams.get("accuracy")).toBe("all");
+	});
+
+	it("localizes backend notes and exposes the accuracy enum explanation", () => {
+		mocks.data = {
+			...sampleResponse,
+			note: "standard_prices covers 42.5% of actual cost (1/2 models priced); unpriced models contribute actual only, so their delta equals their actual cost",
+		};
+		render(<GatewayDeltaView />);
+
+		const note = screen.getByTestId("gateway-delta-note");
+		expect(note.textContent).toBe("gatewayDelta.noteCoverageGap");
+		expect(note.textContent).not.toContain("standard_prices covers");
+		expect(note.getAttribute("title")).toContain("standard_prices covers 42.5%");
+		expect(screen.getByTestId("gateway-delta-accuracy-help").textContent).toBe("gatewayDelta.accuracyHelp");
+	});
+
+	it("maps invalid accuracy parameter errors to a localized message", () => {
+		mocks.error = new Error('invalid accuracy "auto"; want provider_reported|gateway_estimated|unknown|all');
+		render(<GatewayDeltaView />);
+
+		const errorEl = screen.getByTestId("gateway-delta-error");
+		expect(errorEl.textContent).toBe("gatewayDelta.errors.invalidAccuracy");
+		expect(errorEl.textContent).not.toContain("invalid accuracy");
+		expect(errorEl.getAttribute("title")).toContain("invalid accuracy");
 	});
 });

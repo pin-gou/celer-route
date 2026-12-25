@@ -9,6 +9,7 @@ import { getErrorMessage, useGetGatewayDeltaQuery } from "@/lib/store";
 import type { GatewayDeltaResponse, GatewayDeltaRow } from "@/lib/store/apis/reportsApi";
 import { buildGatewayDeltaExportUrl } from "@/lib/store/apis/reportsApi";
 import { formatUSDSummary } from "@/lib/utils/currency";
+import { localizeGatewayDeltaError, localizeGatewayDeltaNote } from "@/lib/utils/reportMessages";
 import { Link } from "@tanstack/react-router";
 import { ArrowLeft, ArrowUpRight, Download, Loader2, Scale } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -50,6 +51,8 @@ export default function GatewayDeltaView() {
 
 	const rows: GatewayDeltaRow[] = data ? (dimension === "provider" ? data.providers : data.models) : [];
 	const totalRows = rows.length;
+	const rawError = error ? getErrorMessage(error) : "";
+	const localizedNote = localizeGatewayDeltaNote(data?.note, t);
 
 	return (
 		<div className="flex h-full flex-col gap-4 p-6" data-testid="gateway-delta-page">
@@ -87,11 +90,17 @@ export default function GatewayDeltaView() {
 
 			<ReportWindowPicker state={windowState} />
 
+			<p className="text-muted-foreground text-xs" data-testid="gateway-delta-accuracy-help">
+				{t("gatewayDelta.accuracyHelp")}
+			</p>
+
 			{error ? (
 				<Card>
 					<CardHeader>
 						<CardTitle>{t("loadFailed")}</CardTitle>
-						<CardDescription>{getErrorMessage(error)}</CardDescription>
+						<CardDescription title={rawError} data-testid="gateway-delta-error">
+							{localizeGatewayDeltaError(rawError, t)}
+						</CardDescription>
 					</CardHeader>
 				</Card>
 			) : !data || isLoading ? (
@@ -178,9 +187,9 @@ export default function GatewayDeltaView() {
 						<Pagination offset={offset} limit={PAGE_SIZE} totalCount={totalRows} onOffsetChange={(next) => setOffset(next)} showItemsInfo />
 					)}
 
-					{data.note && (
-						<p className="text-muted-foreground text-xs" data-testid="gateway-delta-note">
-							{data.note}
+					{data.note && localizedNote && (
+						<p className="text-muted-foreground text-xs" data-testid="gateway-delta-note" title={data.note}>
+							{localizedNote}
 						</p>
 					)}
 				</>

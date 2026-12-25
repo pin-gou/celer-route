@@ -606,6 +606,9 @@ func TestPostLLMHookCancelledStreamLogsCost(t *testing.T) {
 	if entry.TotalTokens != promptTokens+completionTokens {
 		t.Fatalf("expected total_tokens %d, got %d", promptTokens+completionTokens, entry.TotalTokens)
 	}
+	if entry.CostAccuracy != logstore.CostAccuracyProviderReported {
+		t.Fatalf("expected cost_accuracy %q for provider-billed cancelled stream, got %q", logstore.CostAccuracyProviderReported, entry.CostAccuracy)
+	}
 	if entry.Cost == nil {
 		t.Fatalf("expected a cost to be logged for a cancelled request that consumed tokens (#3357)")
 	}

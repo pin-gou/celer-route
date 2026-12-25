@@ -3,6 +3,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { useDebouncedValue } from "@/hooks/useDebounce";
 import { getErrorMessage, useListIdleKeysQuery } from "@/lib/store";
+import { localizeIdleKeysError } from "@/lib/utils/reportMessages";
 import { AlertCircle, CalendarClock, KeyRound, RefreshCw, Search } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -99,7 +100,7 @@ export default function IdleKeysView() {
 				<Card>
 					<CardContent className="py-6">
 						<p className="text-destructive text-sm" data-testid="idle-keys-error">
-							{getErrorMessage(error)}
+							<span title={getErrorMessage(error)}>{localizeIdleKeysError(getErrorMessage(error), t)}</span>
 						</p>
 					</CardContent>
 				</Card>

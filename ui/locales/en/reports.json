@@ -2,11 +2,11 @@
 	"title": "Reports",
 	"subtitle": "Inspect pricing books, gateway profitability, cost allocation, cache savings, and idle keys.",
 	"standardPricesTitle": "Standard prices",
-	"standardPricesDesc": "Versioned internal price book used for team billing and gateway delta. Rate changes create a new effective_from version (history is never overwritten); sync previews dedupe against active versions; per-team pricing profiles are configured from the team detail page.",
+	"standardPricesDesc": "Versioned internal price book used for team billing and gateway delta. Rate changes create a new effective_from version (history is never overwritten); sync previews dedupe against active versions and support a markup multiplier; team bills apply the team pricing profile margin on top (configured on the team detail page). Budgets still deduct at gateway actual cost.",
 	"gatewayDeltaTitle": "Gateway delta",
-	"gatewayDeltaDesc": "Compare the gateway's billed spend against the standard price book for any window. Negative deltas are gateway losses; positive deltas are margin.",
+	"gatewayDeltaDesc": "Compare the gateway's actual spend against the standard price book for any window. Negative deltas are gateway losses; positive deltas are margin. Budgets deduct at actual cost while team bills follow the pricing profile.",
 	"costTitle": "Cost allocation",
-	"costDesc": "Monthly team / member / virtual-key split. The summary card shows observed total + projected spend + risk level.",
+	"costDesc": "Team / member / virtual-key / provider split with actual, standard, and team billed cost for any window. Budgets deduct at actual cost; team bills follow the pricing profile.",
 	"cacheSavingsTitle": "Cache savings",
 	"cacheSavingsDesc": "How many requests were served from the semantic cache in the window and what they would have cost.",
 	"budgetForecastTitle": "Budget forecast",
@@ -55,7 +55,19 @@
 		"processDesc": "In-memory cache hit rate since the gateway boot. The same numbers /api/cache/stats exposes.",
 		"hits": "Hits",
 		"misses": "Misses",
-		"hitRate": "Hit rate"
+		"hitRate": "Hit rate",
+		"noteLogStoreMissing": "Log storage is not configured; only the process-lifetime tracker is available.",
+		"noteEstimatedSavings": "Estimated savings prices cached input tokens at the missed-request rate (actual cost over non-cached prompt tokens); tracker counters cover process lifetime.",
+		"noteAllCached": "Every prompt token in this window came from cache ({{count}} hits), so there is no missed-request rate and estimated savings show 0.",
+		"errors": {
+			"invalidWindow": "The selected time window is invalid. Check the start and end dates (UTC).",
+			"logStoreMissing": "Log storage is not configured, so cache savings has no window data.",
+			"loadFailed": "Unable to load cache savings. Try refreshing or changing the window."
+		}
+	},
+	"reportNotes": {
+		"generic": "An additional server note is attached; hover for raw details.",
+		"backendError": "The server rejected this request. Check the inputs and try again."
 	},
 	"cost": {
 		"title": "Cost allocation",
@@ -82,6 +94,7 @@
 		"note1": "Cost/forecast is deprecated and no longer simulates spend; use the budget forecast page (/api/governance/budgets/{id}/projection) for snapshot-based projections.",
 		"note2": "cost keeps its actual-cost meaning (gateway spend). cost_standard re-prices the same usage through the standard price book × team margin; cost_billed is the team's effective bill and follows the team pricing profile and price_mode.",
 		"note3": "admin-only cost_actual and delta are returned only when include_actual=true; team rows never include cost_actual or delta.",
+		"note4": "Budgets and member quotas continue to be deducted at gateway actual cost; standard team bills are scoped to admin reports and follow the team pricing profile.",
 		"risk": {
 			"low": "Low risk",
 			"medium": "Medium risk",
@@ -101,6 +114,7 @@
 		"errors": {
 			"invalidDimension": "This dimension is not supported by the cost report. Pick another dimension.",
 			"invalidWindow": "The selected time window is invalid. Check the start and end dates (UTC).",
+			"logStoreMissing": "Log storage is not configured, so the cost report has no data yet.",
 			"loadFailed": "Unable to load the cost report. Try refreshing or changing the window."
 		}
 	},
@@ -116,7 +130,12 @@
 		"noProjectionReason": "No snapshots yet — projection will populate after the first hourly sample.",
 		"empty": "No budgets configured yet.",
 		"notesTitle": "Notes",
-		"note1": "Projection fits a line through the trailing hourly budget_snapshots. With fewer than 2 samples it falls back to the current used/max percentage."
+		"note1": "Projection fits a line through the trailing hourly budget_snapshots. With fewer than 2 samples it falls back to the current used/max percentage.",
+		"errors": {
+			"invalidWindow": "The selected time window is invalid. Check the start and end dates (UTC).",
+			"notFound": "This budget no longer exists.",
+			"loadFailed": "Unable to load the budget forecast. Try refreshing."
+		}
 	},
 	"idleKeys": {
 		"title": "Idle keys",
@@ -131,11 +150,16 @@
 		"inactive": "Inactive",
 		"lastUsed": "Last used",
 		"never": "Never",
-		"empty": "No idle keys match this threshold. Great — everything is healthy."
+		"empty": "No idle keys match this threshold. Great — everything is healthy.",
+		"errors": {
+			"invalidParams": "The idle-key threshold or window is invalid. Check the values and try again.",
+			"logStoreMissing": "Log storage is not configured, so idle keys cannot be computed.",
+			"loadFailed": "Unable to load idle keys. Try refreshing."
+		}
 	},
 	"standardPrices": {
 		"title": "Standard prices",
-		"subtitle": "Versioned internal price book used by team billing and gateway-delta reports. All amounts are USD.",
+		"subtitle": "Versioned internal price book used by team billing and gateway-delta reports. Team bills apply the team pricing profile margin; budgets still deduct at gateway actual cost. All amounts are USD.",
 		"sync": "Sync from datasheet",
 		"create": "New price",
 		"editTitle": "Edit price",
@@ -204,7 +228,9 @@
 			"providerRequired": "Provider is required.",
 			"modelRequired": "Model is required.",
 			"amountInvalid": "Enter a non-negative number.",
-			"effectiveFromInvalid": "Enter a valid effective time."
+			"effectiveFromInvalid": "Enter a valid effective time.",
+			"duplicateVersion": "A standard price version already exists for this provider, model, and effective time.",
+			"requestFailed": "The price book request failed. Check the values and try again."
 		}
 	},
 	"gatewayDelta": {
@@ -232,7 +258,16 @@
 		"col_actual": "Actual",
 		"col_standard": "Standard",
 		"col_delta": "Delta",
-		"col_share": "Share"
+		"col_share": "Share",
+		"noteLogStoreMissing": "Log storage is not configured, so gateway delta cannot be computed.",
+		"noteCoverageGap": "Standard prices cover {{pct}}% of actual cost ({{priced}}/{{total}} models priced); unpriced models contribute actual cost only, so their delta equals their actual cost.",
+		"accuracyHelp": "Provider reported: response carried provider usage. Gateway estimated: gateway reconstructed tokens after a failure, cancellation, or truncated stream. Unknown: neither usage nor token estimate was available.",
+		"errors": {
+			"invalidAccuracy": "The selected accuracy band is not supported. Pick another value.",
+			"invalidWindow": "The selected time window is invalid. Check the start and end dates (UTC).",
+			"logStoreMissing": "Log storage is not configured, so gateway delta has no data yet.",
+			"loadFailed": "Unable to load gateway delta. Try refreshing or changing the window."
+		}
 	},
 	"reconciliation": {
 		"title": "Billing reconciliation",
@@ -348,6 +383,26 @@
 		"applyRequiresRecalc": "Requires cost-recalc for historical logs",
 		"applyCacheReloadFailed": "Pricing cache reload failed",
 		"applyRecalcHint": "Run the cost-recalc job to re-price historical logs with the corrected actual-side rates.",
+		"correctionNote": "Calibration only touches the actual-cost side (datasheet); standard_prices — the team ledger — is never modified. Historical logs are re-priced by the cost-recalc job on its next run, not inline by this endpoint. Calibration ratios are preserved so the 24h datasheet sync reapplies them, and the runtime pricing cache is reloaded after apply.",
+		"noteAppliedRows": "Applied {{count}} datasheet row(s).",
+		"noteCacheReloaded": "Runtime pricing cache reloaded.",
+		"noteCacheNotReloaded": "Runtime pricing cache was NOT reloaded; check the reload error.",
+		"cacheReloadNotConfigured": "Runtime pricing cache reloader is not configured.",
+		"cacheReloadFailedDetail": "Runtime pricing cache reload failed; restart or retry the reload.",
+		"blocked": {
+			"alreadyApplied": "This batch is already applied; re-applying would compound the correction.",
+			"noGatewayCost": "This batch has no gateway cost; nothing to correct against.",
+			"datasheetMissing": "The datasheet is not configured; cannot compute a correction.",
+			"noProviderCost": "This batch has no provider cost yet; upload an invoice or enter provider costs first.",
+			"ratioTooHigh": "Provider/gateway cost ratio {{ratio}} exceeds the {{ceiling}}x sanity ceiling; verify the invoice period and provider first.",
+			"noMatchingRows": "No datasheet row matches this batch's models; nothing to correct.",
+			"generic": "This batch cannot be applied right now. Check the batch details and try again."
+		},
+		"notes": {
+			"appliedSnapshot": "Applied calibration snapshot (datasheet scaled by {{ratio}}).",
+			"reusedGateway": "Provider side supplied from an invoice/manual entry; the existing gateway-side data was preserved.",
+			"noMatch": "No provider row matched a gateway model in this period; check the model column and the period."
+		},
 		"yes": "Yes",
 		"no": "No",
 		"notesTitle": "Notes & history",
@@ -376,7 +431,14 @@
 			"requestsInvalid": "Requests must be a non-negative whole number.",
 			"tokensInvalid": "Tokens must be a non-negative whole number.",
 			"costInvalid": "Provider cost must be a non-negative number.",
-			"itemsRequired": "Add at least one model row."
+			"itemsRequired": "Add at least one model row.",
+			"rowsTooMany": "The submission exceeds the maximum number of rows.",
+			"noDataRows": "The invoice CSV has no data rows.",
+			"invalidCsv": "The invoice CSV is invalid. Include a model column and valid costs.",
+			"batchAlreadyApplied": "This batch is already applied and cannot be applied again.",
+			"logStoreMissing": "Log storage is not configured; the gateway side cannot be computed.",
+			"notFound": "Reconciliation batch not found.",
+			"requestFailed": "The reconciliation request failed. Check the inputs and try again."
 		}
 	}
 }

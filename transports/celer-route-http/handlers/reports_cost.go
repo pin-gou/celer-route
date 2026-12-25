@@ -101,6 +101,7 @@ func (h *ReportsCostHandler) summary(ctx *fasthttp.RequestCtx) {
 	includeActual, _ := parseQueryBool(ctx, "include_actual")
 	priceMode := parsePriceMode(ctx)
 	rows := h.allocationRows(ctx, start, end, rankingDim, nil, "", priceMode)
+	h.resolveAllocationNames(ctx, rankingDim, rows)
 	total := buildTotal(rows, includeActual)
 	perRowActual := dim != "team_id"
 	projected := projectRows(rows, includeActual, perRowActual)
@@ -435,6 +436,7 @@ func (h *ReportsCostHandler) costByMember(ctx *fasthttp.RequestCtx) {
 	}
 	priceMode := parsePriceMode(ctx)
 	rows := h.allocationRows(ctx, start, end, logstore.RankingDimensionUser, []string{teamID}, teamID, priceMode)
+	h.resolveAllocationNames(ctx, logstore.RankingDimensionUser, rows)
 	out := make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, allocationRowMap(r))
@@ -466,17 +468,10 @@ func (h *ReportsCostHandler) costByVK(ctx *fasthttp.RequestCtx) {
 	// single team row in memory, which returned the team itself instead of
 	// its virtual keys.
 	rows := h.allocationRows(ctx, start, end, logstore.RankingDimensionVirtualKey, []string{teamID}, teamID, priceMode)
-	names := newCostNameResolver(h.store, ctx)
+	h.resolveAllocationNames(ctx, logstore.RankingDimensionVirtualKey, rows)
 	out := make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
-		row := allocationRowMap(r)
-		if r.Name == "" {
-			vkID := r.ID
-			if name := names.virtualKey(nil, &vkID); name != nil {
-				row["name"] = name
-			}
-		}
-		out = append(out, row)
+		out = append(out, allocationRowMap(r))
 	}
 	SendJSON(ctx, map[string]any{
 		"team_id":       teamID,
@@ -486,6 +481,35 @@ func (h *ReportsCostHandler) costByVK(ctx *fasthttp.RequestCtx) {
 		"rows":          out,
 		"currency":      datasheet.PricingCurrency,
 	})
+}
+
+// resolveAllocationNames fills a readable display name for grouped rows whose
+// log-store bucket did not carry one (member rows in particular have no
+// logs.user_name column populated). Safe when the store does not implement the
+// optional attribution slice or the lookup fails — the UI falls back to the id.
+func (h *ReportsCostHandler) resolveAllocationNames(ctx *fasthttp.RequestCtx, dim logstore.RankingDimension, rows []costAllocationRow) {
+	names := newCostNameResolver(h.store, ctx)
+	if names == nil {
+		return
+	}
+	for i := range rows {
+		if strings.TrimSpace(rows[i].Name) != "" || strings.TrimSpace(rows[i].ID) == "" {
+			continue
+		}
+		id := rows[i].ID
+		var resolved any
+		switch dim {
+		case logstore.RankingDimensionTeam:
+			resolved = names.team(nil, &id)
+		case logstore.RankingDimensionUser:
+			resolved = names.user(nil, &id)
+		case logstore.RankingDimensionVirtualKey:
+			resolved = names.virtualKey(nil, &id)
+		}
+		if name, ok := resolved.(string); ok {
+			rows[i].Name = name
+		}
+	}
 }
 
 // costAllocationRow is the handler-side rollup of the log store's

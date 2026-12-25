@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { getErrorMessage, useCreateManualReconciliationMutation } from "@/lib/store";
 import type { ReconciliationProviderBatchResponse } from "@/lib/store/apis/reportsApi";
+import { localizeReconciliationError } from "@/lib/utils/reportMessages";
 import { reconciliationManualSchema, type ReconciliationManualFormValues } from "@/lib/types/schemas";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Link } from "@tanstack/react-router";
@@ -198,7 +199,7 @@ export default function ReconciliationManualForm() {
 				<Alert variant="destructive" data-testid="reconciliation-manual-error">
 					<AlertTriangle className="h-4 w-4" />
 					<AlertTitle>{t("loadFailed")}</AlertTitle>
-					<AlertDescription>{submitError}</AlertDescription>
+					<AlertDescription title={submitError}>{localizeReconciliationError(submitError, t)}</AlertDescription>
 				</Alert>
 			)}
 

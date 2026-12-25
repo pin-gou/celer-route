@@ -4,7 +4,7 @@
 // cost_actual/delta fields, shows price_mode + pricing_as_of + window caliber,
 // degrades the old 1.4x forecast card to a budget-forecast link, localizes
 // errors, and links top rows to the matching surface.
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CostSummaryResponse } from "@/lib/store/apis/reportsApi";
 
@@ -131,10 +131,24 @@ describe("CostView Phase 7", () => {
 		render(<CostView />);
 
 		expect(screen.getByTestId("cost-report-row-team-1")).toBeTruthy();
+		expect(screen.getByTestId("cost-report-row-name-team-1").textContent).toBe("Team One");
 		const link = screen.getByTestId("cost-report-row-link-team-1");
 		expect(link.getAttribute("href")).toBe("/workspace/governance/teams/team-1");
 		expect(screen.getByTestId("cost-report-row-billed-team-1").textContent).toBe("$0.03");
 		expect(screen.getByTestId("cost-report-row-costs-team-1").textContent).toContain("cost.rowCosts");
+	});
+
+	it("falls back to the raw id when a readable name is missing and shows the budget/bill boundary note", () => {
+		mocks.data = {
+			...sampleSummary,
+			rows: [{ ...sampleSummary.rows[0], id: "user-123", name: "" }],
+		};
+		render(<CostView />);
+
+		expect(screen.getByTestId("cost-report-row-name-user-123").textContent).toBe("user-123");
+
+		fireEvent.mouseDown(screen.getByText("cost.tabNotes"), { button: 0 });
+		expect(screen.getByTestId("cost-report-boundary-note").textContent).toBe("cost.note4");
 	});
 
 	it("forwards custom window bounds to the summary query", () => {

@@ -106,7 +106,10 @@ describe("TeamPricingProfileSection (Phase 6)", () => {
 		fireEvent.click(screen.getByTestId("team-pricing-profile-edit"));
 
 		fireEvent.click(screen.getByTestId("team-pricing-profile-save"));
-		expect((await screen.findByTestId("team-pricing-profile-form-error")).textContent).toContain("standard/actual");
+		const formError = await screen.findByTestId("team-pricing-profile-form-error");
+		expect(formError.textContent).toBe("teams.pricingProfile.errors.modeInvalid");
+		expect(formError.textContent).not.toContain("standard/actual");
+		expect(formError.getAttribute("title")).toContain("standard/actual");
 
 		fireEvent.click(screen.getByTestId("team-pricing-profile-reset"));
 		await waitFor(() => {

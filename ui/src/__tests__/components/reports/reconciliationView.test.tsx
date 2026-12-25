@@ -476,8 +476,50 @@ describe("ReconciliationDetailView — preview, apply & snapshot", () => {
 
 		fireEvent.click(screen.getByTestId("reconciliation-preview-submit"));
 		expect(await screen.findByTestId("reconciliation-preview-blocked")).toBeTruthy();
-		expect(screen.getByTestId("reconciliation-blocked-reason").textContent).toContain("exceeds the 5.0x sanity ceiling");
+		const blocked = screen.getByTestId("reconciliation-blocked-reason");
+		expect(blocked.textContent).toBe("reconciliation.blocked.ratioTooHigh:10.00/5.0");
+		expect(blocked.textContent).not.toContain("exceeds the 5.0x sanity ceiling");
+		expect(blocked.getAttribute("title")).toContain("exceeds the 5.0x sanity ceiling");
 		expect((screen.getByTestId("reconciliation-apply-open") as HTMLButtonElement).disabled).toBe(true);
+	});
+
+	it("localizes preview/apply notes and stored batch notes", async () => {
+		mocks.detail = {
+			reconciliation: {
+				...sampleBatch,
+				notes: "applied calibration: datasheet scaled by 1.020000; historical log costs are re-priced by the cost-recalc job.",
+			},
+			items: [sampleItem],
+			currency: "USD",
+		};
+		mocks.preview.mockResolvedValue({
+			...samplePreview,
+			note: "calibration only touches the actual-cost side (datasheet); standard_prices — the team ledger — is never modified. applied 1 datasheet row(s). Runtime pricing cache reloaded.",
+		});
+		mocks.applyReconciliation.mockResolvedValue({
+			...sampleApply,
+			note: "calibration only touches the actual-cost side (datasheet); standard_prices — the team ledger — is never modified. applied 1 datasheet row(s). Runtime pricing cache reloaded.",
+		});
+
+		render(<ReconciliationDetailView />);
+
+		const batchNote = screen.getByTestId("reconciliation-notes");
+		expect(batchNote.textContent).toBe("reconciliation.notes.appliedSnapshot:1.020000");
+		expect(batchNote.textContent).not.toContain("applied calibration");
+		expect(batchNote.getAttribute("title")).toContain("applied calibration");
+
+		fireEvent.click(screen.getByTestId("reconciliation-preview-submit"));
+		const previewNote = await screen.findByTestId("reconciliation-preview-note");
+		expect(previewNote.textContent).toContain("reconciliation.correctionNote");
+		expect(previewNote.textContent).toContain("reconciliation.noteAppliedRows:1");
+		expect(previewNote.textContent).toContain("reconciliation.noteCacheReloaded");
+		expect(previewNote.textContent).not.toContain("calibration only touches");
+
+		fireEvent.click(screen.getByTestId("reconciliation-apply-open"));
+		fireEvent.click(await screen.findByTestId("reconciliation-apply-confirm"));
+		const applyNote = await screen.findByTestId("reconciliation-apply-note");
+		expect(applyNote.textContent).toContain("reconciliation.correctionNote");
+		expect(applyNote.textContent).not.toContain("calibration only touches");
 	});
 
 	it("blocks repeat apply and renders the stored applied snapshot", () => {

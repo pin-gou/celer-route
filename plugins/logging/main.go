@@ -41,6 +41,7 @@ const (
 type UpdateLogData struct {
 	Status                 string
 	TokenUsage             *schemas.BifrostLLMUsage
+	HasEstimatedTokens     bool            // True when token counters came from gateway estimation, not provider usage
 	Cost                   *float64        // Cost in dollars from pricing plugin
 	ListModelsOutput       []schemas.Model // For list models requests
 	ChatOutput             *schemas.ChatMessage
@@ -1190,6 +1191,7 @@ func (p *LoggerPlugin) PostLLMHook(ctx *schemas.BifrostContext, result *schemas.
 				entry.ClusterNodeID = &nodeID
 			}
 			applyLargePayloadPreviewsToEntry(ctx, entry, contentLoggingEnabled)
+			entry.CostAccuracy = classifyLogCostAccuracy(entry)
 			// Fire terminal preview immediately so the SSE client sees the
 			// status transition (processing→success/error) before the DB write
 			// completes. The post-write callback fires the same entry again
@@ -1349,6 +1351,7 @@ func (p *LoggerPlugin) PostLLMHook(ctx *schemas.BifrostContext, result *schemas.
 		p.applyErrorBillingFromBilledUsage(ctx, entry, bifrostErr.ExtraFields.BilledUsage, requestType)
 		p.applyInternalCallCosts(ctx, entry, guardrailDebug)
 		applyLargePayloadPreviewsToEntry(ctx, entry, contentLoggingEnabled)
+		entry.CostAccuracy = classifyLogCostAccuracy(entry)
 		// Fire terminal preview before enqueuing so the SSE client sees the
 		// status transition (processing→error/cancelled) before the DB write
 		// completes. The post-write callback in makePostWriteCallback fires
@@ -1447,6 +1450,7 @@ func (p *LoggerPlugin) PostLLMHook(ctx *schemas.BifrostContext, result *schemas.
 			}
 		}
 		applyLargePayloadPreviewsToEntry(ctx, entry, contentLoggingEnabled)
+		entry.CostAccuracy = classifyLogCostAccuracy(entry)
 		if tracer != nil && traceID != "" {
 			tracer.CleanupStreamAccumulator(traceID)
 		}
@@ -1498,6 +1502,8 @@ func (p *LoggerPlugin) PostLLMHook(ctx *schemas.BifrostContext, result *schemas.
 			entry.Cost = &cost
 		}
 	}
+
+	entry.CostAccuracy = classifyLogCostAccuracy(entry)
 
 	// Pre-apply denormalized fields for WebSocket callback enrichment
 	if entry.SelectedKeyID != "" && entry.SelectedKeyName != "" {

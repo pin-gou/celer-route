@@ -63,6 +63,38 @@ func TestReportsCostSummaryProviderDimensionReturnsProviderRows(t *testing.T) {
 	assert.True(t, ids["anthropic"])
 }
 
+func TestReportsCostSummaryResolvesMemberAndTeamNames(t *testing.T) {
+	userID := "user-1"
+	store := &fakeCostReportStore{
+		prices: []*tables.TableStandardPrice{standardPriceRow("openai", "gpt-4o", 10, 20)},
+		teams:  map[string]*tables.TableTeam{"team-1": {ID: "team-1", Name: "Team One"}},
+		users:  map[string]*tables.TableUser{userID: {ID: userID, DisplayName: "Alice", Email: "alice@example.com"}},
+		vks:    map[string]*tables.TableVirtualKey{"vk-1": {ID: "vk-1", Name: "Alice Key"}},
+	}
+	cases := map[string]struct {
+		id   string
+		want string
+	}{
+		"user_id":        {userID, "Alice"},
+		"team_id":        {"team-1", "Team One"},
+		"virtual_key_id": {"vk-1", "Alice Key"},
+	}
+	for dim, tc := range cases {
+		ls := &fakeCostLogStore{buckets: []logstore.CostAllocationBucket{
+			{DimensionID: tc.id, Provider: "openai", Model: "gpt-4o",
+				Requests: 1, PromptTokens: 1000, CompletionTokens: 500, TotalTokens: 1500, ActualCost: 5},
+		}}
+		h := &ReportsCostHandler{store: store, logStore: ls}
+		ctx := newSummaryCtx(dim, "", false)
+		h.summary(ctx)
+		require.Equal(t, http.StatusOK, ctx.Response.StatusCode())
+		body := decodeCostReportBody(t, ctx.Response.Body())
+		rows := body["rows"].([]any)
+		require.Len(t, rows, 1)
+		assert.Equal(t, tc.want, rows[0].(map[string]any)["name"], "dimension %s must resolve a readable name", dim)
+	}
+}
+
 func TestReportsCostDetailsIncludesReadableAttribution(t *testing.T) {
 	teamID := "team-1"
 	userID := "user-1"

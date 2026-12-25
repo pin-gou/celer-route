@@ -28,6 +28,7 @@ import {
 import type { StandardPriceRow, StandardPriceSyncResponse, StandardPriceUpsertRequest } from "@/lib/store/apis/reportsApi";
 import { standardPriceFormSchema, type StandardPriceFormValues } from "@/lib/types/schemas";
 import { formatUSDDetail, formatUSDRate } from "@/lib/utils/currency";
+import { localizeStandardPriceError } from "@/lib/utils/reportMessages";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Link } from "@tanstack/react-router";
 import { ArrowLeft, Loader2, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
@@ -105,7 +106,7 @@ export default function StandardPricesTable() {
 			toast.success(t("standardPrices.toast.deleted"));
 			setPendingDelete(null);
 		} catch (e) {
-			toast.error(getErrorMessage(e));
+			toast.error(localizeStandardPriceError(getErrorMessage(e), t));
 		}
 	};
 
@@ -244,8 +245,8 @@ export default function StandardPricesTable() {
 							</TableRow>
 						) : error ? (
 							<TableRow>
-								<TableCell colSpan={10} className="text-destructive py-8 text-center text-sm">
-									{getErrorMessage(error)}
+								<TableCell colSpan={10} className="text-destructive py-8 text-center text-sm" title={getErrorMessage(error)}>
+									{localizeStandardPriceError(getErrorMessage(error), t)}
 								</TableCell>
 							</TableRow>
 						) : groups.length === 0 ? (
@@ -458,8 +459,8 @@ function StandardPriceSheet({
 				</SheetHeader>
 				<form onSubmit={onValid} className="space-y-4 px-4 pb-4" noValidate>
 					{submitError && (
-						<p className="text-destructive text-xs" role="alert" data-testid="standard-prices-form-error">
-							{submitError}
+						<p className="text-destructive text-xs" role="alert" data-testid="standard-prices-form-error" title={submitError}>
+							{localizeStandardPriceError(submitError, t)}
 						</p>
 					)}
 					<div className="grid grid-cols-2 gap-3">
@@ -591,8 +592,8 @@ function StandardPriceSheet({
 							{t("standardPrices.previewImpact")}
 						</Button>
 						{previewError && (
-							<p className="text-destructive text-xs" data-testid="standard-prices-preview-error">
-								{getErrorMessage(previewError)}
+							<p className="text-destructive text-xs" data-testid="standard-prices-preview-error" title={getErrorMessage(previewError)}>
+								{localizeStandardPriceError(getErrorMessage(previewError), t)}
 							</p>
 						)}
 						{previewData && (
@@ -710,8 +711,8 @@ function SyncStandardPricesDialog({ open, onOpenChange }: { open: boolean; onOpe
 						<p className="text-muted-foreground text-xs">{t("standardPrices.syncMultiplierHint")}</p>
 					</div>
 					{dialogError && (
-						<p className="text-destructive text-xs" role="alert" data-testid="standard-prices-sync-error">
-							{dialogError}
+						<p className="text-destructive text-xs" role="alert" data-testid="standard-prices-sync-error" title={dialogError}>
+							{localizeStandardPriceError(dialogError, t)}
 						</p>
 					)}
 					{summary && (

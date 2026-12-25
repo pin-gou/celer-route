@@ -50,6 +50,9 @@ export default function TeamBudgetSection({ team }: { team: Team }) {
 				</div>
 			</CardHeader>
 			<CardContent className="space-y-4">
+				<p className="text-muted-foreground text-xs" data-testid="team-budget-actual-boundary">
+					{t("teams.budget.actualCostBoundary")}
+				</p>
 				{!hasAnyConfig ? (
 					<div className="border-border bg-muted/40 rounded-sm border border-dashed p-4 text-sm" data-testid="team-budget-empty">
 						<p>{t("teams.budget.empty")}</p>

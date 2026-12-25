@@ -9,6 +9,7 @@ import type { CacheSavingsResponse } from "@/lib/store/apis/reportsApi";
 
 const mocks = vi.hoisted(() => ({
 	data: undefined as CacheSavingsResponse | undefined,
+	error: undefined as unknown,
 	queryParams: undefined as unknown,
 	windowState: { window: "30d", start_time: "", end_time: "" },
 }));
@@ -17,10 +18,10 @@ vi.mock("@/lib/store", () => ({
 	useGetCacheSavingsQuery: (params: unknown) => {
 		mocks.queryParams = params;
 		return {
-			data: mocks.data,
+			data: mocks.error ? undefined : mocks.data,
 			isLoading: false,
-			isError: false,
-			error: undefined,
+			isError: !!mocks.error,
+			error: mocks.error,
 			refetch: vi.fn(),
 			isFetching: false,
 		};
@@ -63,6 +64,7 @@ const flatResponse: CacheSavingsResponse = {
 describe("CacheSavingsView contract (K2)", () => {
 	beforeEach(() => {
 		mocks.data = flatResponse;
+		mocks.error = undefined;
 		mocks.queryParams = undefined;
 		mocks.windowState = { window: "30d", start_time: "", end_time: "" };
 	});
@@ -77,7 +79,9 @@ describe("CacheSavingsView contract (K2)", () => {
 		expect(screen.getByTestId("cache-savings-semantic-hits").textContent).toBe("20");
 		expect(screen.getByTestId("cache-savings-hit-rate").textContent).toBe("50.0%");
 		expect(screen.getByTestId("cache-savings-process-hits").textContent).toBe("3");
-		expect(screen.getByTestId("cache-savings-note").textContent).toContain("missed-request rate");
+		expect(screen.getByTestId("cache-savings-note").textContent).toBe("cacheSavings.noteEstimatedSavings");
+		expect(screen.getByTestId("cache-savings-note").textContent).not.toContain("missed-request rate");
+		expect(screen.getByTestId("cache-savings-note").getAttribute("title")).toContain("missed-request rate");
 		expect(screen.getByTestId("report-window-picker")).toBeTruthy();
 	});
 
@@ -109,8 +113,20 @@ describe("CacheSavingsView contract (K2)", () => {
 
 		render(<CacheSavingsView />);
 
-		expect(screen.getByTestId("cache-savings-note").textContent).toContain("log store not configured");
+		expect(screen.getByTestId("cache-savings-note").textContent).toBe("cacheSavings.noteLogStoreMissing");
+		expect(screen.getByTestId("cache-savings-note").textContent).not.toContain("log store not configured");
+		expect(screen.getByTestId("cache-savings-note").getAttribute("title")).toContain("log store not configured");
 		expect(screen.queryByTestId("cache-savings-process-hits")).toBeNull();
 		expect(screen.getByTestId("cache-savings-no-tracker")).toBeTruthy();
+	});
+
+	it("localizes window parameter errors and keeps the raw text in the tooltip", () => {
+		mocks.error = new Error("end_time must be after start_time");
+		render(<CacheSavingsView />);
+
+		const errorEl = screen.getByTestId("cache-savings-error");
+		expect(errorEl.textContent).toBe("cacheSavings.errors.invalidWindow");
+		expect(errorEl.textContent).not.toContain("end_time");
+		expect(errorEl.getAttribute("title")).toContain("end_time");
 	});
 });

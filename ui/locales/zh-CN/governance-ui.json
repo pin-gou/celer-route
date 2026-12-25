@@ -600,8 +600,9 @@
 			"windowNote": "统计窗口：当前自然月（UTC，自每月 1 日 00:00 UTC 至当前时刻）。",
 			"activeKeys": "有效密钥数",
 			"activeKeysHint": "当前分配给您且未过期的虚拟密钥数量。",
-			"totalCost": "总成本",
-			"totalCostHint": "本月所有虚拟密钥的成本合计。",
+			"totalCost": "实际成本（网关）",
+			"totalCostHint": "本月所有虚拟密钥的网关实际成本合计。预算与额度按实际成本统计；标准价团队账单仅出现在管理端报表中。",
+			"actualBoundary": "预算与额度均按网关实际成本（actual）统计；标准价团队账单不在成员门户展示。",
 			"totalTokens": "总词元数",
 			"totalTokensHint": "本月提示词元 + 补全文词元。",
 			"requestCount": "请求数",
@@ -616,10 +617,10 @@
 			"detailDesc": "完整的月度用量可在管理员的治理报表中查看；作为成员，您只能查看自己拥有的密钥。",
 			"detailFootnote": "用量数据从日志存储查询，按您的虚拟密钥 ID 过滤。网关未配置日志持久化时，本页面仅显示计数。",
 			"quotaTitle": "我的额度",
-			"quotaSubtitle": "查看团队管理员为您配置的 LLM 推理额度使用情况。",
+			"quotaSubtitle": "查看团队管理员为您配置的 LLM 推理额度使用情况，按网关实际成本统计。",
 			"quotaEmpty": "尚未配置额度，请联系团队管理员为你配置额度。",
 			"teamBudgetTitle": "团队共享预算",
-			"teamBudgetSubtitle": "只读展示各活跃团队共享预算的水位，按网关实际成本对照配置上限统计。",
+			"teamBudgetSubtitle": "只读展示各活跃团队共享预算的水位，按网关实际成本对照配置上限统计。标准价团队账单在管理端报表中按团队定价档展示。",
 			"teamBudgetEmpty": "您尚未加入任何配置了共享预算的活跃团队。加入团队后，团队预算会显示在这里。",
 			"teamBudgetNoBudgets": "该团队尚未配置共享预算。",
 			"teamBudgetBlocked402Hint": "请求可能因团队共享预算耗尽而返回 402——该上限对该团队密钥下的所有成员生效，并非仅限您的个人额度。",
@@ -825,7 +826,8 @@
 		},
 		"budget": {
 			"title": "团队预算与限流",
-			"description": "团队级花费上限与词元/请求速率限制。它们在团队层级统一生效，成员密钥不会覆盖。",
+			"description": "团队级花费上限与词元/请求速率限制，按网关实际成本扣减。它们在团队层级统一生效，成员密钥不会覆盖。",
+			"actualCostBoundary": "预算按网关实际成本（actual）统计；标准价团队账单在管理端成本报表中展示，并遵循团队定价档。",
 			"edit": "配置",
 			"empty": "尚未配置团队预算。",
 			"emptyHint": "添加预算可限制团队总花费；添加速率限制可限制词元与请求数。",
@@ -844,12 +846,13 @@
 		},
 		"memberUsage": {
 			"title": "成员用量（本月）",
-			"description": "本月各成员的请求数、词元数与花费。",
+			"description": "本月各成员的请求数、词元数与网关实际成本花费。",
 			"windowNote": "统计窗口：当前自然月（UTC，自每月 1 日 00:00 UTC 至当前时刻）。",
+			"actualCostBoundary": "花费为网关实际成本（actual）。预算按实际成本统计；标准价团队账单在管理端报表中按团队定价档展示。",
 			"colMember": "成员",
 			"colRequests": "请求数",
 			"colTokens": "词元数",
-			"colCost": "花费",
+			"colCost": "实际花费",
 			"colShare": "占比",
 			"empty": "本月暂无成员用量记录。",
 			"unavailable": "用量数据暂不可用。",
@@ -942,7 +945,8 @@
 			"toastReset": "团队定价档已重置为默认。",
 			"errors": {
 				"modeInvalid": "请选择标准价或实际成本。",
-				"marginInvalid": "倍率必须为大于等于 1 的数字。"
+				"marginInvalid": "倍率必须为大于等于 1 的数字。",
+				"requestFailed": "保存团队定价档失败，请检查输入后重试。"
 			}
 		}
 	},

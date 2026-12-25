@@ -21,6 +21,13 @@ import type {
 	ReconciliationItem,
 	ReconciliationPreviewResponse,
 } from "@/lib/store/apis/reportsApi";
+import {
+	localizeReconciliationBatchNote,
+	localizeReconciliationBlocked,
+	localizeReconciliationCacheError,
+	localizeReconciliationCorrectionNote,
+	localizeReconciliationError,
+} from "@/lib/utils/reportMessages";
 import { Link, useParams } from "@tanstack/react-router";
 import { AlertTriangle, ArrowLeft, CheckCircle2, ClipboardCheck, Eye, Loader2, Play, RefreshCw, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -209,7 +216,9 @@ export default function ReconciliationDetailView() {
 				<Card>
 					<CardHeader>
 						<CardTitle>{t("loadFailed")}</CardTitle>
-						<CardDescription>{error ? getErrorMessage(error) : t("reconciliation.notFound")}</CardDescription>
+						<CardDescription title={error ? getErrorMessage(error) : undefined}>
+							{error ? localizeReconciliationError(getErrorMessage(error), t) : t("reconciliation.notFound")}
+						</CardDescription>
 					</CardHeader>
 					<CardContent>
 						<Button asChild variant="outline">
@@ -227,6 +236,11 @@ export default function ReconciliationDetailView() {
 	const currency = data.currency || "USD";
 	const isApplied = batch.status === "applied";
 	const { text: notesText, snapshot } = splitNotes(batch.notes);
+	const localizedBatchNote = localizeReconciliationBatchNote(notesText, t);
+	const localizedPreviewNote = localizeReconciliationCorrectionNote(previewResult?.note, t);
+	const localizedApplyNote = localizeReconciliationCorrectionNote(applyResult?.note, t);
+	const localizedBlocked = localizeReconciliationBlocked(previewResult?.blocked_reason, t);
+	const localizedCacheError = localizeReconciliationCacheError(applyResult?.pricing_cache_reload_error, t);
 
 	return (
 		<div className="mx-auto max-w-6xl space-y-6 p-8" data-testid="reconciliation-detail-page">
@@ -406,7 +420,7 @@ export default function ReconciliationDetailView() {
 						<Alert variant="destructive" data-testid="reconciliation-preview-error">
 							<AlertTriangle className="h-4 w-4" />
 							<AlertTitle>{t("loadFailed")}</AlertTitle>
-							<AlertDescription>{previewError}</AlertDescription>
+							<AlertDescription title={previewError}>{localizeReconciliationError(previewError, t)}</AlertDescription>
 						</Alert>
 					)}
 
@@ -414,7 +428,7 @@ export default function ReconciliationDetailView() {
 						<Alert variant="destructive" data-testid="reconciliation-apply-error">
 							<AlertTriangle className="h-4 w-4" />
 							<AlertTitle>{t("reconciliation.applyFailedTitle")}</AlertTitle>
-							<AlertDescription>{applyError}</AlertDescription>
+							<AlertDescription title={applyError}>{localizeReconciliationError(applyError, t)}</AlertDescription>
 						</Alert>
 					)}
 
@@ -444,15 +458,21 @@ export default function ReconciliationDetailView() {
 								<Alert variant="warning" data-testid="reconciliation-preview-blocked">
 									<AlertTriangle className="h-4 w-4" />
 									<AlertTitle>{t("reconciliation.previewBlockedTitle")}</AlertTitle>
-									<AlertDescription data-testid="reconciliation-blocked-reason">{previewResult.blocked_reason}</AlertDescription>
+									<AlertDescription data-testid="reconciliation-blocked-reason" title={previewResult.blocked_reason}>
+										{localizedBlocked}
+									</AlertDescription>
 								</Alert>
 							)}
 							{previewResult.datasheet_changes.length > 0 && (
 								<DatasheetChangesTable rows={previewResult.datasheet_changes} currency={currency} testIdPrefix="reconciliation-preview" />
 							)}
-							{previewResult.note && (
-								<p className="text-muted-foreground text-xs break-words" data-testid="reconciliation-preview-note">
-									{previewResult.note}
+							{previewResult.note && localizedPreviewNote && (
+								<p
+									className="text-muted-foreground text-xs break-words"
+									data-testid="reconciliation-preview-note"
+									title={previewResult.note}
+								>
+									{localizedPreviewNote}
 								</p>
 							)}
 						</div>
@@ -506,7 +526,7 @@ export default function ReconciliationDetailView() {
 								<Alert variant="warning" data-testid="reconciliation-apply-cache-error">
 									<AlertTriangle className="h-4 w-4" />
 									<AlertTitle>{t("reconciliation.applyCacheReloadFailed")}</AlertTitle>
-									<AlertDescription>{applyResult.pricing_cache_reload_error}</AlertDescription>
+									<AlertDescription title={applyResult.pricing_cache_reload_error}>{localizedCacheError}</AlertDescription>
 								</Alert>
 							)}
 							{applyResult.requires_cost_recalc && (
@@ -517,9 +537,9 @@ export default function ReconciliationDetailView() {
 							{applyResult.changed_rows.length > 0 && (
 								<DatasheetChangesTable rows={applyResult.changed_rows} currency={currency} testIdPrefix="reconciliation-apply-changes" />
 							)}
-							{applyResult.note && (
-								<p className="text-muted-foreground text-xs break-words" data-testid="reconciliation-apply-note">
-									{applyResult.note}
+							{applyResult.note && localizedApplyNote && (
+								<p className="text-muted-foreground text-xs break-words" data-testid="reconciliation-apply-note" title={applyResult.note}>
+									{localizedApplyNote}
 								</p>
 							)}
 						</div>
@@ -533,9 +553,9 @@ export default function ReconciliationDetailView() {
 						<CardTitle className="text-base">{t("reconciliation.notesTitle")}</CardTitle>
 					</CardHeader>
 					<CardContent className="space-y-4">
-						{notesText && (
-							<p className="text-muted-foreground text-xs break-words" data-testid="reconciliation-notes">
-								{notesText}
+						{notesText && localizedBatchNote && (
+							<p className="text-muted-foreground text-xs break-words" data-testid="reconciliation-notes" title={notesText}>
+								{localizedBatchNote}
 							</p>
 						)}
 						{snapshot && (

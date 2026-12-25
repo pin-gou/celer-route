@@ -16,6 +16,7 @@ import {
 	useRunReconciliationMutation,
 } from "@/lib/store";
 import type { ReconciliationBatch, ReconciliationListParams, ReconciliationRunResponse } from "@/lib/store/apis/reportsApi";
+import { localizeReconciliationError } from "@/lib/utils/reportMessages";
 import { Link } from "@tanstack/react-router";
 import { AlertTriangle, ArrowLeft, ClipboardCheck, Loader2, Plus, RefreshCw } from "lucide-react";
 import { parseAsInteger, useQueryStates } from "nuqs";
@@ -148,7 +149,9 @@ export default function ReconciliationListView() {
 						<Alert variant="warning" data-testid="reconciliation-capabilities-error">
 							<AlertTriangle className="h-4 w-4" />
 							<AlertTitle>{t("reconciliation.capabilitiesUnavailable")}</AlertTitle>
-							<AlertDescription>{getErrorMessage(capabilitiesQueryError)}</AlertDescription>
+							<AlertDescription title={getErrorMessage(capabilitiesQueryError)}>
+								{localizeReconciliationError(getErrorMessage(capabilitiesQueryError), t)}
+							</AlertDescription>
 						</Alert>
 					)}
 
@@ -285,7 +288,7 @@ export default function ReconciliationListView() {
 						<Alert variant="destructive" data-testid="reconciliation-list-error">
 							<AlertTriangle className="h-4 w-4" />
 							<AlertTitle>{t("loadFailed")}</AlertTitle>
-							<AlertDescription>{getErrorMessage(error)}</AlertDescription>
+							<AlertDescription title={getErrorMessage(error)}>{localizeReconciliationError(getErrorMessage(error), t)}</AlertDescription>
 						</Alert>
 					</CardContent>
 				</Card>
@@ -433,7 +436,7 @@ function RunReconciliationForm({ providers }: { providers: string[] }) {
 				<Alert variant="destructive" data-testid="reconciliation-run-error">
 					<AlertTriangle className="h-4 w-4" />
 					<AlertTitle>{t("loadFailed")}</AlertTitle>
-					<AlertDescription>{submitError}</AlertDescription>
+					<AlertDescription title={submitError}>{localizeReconciliationError(submitError, t)}</AlertDescription>
 				</Alert>
 			)}
 

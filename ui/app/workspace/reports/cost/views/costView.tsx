@@ -5,6 +5,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getErrorMessage, useGetCostSummaryQuery } from "@/lib/store";
 import type { CostPriceMode, CostSummaryRow } from "@/lib/store/apis/reportsApi";
 import { formatUSDSummary } from "@/lib/utils/currency";
+import { localizeCostError } from "@/lib/utils/reportMessages";
 import { AlertTriangle, BarChart3, Coins, RefreshCw, TrendingDown } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -49,13 +50,7 @@ const COST_DIMENSIONS: Array<{ value: string; labelKey: string }> = [
 ];
 
 function friendlyCostError(error: unknown, t: (key: string) => string): string {
-	const raw = getErrorMessage(error);
-	const lower = raw.toLowerCase();
-	if (lower.includes("invalid dimension")) return t("cost.errors.invalidDimension");
-	if (lower.includes("start_time") || lower.includes("end_time") || lower.includes("must be before")) {
-		return t("cost.errors.invalidWindow");
-	}
-	return t("cost.errors.loadFailed");
+	return localizeCostError(getErrorMessage(error), t);
 }
 
 function CostRowLink({ dimension, id, children }: { dimension: string; id: string; children: React.ReactNode }) {
@@ -183,7 +178,7 @@ export default function CostView() {
 			{isError && (
 				<Card>
 					<CardContent className="py-6">
-						<p className="text-destructive text-sm" data-testid="cost-report-error">
+						<p className="text-destructive text-sm" data-testid="cost-report-error" title={getErrorMessage(error)}>
 							{friendlyCostError(error, t)}
 						</p>
 					</CardContent>
@@ -309,8 +304,12 @@ export default function CostView() {
 												<CostRowLink key={row.id} dimension={dimension} id={row.id}>
 													<div className="flex flex-1 items-center justify-between gap-2" data-testid={`cost-report-row-${row.id}`}>
 														<div className="min-w-0 flex-1">
-															<p className="truncate font-medium">{row.name ?? row.id}</p>
-															<p className="text-muted-foreground text-xs">{row.id}</p>
+															<p className="truncate font-medium" data-testid={`cost-report-row-name-${row.id}`}>
+																{row.name && row.name.trim() !== "" ? row.name : row.id}
+															</p>
+															{row.name && row.name.trim() !== "" && row.name !== row.id && (
+																<p className="text-muted-foreground text-xs">{row.id}</p>
+															)}
 															{row.cost_standard !== undefined && (
 																<p className="text-muted-foreground text-xs" data-testid={`cost-report-row-costs-${row.id}`}>
 																	{t("cost.rowCosts", {
@@ -357,6 +356,7 @@ export default function CostView() {
 									<p>{t("cost.note1")}</p>
 									<p>{t("cost.note2")}</p>
 									<p>{t("cost.note3")}</p>
+									<p data-testid="cost-report-boundary-note">{t("cost.note4")}</p>
 								</CardContent>
 							</Card>
 						</TabsContent>

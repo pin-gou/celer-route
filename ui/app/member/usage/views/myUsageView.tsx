@@ -49,6 +49,9 @@ export default function MyUsageView() {
 					<p className="text-muted-foreground mt-1 text-xs" data-testid="member-usage-window-note">
 						{t("users.memberUsage.windowNote")}
 					</p>
+					<p className="text-muted-foreground mt-1 text-xs" data-testid="member-usage-actual-boundary">
+						{t("users.memberUsage.actualBoundary")}
+					</p>
 				</div>
 				<button
 					type="button"

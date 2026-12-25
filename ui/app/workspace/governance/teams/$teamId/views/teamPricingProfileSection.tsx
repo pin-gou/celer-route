@@ -12,6 +12,7 @@ import {
 	useUpsertTeamPricingProfileMutation,
 } from "@/lib/store";
 import type { TeamPricingProfile } from "@/lib/store/apis/reportsApi";
+import { localizeTeamPricingError } from "@/lib/utils/reportMessages";
 import { teamPricingProfileSchema, type TeamPricingProfileFormValues } from "@/lib/types/schemas";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Coins, Loader2, Pencil, RotateCcw } from "lucide-react";
@@ -57,8 +58,8 @@ export default function TeamPricingProfileSection({ teamId }: TeamPricingProfile
 						{t("teams.loading")}
 					</div>
 				) : isError ? (
-					<p className="text-destructive text-sm" data-testid="team-pricing-profile-error">
-						{getErrorMessage(error)}
+					<p className="text-destructive text-sm" data-testid="team-pricing-profile-error" title={getErrorMessage(error)}>
+						{localizeTeamPricingError(getErrorMessage(error), t)}
 					</p>
 				) : (
 					<div className="flex flex-wrap items-center gap-2" data-testid="team-pricing-profile-badge">
@@ -106,6 +107,7 @@ function TeamPricingProfileSheet({
 }) {
 	const { t } = useTranslation("governance-ui");
 	const [submitError, setSubmitError] = useState<string | null>(null);
+	const submitErrorText = submitError ? localizeTeamPricingError(submitError, t) : null;
 	const [upsertProfile, { isLoading: isSaving }] = useUpsertTeamPricingProfileMutation();
 	const [deleteProfile, { isLoading: isResetting }] = useDeleteTeamPricingProfileMutation();
 
@@ -168,8 +170,8 @@ function TeamPricingProfileSheet({
 				</SheetHeader>
 				<form onSubmit={onSave} className="space-y-4 px-4 pb-4" noValidate>
 					{submitError && (
-						<p className="text-destructive text-xs" role="alert" data-testid="team-pricing-profile-form-error">
-							{submitError}
+						<p className="text-destructive text-xs" role="alert" data-testid="team-pricing-profile-form-error" title={submitError}>
+							{submitErrorText}
 						</p>
 					)}
 					<div className="space-y-2">

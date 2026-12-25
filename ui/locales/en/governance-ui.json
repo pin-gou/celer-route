@@ -600,8 +600,9 @@
 			"windowNote": "Window: current calendar month (UTC, from the 1st 00:00 UTC to now).",
 			"activeKeys": "Active keys",
 			"activeKeysHint": "Virtual keys currently issued to you and not expired.",
-			"totalCost": "Total cost",
-			"totalCostHint": "Sum of costs this month across all your VKs.",
+			"totalCost": "Actual cost (gateway)",
+			"totalCostHint": "Gateway actual cost this month across all your virtual keys. Budgets and quotas deduct at actual cost; standard team billing is scoped to admin reports.",
+			"actualBoundary": "Budgets and quotas use the gateway's actual cost (actual). Standard-price team bills are not shown in the member portal.",
 			"totalTokens": "Total tokens",
 			"totalTokensHint": "Prompt + completion tokens this month.",
 			"requestCount": "Requests",
@@ -616,10 +617,10 @@
 			"detailDesc": "Detailed monthly usage is available in the admin governance reports. As a member you see only the keys you own.",
 			"detailFootnote": "Usage data is queried from the log store, filtered by your own virtual key IDs. When the gateway runs without log persistence, this page shows counts only.",
 			"quotaTitle": "My quota",
-			"quotaSubtitle": "Spend against the LLM inference limit your team admin configured for you.",
+			"quotaSubtitle": "Spend against the LLM inference limit your team admin configured for you, counted at gateway actual cost.",
 			"quotaEmpty": "No quota configured yet. Contact your team admin to set one for you.",
 			"teamBudgetTitle": "Team shared budget",
-			"teamBudgetSubtitle": "Read-only waterline of each active team's shared budget, counted at the gateway's actual cost against the configured limits.",
+			"teamBudgetSubtitle": "Read-only waterline of each active team's shared budget, counted at gateway actual cost against the configured limits. Standard-price team billing appears in admin reports when a pricing profile is configured.",
 			"teamBudgetEmpty": "You are not on any active team with a shared budget yet. Team budgets appear here once you join a team.",
 			"teamBudgetNoBudgets": "This team has no shared budget configured yet.",
 			"teamBudgetBlocked402Hint": "A request may fail with 402 when your team's shared budget is exhausted — this limit applies to every member using the team's keys, not just your personal quota.",
@@ -825,7 +826,8 @@
 		},
 		"budget": {
 			"title": "Team budget & rate limit",
-			"description": "Team-wide spend caps and token/request rate limits. They take effect at the team level for every key governed by this team; member keys cannot override them.",
+			"description": "Team-wide spend caps and token/request rate limits, deducted at gateway actual cost. They take effect at the team level for every key governed by this team; member keys cannot override them.",
+			"actualCostBoundary": "Budgets are tracked at gateway actual cost (actual). Standard-price team bills are shown in admin cost reports and follow the team pricing profile.",
 			"edit": "Configure",
 			"empty": "No team budget configured.",
 			"emptyHint": "Add a budget to cap this team's total spend, or a rate limit to cap tokens and requests.",
@@ -844,12 +846,13 @@
 		},
 		"memberUsage": {
 			"title": "Member usage (this month)",
-			"description": "Requests, tokens and spend per member for the current calendar month.",
+			"description": "Requests, tokens and gateway actual-cost spend per member for the current calendar month.",
 			"windowNote": "Window: current calendar month (UTC, from the 1st 00:00 UTC to now).",
+			"actualCostBoundary": "Spend is gateway actual cost (actual). Budgets follow actual cost; standard team billing is shown in admin reports when a pricing profile is configured.",
 			"colMember": "Member",
 			"colRequests": "Requests",
 			"colTokens": "Tokens",
-			"colCost": "Spend",
+			"colCost": "Actual spend",
 			"colShare": "Share",
 			"empty": "No member usage recorded this month.",
 			"unavailable": "Usage data is temporarily unavailable.",
@@ -942,7 +945,8 @@
 			"toastReset": "Team pricing profile reset to default.",
 			"errors": {
 				"modeInvalid": "Choose standard or actual.",
-				"marginInvalid": "Margin must be a number greater than or equal to 1."
+				"marginInvalid": "Margin must be a number greater than or equal to 1.",
+				"requestFailed": "Unable to save the team pricing profile. Check the values and try again."
 			}
 		}
 	},

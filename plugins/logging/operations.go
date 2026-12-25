@@ -247,6 +247,9 @@ func (p *LoggerPlugin) updateLogEntry(
 		updates["latency"] = float64(latency)
 	}
 	updates["status"] = data.Status
+	if data.TokenUsage != nil || data.HasEstimatedTokens {
+		updates["cost_accuracy"] = classifyUpdateCostAccuracy(data)
+	}
 	if virtualKeyID != "" {
 		updates["virtual_key_id"] = virtualKeyID
 	}

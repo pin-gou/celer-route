@@ -2,11 +2,11 @@
 	"title": "报表",
 	"subtitle": "查看定价簿、网关盈亏、成本分配、缓存节省和闲置密钥。",
 	"standardPricesTitle": "标准价",
-	"standardPricesDesc": "用于团队账单与网关损益的版本化内部定价簿。调价会新建一条带 effective_from 的版本（不会覆盖历史）；同步前可预览并按已生效版本去重；团队定价档在团队详情页配置。",
+	"standardPricesDesc": "用于团队账单与网关损益的版本化内部定价簿。调价会新建一条带 effective_from 的版本（不会覆盖历史）；同步前可预览、按已生效版本去重并支持加价倍率；团队账单在标准价基础上叠加团队定价档倍率（在团队详情页配置）。预算仍按网关实际成本扣减。",
 	"gatewayDeltaTitle": "网关损益",
-	"gatewayDeltaDesc": "任意时间段内网关账单成本与标准价簿的对比。负 delta 为亏损，正 delta 为毛利。",
+	"gatewayDeltaDesc": "任意时间段内网关实际支出与标准价簿的对比。负 delta 为亏损，正 delta 为毛利。预算按实际成本扣减，团队账单按定价档计算。",
 	"costTitle": "成本分配",
-	"costDesc": "按团队 / 成员 / 虚拟密钥的月度拆分。汇总卡片显示观察到的总额 + 预测支出 + 风险等级。",
+	"costDesc": "按团队 / 成员 / 虚拟密钥 / 提供商拆分所选窗口的实际成本、标准成本与团队账单。预算按实际成本扣减，团队账单按定价档计算。",
 	"cacheSavingsTitle": "缓存节省",
 	"cacheSavingsDesc": "窗口内有多少请求由语义缓存服务，以及对应的估算节省。",
 	"budgetForecastTitle": "预算预测",
@@ -55,7 +55,19 @@
 		"processDesc": "网关启动以来的内存缓存命中率。与 /api/cache/stats 返回的数字一致。",
 		"hits": "命中",
 		"misses": "未命中",
-		"hitRate": "命中率"
+		"hitRate": "命中率",
+		"noteLogStoreMissing": "未配置日志存储，只能展示进程级（自启动）跟踪数据。",
+		"noteEstimatedSavings": "估算节省按未命中请求的输入单价计算缓存命中输入词元（实际成本 / 非缓存提示词元）；跟踪计数覆盖进程生命周期。",
+		"noteAllCached": "当前窗口所有提示词元均来自缓存（{{count}} 次命中），没有未命中请求单价，因此估算节省为 0。",
+		"errors": {
+			"invalidWindow": "所选时间窗口无效，请检查开始与结束日期（UTC）。",
+			"logStoreMissing": "未配置日志存储，缓存节省暂无窗口数据。",
+			"loadFailed": "加载缓存节省失败，请尝试刷新或切换时间窗口。"
+		}
+	},
+	"reportNotes": {
+		"generic": "服务端附加了说明；悬停可查看原始详情。",
+		"backendError": "服务端拒绝了该请求，请检查输入后重试。"
 	},
 	"cost": {
 		"title": "成本分配",
@@ -82,6 +94,7 @@
 		"note1": "cost/forecast 已废弃，不再模拟支出；请使用预算预测页面（/api/governance/budgets/{id}/projection）查看基于快照的耗尽预测。",
 		"note2": "cost 保持实际成本语义（网关支出）；cost_standard 是同一用量按标准价簿 × 团队倍率重定价的结果；cost_billed 是团队有效账单，随团队定价档与 price_mode 变化。",
 		"note3": "仅管理员且 include_actual=true 时返回 cost_actual 与 delta；团队行绝不包含 cost_actual 或 delta。",
+		"note4": "团队预算与成员额度仍按网关实际成本扣减；标准价团队账单仅出现在管理端报表中，并按团队定价档计算。",
 		"risk": {
 			"low": "低风险",
 			"medium": "中风险",
@@ -101,6 +114,7 @@
 		"errors": {
 			"invalidDimension": "成本报表不支持该维度，请切换其它维度。",
 			"invalidWindow": "所选时间窗口无效，请检查开始与结束日期（UTC）。",
+			"logStoreMissing": "未配置日志存储，成本报表暂无数据。",
 			"loadFailed": "加载成本报表失败，请尝试刷新或切换时间窗口。"
 		}
 	},
@@ -116,7 +130,12 @@
 		"noProjectionReason": "暂无快照——首次每小时采样后开始预测。",
 		"empty": "尚未配置任何预算。",
 		"notesTitle": "说明",
-		"note1": "预测对最近的每小时 budget_snapshots 做线性拟合。样本不足 2 个时退化为当前已用/上限百分比。"
+		"note1": "预测对最近的每小时 budget_snapshots 做线性拟合。样本不足 2 个时退化为当前已用/上限百分比。",
+		"errors": {
+			"invalidWindow": "所选时间窗口无效，请检查开始与结束日期（UTC）。",
+			"notFound": "该预算已不存在。",
+			"loadFailed": "加载预算预测失败，请尝试刷新。"
+		}
 	},
 	"idleKeys": {
 		"title": "闲置密钥",
@@ -131,11 +150,16 @@
 		"inactive": "已停用",
 		"lastUsed": "最后使用",
 		"never": "从未",
-		"empty": "当前阈值下没有闲置密钥。一切正常。"
+		"empty": "当前阈值下没有闲置密钥。一切正常。",
+		"errors": {
+			"invalidParams": "闲置阈值或时间窗口无效，请检查输入后重试。",
+			"logStoreMissing": "未配置日志存储，无法计算闲置密钥。",
+			"loadFailed": "加载闲置密钥失败，请尝试刷新。"
+		}
 	},
 	"standardPrices": {
 		"title": "标准价",
-		"subtitle": "团队账单与网关损益报表所用的版本化内部定价簿，所有金额均为 USD。",
+		"subtitle": "团队账单与网关损益报表所用的版本化内部定价簿。团队账单会叠加团队定价档倍率；预算仍按网关实际成本扣减。所有金额均为 USD。",
 		"sync": "从数据表同步",
 		"create": "新建价格",
 		"editTitle": "编辑价格",
@@ -204,7 +228,9 @@
 			"providerRequired": "提供商为必填项。",
 			"modelRequired": "模型为必填项。",
 			"amountInvalid": "请输入非负数字。",
-			"effectiveFromInvalid": "请输入有效的生效时间。"
+			"effectiveFromInvalid": "请输入有效的生效时间。",
+			"duplicateVersion": "该提供商、模型与生效时间已存在标准价版本。",
+			"requestFailed": "标准价请求失败，请检查输入后重试。"
 		}
 	},
 	"gatewayDelta": {
@@ -232,7 +258,16 @@
 		"col_actual": "实际",
 		"col_standard": "标准",
 		"col_delta": "损益",
-		"col_share": "占比"
+		"col_share": "占比",
+		"noteLogStoreMissing": "未配置日志存储，无法计算网关损益。",
+		"noteCoverageGap": "标准价覆盖了 {{pct}}% 的实际成本（{{priced}}/{{total}} 个模型已定价）；未定价模型只计入实际成本，其损益等于实际成本。",
+		"accuracyHelp": "供应商上报：响应携带供应商 usage。网关估算：失败、取消或流式截断后由网关重建词元。未知：既无 usage 也无词元估算。",
+		"errors": {
+			"invalidAccuracy": "不支持所选精度档位，请切换其它值。",
+			"invalidWindow": "所选时间窗口无效，请检查开始与结束日期（UTC）。",
+			"logStoreMissing": "未配置日志存储，网关损益暂无数据。",
+			"loadFailed": "加载网关损益失败，请尝试刷新或切换时间窗口。"
+		}
 	},
 	"reconciliation": {
 		"title": "账单对账",
@@ -348,6 +383,26 @@
 		"applyRequiresRecalc": "历史日志需要重新计算成本",
 		"applyCacheReloadFailed": "定价缓存刷新失败",
 		"applyRecalcHint": "请运行 cost-recalc 任务，按校准后的实际成本单价重新计算历史日志成本。",
+		"correctionNote": "校准仅作用于实际成本侧数据表（datasheet），绝不修改标准价簿（standard_prices，团队账本）。历史日志由 cost-recalc 任务在下一次运行时重算，本接口不会内联重写。校准系数会被保留，使 24h 数据表同步继续应用该系数；应用后会刷新运行时定价缓存。",
+		"noteAppliedRows": "已写入 {{count}} 行数据表。",
+		"noteCacheReloaded": "运行时定价缓存已刷新。",
+		"noteCacheNotReloaded": "运行时定价缓存未刷新，请检查刷新错误。",
+		"cacheReloadNotConfigured": "未配置运行时定价缓存刷新器。",
+		"cacheReloadFailedDetail": "运行时定价缓存刷新失败，请重启或重试刷新。",
+		"blocked": {
+			"alreadyApplied": "该批次已应用；重复应用会叠加校准系数。",
+			"noGatewayCost": "该批次没有网关成本，无可校准基准。",
+			"datasheetMissing": "未配置数据表，无法计算校准方案。",
+			"noProviderCost": "该批次尚无供应商成本，请先上传发票或手工录入供应商成本。",
+			"ratioTooHigh": "供应商/网关成本比 {{ratio}} 超过 {{ceiling}} 倍合理上限；请先核对账期与提供商。",
+			"noMatchingRows": "没有与本批次模型匹配的数据表行，无可校准内容。",
+			"generic": "当前无法应用该批次，请检查批次详情后重试。"
+		},
+		"notes": {
+			"appliedSnapshot": "已应用校准快照（数据表按 {{ratio}} 缩放）。",
+			"reusedGateway": "供应商侧数据来自发票/手工录入，同时保留了既有批次捕获的网关侧数据。",
+			"noMatch": "该账期内没有供应商行匹配到网关模型，请检查模型列与账期。"
+		},
 		"yes": "是",
 		"no": "否",
 		"notesTitle": "说明与历史",
@@ -376,7 +431,14 @@
 			"requestsInvalid": "请求数必须是非负整数。",
 			"tokensInvalid": "词元数必须是非负整数。",
 			"costInvalid": "供应商成本必须是非负数。",
-			"itemsRequired": "至少添加一行模型数据。"
+			"itemsRequired": "至少添加一行模型数据。",
+			"rowsTooMany": "提交的数据行数超过上限。",
+			"noDataRows": "发票 CSV 中没有数据行。",
+			"invalidCsv": "发票 CSV 无效，请包含 model 列与有效成本。",
+			"batchAlreadyApplied": "该批次已应用，不能再次应用。",
+			"logStoreMissing": "未配置日志存储，无法计算网关侧数据。",
+			"notFound": "未找到对账批次。",
+			"requestFailed": "对账请求失败，请检查输入后重试。"
 		}
 	}
 }

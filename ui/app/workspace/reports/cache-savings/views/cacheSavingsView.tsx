@@ -2,6 +2,7 @@ import { ReportWindowPicker, useReportWindow } from "@/components/reports/report
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { getErrorMessage, useGetCacheSavingsQuery } from "@/lib/store";
 import { formatUSDSummary } from "@/lib/utils/currency";
+import { localizeCacheSavingsError, localizeCacheSavingsNote } from "@/lib/utils/reportMessages";
 import { CalendarClock, Coins, Database, Percent, RefreshCw, TrendingUp } from "lucide-react";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -41,6 +42,8 @@ export default function CacheSavingsView() {
 		[windowState.startTime, windowState.endTime],
 	);
 	const { data, isLoading, isError, error, refetch, isFetching } = useGetCacheSavingsQuery(queryParams);
+	const rawError = error ? getErrorMessage(error) : "";
+	const localizedNote = localizeCacheSavingsNote(data?.note, t);
 
 	return (
 		<div className="mx-auto max-w-5xl space-y-6 p-8" data-testid="cache-savings">
@@ -74,8 +77,8 @@ export default function CacheSavingsView() {
 			{isError && (
 				<Card>
 					<CardContent className="py-6">
-						<p className="text-destructive text-sm" data-testid="cache-savings-error">
-							{getErrorMessage(error)}
+						<p className="text-destructive text-sm" data-testid="cache-savings-error" title={rawError}>
+							{localizeCacheSavingsError(rawError, t)}
 						</p>
 					</CardContent>
 				</Card>
@@ -228,11 +231,11 @@ export default function CacheSavingsView() {
 						</Card>
 					)}
 
-					{data.note && (
+					{data.note && localizedNote && (
 						<Card>
 							<CardContent className="py-4">
-								<p className="text-muted-foreground text-xs" data-testid="cache-savings-note">
-									{data.note}
+								<p className="text-muted-foreground text-xs" data-testid="cache-savings-note" title={data.note}>
+									{localizedNote}
 								</p>
 							</CardContent>
 						</Card>

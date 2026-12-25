@@ -2,6 +2,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { getErrorMessage, useGetBudgetsQuery, useGetBudgetProjectionQuery } from "@/lib/store";
 import { formatUSDSummary } from "@/lib/utils/currency";
+import { localizeBudgetForecastError } from "@/lib/utils/reportMessages";
 import { Coins, RefreshCw, TrendingDown, TrendingUp } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -51,7 +52,7 @@ function BudgetProjectionRow({ budgetId }: { budgetId: string }) {
 			<Card>
 				<CardContent className="py-4">
 					<p className="text-destructive text-sm" data-testid={`budget-forecast-error-${budgetId}`}>
-						{getErrorMessage(error)}
+						<span title={getErrorMessage(error)}>{localizeBudgetForecastError(getErrorMessage(error), t)}</span>
 					</p>
 				</CardContent>
 			</Card>
@@ -189,7 +190,7 @@ export default function BudgetForecastView() {
 				<Card>
 					<CardContent className="py-6">
 						<p className="text-destructive text-sm" data-testid="budget-forecast-load-error">
-							{getErrorMessage(error)}
+							<span title={getErrorMessage(error)}>{localizeBudgetForecastError(getErrorMessage(error), t)}</span>
 						</p>
 					</CardContent>
 				</Card>

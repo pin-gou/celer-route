@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { getErrorMessage, useUploadReconciliationInvoiceMutation } from "@/lib/store";
 import type { ReconciliationProviderBatchResponse } from "@/lib/store/apis/reportsApi";
+import { localizeReconciliationError } from "@/lib/utils/reportMessages";
 import { reconciliationInvoiceUploadSchema, type ReconciliationInvoiceUploadFormValues } from "@/lib/types/schemas";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Link } from "@tanstack/react-router";
@@ -123,7 +124,7 @@ export default function ReconciliationUploadForm() {
 				<Alert variant="destructive" data-testid="reconciliation-upload-error">
 					<AlertTriangle className="h-4 w-4" />
 					<AlertTitle>{t("loadFailed")}</AlertTitle>
-					<AlertDescription>{submitError}</AlertDescription>
+					<AlertDescription title={submitError}>{localizeReconciliationError(submitError, t)}</AlertDescription>
 				</Alert>
 			)}
 

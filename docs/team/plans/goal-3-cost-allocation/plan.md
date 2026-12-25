@@ -476,19 +476,19 @@
 
 ### Phase 8：`logs.cost_accuracy` 写入、预算/账单边界澄清与文案本地化（P1/P2 · R8/S3/S5/V1/V2/V3/V5）
 
-- [ ] 8.1 **red before green（plugins/logging）**：新增 `plugins/logging/costaccuracy_test.go`（及必要 logstore/handler 契约测试）——provider 返回 usage → `provider_reported`；失败/取消/流式仅网关估算 token → `gateway_estimated`；既无 provider usage 又无估算 → `unknown`；写库/更新路径确实写入 `logs.cost_accuracy`；旧行保持 `unknown`；先确认失败原因符合预期
-- [ ] 8.2 `plugins/logging/main.go` / `operations.go`：在 PostLLMHook 构建/更新 log entry 时调用 `datasheet.ClassifyCostAccuracy(hasProviderUsage, hasEstimatedTokens)` 计算并写入 `entry.CostAccuracy`（及更新 map 对应列）；区分 provider 上报 usage 与网关 token 估算（复用现有 usage/估算信息，保持纯函数/可测试辅助）；不新增迁移（列已存在），不改变成本计算逻辑；注意 `store.CreateIfNotExists` / 更新路径均覆盖；补必要注释说明旧数据默认 `unknown`
-- [ ] 8.3 后端 reports 回归（可放 Phase 3/7 测试文件）：gateway-delta accuracy 过滤在写入后能筛出对应行（单元/handler 契约测试，必要时用内存 logstore）；确认 `cost/details` 暴露 `cost_accuracy` 与 Phase 7 联动
-- [ ] 8.4 **S3/S5 边界与文案**：
+- [x] 8.1 **red before green（plugins/logging）**：新增 `plugins/logging/costaccuracy_test.go`（及必要 logstore/handler 契约测试）——provider 返回 usage → `provider_reported`；失败/取消/流式仅网关估算 token → `gateway_estimated`；既无 provider usage 又无估算 → `unknown`；写库/更新路径确实写入 `logs.cost_accuracy`；旧行保持 `unknown`；先确认失败原因符合预期
+- [x] 8.2 `plugins/logging/main.go` / `operations.go`：在 PostLLMHook 构建/更新 log entry 时调用 `datasheet.ClassifyCostAccuracy(hasProviderUsage, hasEstimatedTokens)` 计算并写入 `entry.CostAccuracy`（及更新 map 对应列）；区分 provider 上报 usage 与网关 token 估算（复用现有 usage/估算信息，保持纯函数/可测试辅助）；不新增迁移（列已存在），不改变成本计算逻辑；注意 `store.CreateIfNotExists` / 更新路径均覆盖；补必要注释说明旧数据默认 `unknown`
+- [x] 8.3 后端 reports 回归（可放 Phase 3/7 测试文件）：gateway-delta accuracy 过滤在写入后能筛出对应行（单元/handler 契约测试，必要时用内存 logstore）；确认 `cost/details` 暴露 `cost_accuracy` 与 Phase 7 联动
+- [x] 8.4 **S3/S5 边界与文案**：
   - `ui/app/member/usage/views/myUsageView.tsx`、`ui/app/workspace/governance/teams/$teamId/views/teamMemberUsageSection.tsx`、团队预算区域文案明确标注「网关实际成本（actual）」与「预算/额度按实际成本统计；标准价团队账单见管理端报表（如已配置定价档）」；成员门户不展示标准账单/`cost_actual`/`delta`
   - `ui/app/workspace/reports/cost/views/costView.tsx` / `standard-prices` / `gateway-delta` 说明口径与团队定价档关系；修正 `cost.note2` 等 V1 错误文案（标准账单已真实计算）、`standardPricesDesc` 同步/加价说明、删除确认与 backend 语义一致
   - 更新 `docs/team/README.md` 的对账流程描述在 Phase 10 完成（本阶段仅先改代码/文案，避免跨阶段文档混提）
-- [ ] 8.5 **V2/V3/V5 本地化与可读性**：
+- [x] 8.5 **V2/V3/V5 本地化与可读性**：
   - 统一导航/页面中英文术语（如 zh-CN「标准价格/标准价」「网关偏差/网关损益」统一为一套，en/zh 对齐）；修正 gatewayDelta accuracy 文案与真实枚举
   - UI 不再直接展示后端英文技术 note/错误：对已知 note/错误在 UI 映射本地化文案（必要时后端 additive 提供 `code` 字段或结构化原因），覆盖 gateway-delta note、reconciliation note/message、cache note、cost/gateway-delta 参数错误等；保留原文仅作调试/详情（不直接作为主提示）
   - 成本/成员行可读名称：cost details/summary 或 UI 复用实体名解析，避免成员行只显示 UUID（后端名称字段 + 前端兜底）；预算卡片归属展示留到 Phase 9/R11 或本阶段联动
   - i18n 同时补 en/zh-CN；LLM token 用「词元」、auth token 用「令牌」
-- [ ] 8.6 vitest：新增/更新成员用量与团队用量边界文案断言、报表文案/i18n 断言、错误 note 本地化断言、可读名称展示用例
+- [x] 8.6 vitest：新增/更新成员用量与团队用量边界文案断言、报表文案/i18n 断言、错误 note 本地化断言、可读名称展示用例
 
 **涉及文件**：
 - `plugins/logging/main.go`、`plugins/logging/operations.go`、`plugins/logging/costaccuracy_test.go`

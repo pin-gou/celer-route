@@ -196,7 +196,9 @@ describe("StandardPricesTable (Phase 6)", () => {
 		fireEvent.click(screen.getByTestId("standard-prices-submit"));
 
 		const err = await screen.findByTestId("standard-prices-form-error");
-		expect(err.textContent).toContain("already exists");
+		expect(err.textContent).toBe("standardPrices.errors.duplicateVersion");
+		expect(err.textContent).not.toContain("already exists");
+		expect(err.getAttribute("title")).toContain("already exists");
 		expect((screen.getByTestId("standard-prices-provider") as HTMLInputElement).value).toBe("Anthropic");
 		expect(mocks.upsert.mock.calls[0][0]).not.toHaveProperty("id");
 

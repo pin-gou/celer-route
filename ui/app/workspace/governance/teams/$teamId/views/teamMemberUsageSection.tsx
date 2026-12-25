@@ -116,6 +116,9 @@ export default function TeamMemberUsageSection({ teamId }: { teamId: string }) {
 				<p className="text-muted-foreground text-xs" data-testid="team-member-usage-window-note">
 					{t("teams.memberUsage.windowNote")}
 				</p>
+				<p className="text-muted-foreground text-xs" data-testid="team-member-usage-actual-boundary">
+					{t("teams.memberUsage.actualCostBoundary")}
+				</p>
 			</CardHeader>
 			<CardContent>
 				{isError ? (
