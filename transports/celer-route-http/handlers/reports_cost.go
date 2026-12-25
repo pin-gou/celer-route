@@ -23,8 +23,10 @@ package handlers
 
 import (
 	"context"
+	"encoding/csv"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -67,6 +69,7 @@ func NewReportsCostHandler(store CostReportStore, logStore logstore.LogStore) *R
 // are admin-gated via the auth middleware applied at the router level.
 func (h *ReportsCostHandler) RegisterRoutes(r *router.Router, middlewares ...schemas.BifrostHTTPMiddleware) {
 	r.GET("/api/reports/cost/summary", lib.ChainMiddlewares(h.summary, middlewares...))
+	r.GET("/api/reports/cost/export", lib.ChainMiddlewares(h.export, middlewares...))
 	r.GET("/api/reports/cost/trend", lib.ChainMiddlewares(h.trend, middlewares...))
 	r.GET("/api/reports/cost/details", lib.ChainMiddlewares(h.details, middlewares...))
 	r.GET("/api/reports/cost/forecast", lib.ChainMiddlewares(h.forecast, middlewares...))
@@ -123,7 +126,83 @@ func (h *ReportsCostHandler) summary(ctx *fasthttp.RequestCtx) {
 			delete(resp.Rows[i], "delta")
 		}
 	}
+	if h.logStore == nil {
+		resp.Note = "log store not configured"
+	}
 	SendJSON(ctx, resp)
+}
+
+// export streams the admin cost-allocation summary as CSV using the same
+// window / dimension / price_mode calculation as summary. The route is
+// admin-gated, so the flat CSV carries the explicit standard, actual, billed
+// and delta columns for offline accounting. Team-row sensitive-field trimming
+// stays a JSON/team-view concern; this is an admin-only export.
+func (h *ReportsCostHandler) export(ctx *fasthttp.RequestCtx) {
+	start, end, ok := parseReportWindow(ctx)
+	if !ok {
+		return
+	}
+	dim := logstore.HistogramDimension(string(ctx.QueryArgs().Peek("dimension")))
+	rankingDim, ok := rankingFromHistogram(dim)
+	if !ok {
+		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("invalid dimension %q; want provider|team_id|customer_id|user_id|virtual_key_id|business_unit_id|app|user_agent", dim))
+		return
+	}
+	if h.logStore == nil {
+		SendError(ctx, fasthttp.StatusServiceUnavailable, "log store not configured")
+		return
+	}
+	priceMode := parsePriceMode(ctx)
+	rows := h.allocationRows(ctx, start, end, rankingDim, nil, "", priceMode)
+	h.resolveAllocationNames(ctx, rankingDim, rows)
+
+	var totalRequests, totalTokens int64
+	var totalActual, totalStandard, totalBilled float64
+	for _, r := range rows {
+		totalRequests += r.Requests
+		totalTokens += r.Tokens
+		totalActual += r.ActualCost
+		totalStandard += r.StandardCost
+		totalBilled += r.BilledCost
+	}
+
+	ctx.Response.Header.Set("Content-Type", "text/csv; charset=utf-8")
+	ctx.Response.Header.Set("Content-Disposition",
+		fmt.Sprintf("attachment; filename=cost-%s-%s.csv", dim, time.Now().UTC().Format("20060102")))
+	w := csv.NewWriter(ctx)
+	_ = w.Write([]string{
+		"dimension", "dimension_id", "name", "requests", "tokens",
+		"cost_standard", "cost_actual", "cost_billed", "delta", "share_pct",
+	})
+	for _, r := range rows {
+		share := 0.0
+		if totalActual > 0 {
+			share = r.ActualCost / totalActual * 100
+		}
+		_ = w.Write([]string{
+			string(dim),
+			r.ID,
+			r.Name,
+			strconv.FormatInt(r.Requests, 10),
+			strconv.FormatInt(r.Tokens, 10),
+			strconv.FormatFloat(r.StandardCost, 'f', 10, 64),
+			strconv.FormatFloat(r.ActualCost, 'f', 10, 64),
+			strconv.FormatFloat(r.BilledCost, 'f', 10, 64),
+			strconv.FormatFloat(r.ActualCost-r.StandardCost, 'f', 10, 64),
+			strconv.FormatFloat(share, 'f', 4, 64),
+		})
+	}
+	_ = w.Write([]string{
+		"total", "", "",
+		strconv.FormatInt(totalRequests, 10),
+		strconv.FormatInt(totalTokens, 10),
+		strconv.FormatFloat(totalStandard, 'f', 10, 64),
+		strconv.FormatFloat(totalActual, 'f', 10, 64),
+		strconv.FormatFloat(totalBilled, 'f', 10, 64),
+		strconv.FormatFloat(totalActual-totalStandard, 'f', 10, 64),
+		"",
+	})
+	w.Flush()
 }
 
 func (h *ReportsCostHandler) trend(ctx *fasthttp.RequestCtx) {

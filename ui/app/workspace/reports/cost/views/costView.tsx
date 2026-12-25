@@ -1,12 +1,14 @@
 import { ReportWindowPicker, useReportWindow } from "@/components/reports/reportWindowPicker";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getErrorMessage, useGetCostSummaryQuery } from "@/lib/store";
 import type { CostPriceMode, CostSummaryRow } from "@/lib/store/apis/reportsApi";
+import { buildCostExportUrl } from "@/lib/store/apis/reportsApi";
 import { formatUSDSummary } from "@/lib/utils/currency";
-import { localizeCostError } from "@/lib/utils/reportMessages";
-import { AlertTriangle, BarChart3, Coins, RefreshCw, TrendingDown } from "lucide-react";
+import { localizeCostError, localizeCostNote } from "@/lib/utils/reportMessages";
+import { AlertTriangle, BarChart3, Coins, Download, RefreshCw, TrendingDown } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "@tanstack/react-router";
@@ -122,6 +124,18 @@ export default function CostView() {
 
 	const total = data?.total;
 	const riskColor = "text-muted-foreground";
+	const localizedNote = localizeCostNote(data?.note, t);
+
+	const handleExport = () => {
+		const url = buildCostExportUrl({
+			start: data?.period?.start ?? windowState.startTime,
+			end: data?.period?.end ?? windowState.endTime,
+			dimension,
+			price_mode: priceMode,
+			include_actual: true,
+		});
+		window.open(url, "_blank", "noopener,noreferrer");
+	};
 
 	return (
 		<div className="mx-auto max-w-5xl space-y-6 p-8" data-testid="cost-report">
@@ -155,6 +169,10 @@ export default function CostView() {
 							<SelectItem value="actual">{t("cost.priceMode_actual")}</SelectItem>
 						</SelectContent>
 					</Select>
+					<Button variant="outline" size="sm" onClick={handleExport} disabled={!data} data-testid="cost-report-export">
+						<Download className="mr-1 h-3 w-3" />
+						{t("export")}
+					</Button>
 					<button
 						type="button"
 						onClick={() => refetch()}
@@ -177,10 +195,14 @@ export default function CostView() {
 
 			{isError && (
 				<Card>
-					<CardContent className="py-6">
+					<CardContent className="space-y-3 py-6">
 						<p className="text-destructive text-sm" data-testid="cost-report-error" title={getErrorMessage(error)}>
 							{friendlyCostError(error, t)}
 						</p>
+						<Button type="button" variant="outline" size="sm" onClick={() => refetch()} data-testid="cost-report-retry">
+							<RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+							{t("retry")}
+						</Button>
 					</CardContent>
 				</Card>
 			)}
@@ -195,6 +217,12 @@ export default function CostView() {
 						<span data-testid="cost-report-pricing-as-of">{t("cost.pricingAsOf", { at: formatUtc(data?.pricing_as_of) })}</span>
 						<span data-testid="cost-report-currency">{data?.currency ?? "USD"}</span>
 					</div>
+
+					{data?.note && localizedNote && (
+						<p className="text-muted-foreground text-xs" data-testid="cost-report-note" title={data.note}>
+							{localizedNote}
+						</p>
+					)}
 
 					<div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4" data-testid="cost-report-grid">
 						<Card>

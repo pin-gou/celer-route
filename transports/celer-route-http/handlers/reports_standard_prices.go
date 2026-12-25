@@ -69,16 +69,16 @@ func (h *StandardPriceHandler) RegisterRoutes(r *router.Router, middlewares ...s
 // on insert; effective_from defaults to "now" so an admin can omit it for a
 // plain "open the new rate immediately" call.
 type standardPriceRequest struct {
-	ID                    string     `json:"id,omitempty"`
-	Provider              string     `json:"provider"`
-	Model                 string     `json:"model"`
-	Currency              string     `json:"currency,omitempty"`
-	InputCostPerMillion   float64    `json:"input_cost_per_million"`
-	OutputCostPerMillion  float64    `json:"output_cost_per_million"`
-	CacheReadCostPerMil   *float64   `json:"cache_read_cost_per_million,omitempty"`
-	CostPerRequest        *float64   `json:"cost_per_request,omitempty"`
-	FXRate                float64    `json:"fx_rate,omitempty"`
-	EffectiveFrom         *time.Time `json:"effective_from,omitempty"`
+	ID                   string     `json:"id,omitempty"`
+	Provider             string     `json:"provider"`
+	Model                string     `json:"model"`
+	Currency             string     `json:"currency,omitempty"`
+	InputCostPerMillion  float64    `json:"input_cost_per_million"`
+	OutputCostPerMillion float64    `json:"output_cost_per_million"`
+	CacheReadCostPerMil  *float64   `json:"cache_read_cost_per_million,omitempty"`
+	CostPerRequest       *float64   `json:"cost_per_request,omitempty"`
+	FXRate               float64    `json:"fx_rate,omitempty"`
+	EffectiveFrom        *time.Time `json:"effective_from,omitempty"`
 }
 
 func (r *standardPriceRequest) toTable() *tables.TableStandardPrice {
@@ -123,8 +123,9 @@ func (h *StandardPriceHandler) list(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	SendJSON(ctx, map[string]any{
-		"rows":  rows,
-		"total": total,
+		"rows":                 rows,
+		"total":                total,
+		"log_store_configured": h.logStore != nil,
 	})
 }
 

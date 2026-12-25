@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/pin-gou/celer-route/framework/sidekiq"
 )
@@ -45,7 +46,7 @@ type IdleVKConfigStore interface {
 	// the threshold (or NULL — i.e. never used). Used by both the
 	// job (to surface the report) and the handler that exposes the
 	// report over HTTP.
-	ListIdleVirtualKeys(ctx context.Context, threshold time.Time, limit, offset int) ([]tables.TableVirtualKey, int64, error)
+	ListIdleVirtualKeys(ctx context.Context, threshold time.Time, limit, offset int, filter configstore.IdleVirtualKeyFilter) ([]tables.TableVirtualKey, int64, error)
 }
 
 // IdleVKJob walks the log store on a sidekiq tick and refreshes
@@ -53,10 +54,10 @@ type IdleVKConfigStore interface {
 // since the previous tick. The idle-VK HTTP handler reads the same
 // column through IdleVKConfigStore.ListIdleVirtualKeys.
 type IdleVKJob struct {
-	logStore   IdleVKLogStore
-	store      IdleVKConfigStore
-	interval   time.Duration
-	lastSwept  time.Time
+	logStore  IdleVKLogStore
+	store     IdleVKConfigStore
+	interval  time.Duration
+	lastSwept time.Time
 }
 
 // NewIdleVKJob builds the job. interval is the sweep window — defaults
@@ -73,10 +74,10 @@ func NewIdleVKJob(logStore IdleVKLogStore, store IdleVKConfigStore, interval tim
 func (j *IdleVKJob) Kind() string { return "idle_vk_sweep" }
 
 // Handle satisfies sidekiq.HandlerFunc. The job:
-//   1. queries DistinctVirtualKeyIDsSince(lastSwept) to learn which VKs
-//      received traffic since the previous tick;
-//   2. bulk-updates last_used_at via TouchVirtualKeyLastUsedAt;
-//   3. advances lastSwept to now so the next tick only sees fresh logs.
+//  1. queries DistinctVirtualKeyIDsSince(lastSwept) to learn which VKs
+//     received traffic since the previous tick;
+//  2. bulk-updates last_used_at via TouchVirtualKeyLastUsedAt;
+//  3. advances lastSwept to now so the next tick only sees fresh logs.
 //
 // Errors from (1) and (2) are returned so sidekiq records the failure
 // in the jobs table; the next tick re-runs the same window.
@@ -115,6 +116,7 @@ func (j *IdleVKJob) Handle(ctx context.Context, _ tables.TableSidekiqJob, _ side
 	})
 	return string(metadata), nil
 }
+
 // EnqueueIdleVKSweep schedules one idle-VK sweep tick on the next
 // available sidekiq slot. The handler returns immediately so the periodic
 // ticker (in server.go) does not block on the sweep — even though the

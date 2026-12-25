@@ -3657,6 +3657,17 @@ func (h *GovernanceHandler) deleteCustomer(ctx *fasthttp.RequestCtx) {
 
 // Budget and Rate Limit GET operations
 
+// budgetWithOwner keeps every persisted budget field on the wire and adds
+// additive owner attribution (owner_type / owner_id / owner_name / scope) so
+// admin reports can show whose budget a row belongs to instead of a bare id.
+type budgetWithOwner struct {
+	configstoreTables.TableBudget
+	OwnerType string `json:"owner_type"`
+	OwnerID   string `json:"owner_id,omitempty"`
+	OwnerName string `json:"owner_name,omitempty"`
+	Scope     string `json:"scope"`
+}
+
 // getBudgets handles GET /api/governance/budgets - Get all budgets
 func (h *GovernanceHandler) getBudgets(ctx *fasthttp.RequestCtx) {
 	budgets, err := h.configStore.GetBudgets(ctx)
@@ -3665,9 +3676,39 @@ func (h *GovernanceHandler) getBudgets(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, 500, "failed to retrieve budgets")
 		return
 	}
+	enriched := make([]budgetWithOwner, 0, len(budgets))
+	for _, b := range budgets {
+		row := budgetWithOwner{TableBudget: b, OwnerType: "unassigned", Scope: "unassigned"}
+		switch {
+		case b.TeamID != nil && strings.TrimSpace(*b.TeamID) != "":
+			row.OwnerType, row.Scope, row.OwnerID = "team", "team", *b.TeamID
+			if team, err := h.configStore.GetTeam(ctx, row.OwnerID); err == nil && team != nil {
+				row.OwnerName = team.Name
+			}
+		case b.VirtualKeyID != nil && strings.TrimSpace(*b.VirtualKeyID) != "":
+			row.OwnerType, row.Scope, row.OwnerID = "virtual_key", "virtual_key", *b.VirtualKeyID
+			if vk, err := h.configStore.GetVirtualKey(ctx, row.OwnerID); err == nil && vk != nil {
+				row.OwnerName = vk.Name
+			}
+		case b.CustomerID != nil && strings.TrimSpace(*b.CustomerID) != "":
+			row.OwnerType, row.Scope, row.OwnerID = "customer", "customer", *b.CustomerID
+			if customer, err := h.configStore.GetCustomer(ctx, row.OwnerID); err == nil && customer != nil {
+				row.OwnerName = customer.Name
+			}
+		case b.ModelConfigID != nil && strings.TrimSpace(*b.ModelConfigID) != "":
+			row.OwnerType, row.Scope, row.OwnerID = "model_config", "model_config", *b.ModelConfigID
+			if mc, err := h.configStore.GetModelConfigByID(ctx, row.OwnerID); err == nil && mc != nil {
+				row.OwnerName = mc.ModelName
+			}
+		case b.ProviderConfigID != nil:
+			row.OwnerType, row.Scope = "provider_config", "provider_config"
+			row.OwnerID = strconv.FormatUint(uint64(*b.ProviderConfigID), 10)
+		}
+		enriched = append(enriched, row)
+	}
 	SendJSON(ctx, map[string]interface{}{
-		"budgets": budgets,
-		"count":   len(budgets),
+		"budgets": enriched,
+		"count":   len(enriched),
 	})
 }
 

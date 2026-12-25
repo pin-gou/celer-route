@@ -1399,7 +1399,7 @@ func (m *MockConfigStore) TouchVirtualKeyLastUsedAt(ctx context.Context, ids []s
 	return 0, nil
 }
 
-func (m *MockConfigStore) ListIdleVirtualKeys(ctx context.Context, threshold time.Time, limit, offset int) ([]tables.TableVirtualKey, int64, error) {
+func (m *MockConfigStore) ListIdleVirtualKeys(ctx context.Context, threshold time.Time, limit, offset int, filter configstore.IdleVirtualKeyFilter) ([]tables.TableVirtualKey, int64, error) {
 	return nil, 0, nil
 }
 

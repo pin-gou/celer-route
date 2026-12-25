@@ -10112,7 +10112,7 @@ func (s *RDBConfigStore) TouchVirtualKeyLastUsedAt(ctx context.Context, ids []st
 // The order is "longest-idle first" so the UI can show the most-overdue
 // keys at the top. limit / offset match the rest of the page-style
 // ConfigStore methods so the UI can paginate without bespoke code.
-func (s *RDBConfigStore) ListIdleVirtualKeys(ctx context.Context, threshold time.Time, limit, offset int) ([]tables.TableVirtualKey, int64, error) {
+func (s *RDBConfigStore) ListIdleVirtualKeys(ctx context.Context, threshold time.Time, limit, offset int, filter IdleVirtualKeyFilter) ([]tables.TableVirtualKey, int64, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -10122,6 +10122,14 @@ func (s *RDBConfigStore) ListIdleVirtualKeys(ctx context.Context, threshold time
 	db := s.ScopedDB(ctx)
 	base := db.Model(&tables.TableVirtualKey{}).
 		Where("last_used_at IS NULL OR last_used_at < ?", threshold.UTC())
+	if filter.OnlyActive {
+		// IsActive is nullable with a DB default of true: nil is active.
+		base = base.Where("is_active = ? OR is_active IS NULL", true)
+	}
+	if search := strings.ToLower(strings.TrimSpace(filter.Search)); search != "" {
+		like := "%" + search + "%"
+		base = base.Where("LOWER(name) LIKE ? OR LOWER(id) LIKE ?", like, like)
+	}
 	var total int64
 	if err := base.Count(&total).Error; err != nil {
 		return nil, 0, fmt.Errorf("count idle virtual keys: %w", err)

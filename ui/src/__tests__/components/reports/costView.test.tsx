@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 	error: undefined as unknown,
 	queryParams: undefined as unknown,
 	windowState: { window: "30d", start_time: "", end_time: "" },
+	refetch: vi.fn(),
 }));
 
 vi.mock("@/lib/store", () => ({
@@ -23,7 +24,7 @@ vi.mock("@/lib/store", () => ({
 			isLoading: false,
 			isError: !!mocks.error,
 			error: mocks.error,
-			refetch: vi.fn(),
+			refetch: mocks.refetch,
 			isFetching: false,
 		};
 	},
@@ -98,6 +99,7 @@ describe("CostView Phase 7", () => {
 		mocks.error = undefined;
 		mocks.queryParams = undefined;
 		mocks.windowState = { window: "30d", start_time: "", end_time: "" };
+		mocks.refetch.mockReset();
 	});
 
 	it("renders explicit standard / billed / actual / delta fields and meta", () => {
@@ -168,5 +170,41 @@ describe("CostView Phase 7", () => {
 		const errorEl = screen.getByTestId("cost-report-error");
 		expect(errorEl.textContent).toBe("cost.errors.invalidDimension");
 		expect(errorEl.textContent).not.toContain("invalid dimension");
+	});
+
+	it("exports the current window, dimension, price mode and actual columns as CSV", () => {
+		const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+		render(<CostView />);
+
+		fireEvent.click(screen.getByTestId("cost-report-export"));
+
+		expect(openSpy).toHaveBeenCalledTimes(1);
+		const url = new URL(String(openSpy.mock.calls[0][0]), "http://localhost");
+		expect(url.pathname).toBe("/api/reports/cost/export");
+		expect(url.searchParams.get("start_time")).toBe(sampleSummary.period.start);
+		expect(url.searchParams.get("end_time")).toBe(sampleSummary.period.end);
+		expect(url.searchParams.get("dimension")).toBe("team_id");
+		expect(url.searchParams.get("price_mode")).toBe("standard");
+		expect(url.searchParams.get("include_actual")).toBe("true");
+		openSpy.mockRestore();
+	});
+
+	it("surfaces a localized log-store prerequisite note", () => {
+		mocks.data = { ...sampleSummary, note: "log store not configured" };
+		render(<CostView />);
+
+		const note = screen.getByTestId("cost-report-note");
+		expect(note.textContent).toBe("cost.noteLogStoreMissing");
+		expect(note.textContent).not.toContain("log store not configured");
+		expect(note.getAttribute("title")).toContain("log store not configured");
+	});
+
+	it("offers a retry action when loading fails", () => {
+		mocks.error = new Error("log store not configured");
+		render(<CostView />);
+
+		expect(screen.getByTestId("cost-report-error").textContent).toBe("cost.errors.logStoreMissing");
+		fireEvent.click(screen.getByTestId("cost-report-retry"));
+		expect(mocks.refetch).toHaveBeenCalledTimes(1);
 	});
 });

@@ -61,6 +61,16 @@ export function localizeCacheSavingsError(raw: string, t: ReportTranslate): stri
 	return t("cacheSavings.errors.loadFailed");
 }
 
+export function localizeCostNote(raw: string | null | undefined, t: ReportTranslate): string | undefined {
+	const note = raw?.trim();
+	if (!note) return undefined;
+	const text = lower(note);
+	if (text.includes("log store not configured")) {
+		return t("cost.noteLogStoreMissing");
+	}
+	return t("reportNotes.generic");
+}
+
 export function localizeCostError(raw: string, t: ReportTranslate): string {
 	const text = lower(raw);
 	if (text.includes("invalid dimension")) return t("cost.errors.invalidDimension");

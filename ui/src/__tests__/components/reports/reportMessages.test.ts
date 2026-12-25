@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	localizeCacheSavingsNote,
+	localizeCostNote,
 	localizeGatewayDeltaError,
 	localizeGatewayDeltaNote,
 	localizeReconciliationBatchNote,
@@ -61,5 +62,10 @@ describe("reportMessages localizers", () => {
 		expect(localizeStandardPriceError("a standard price version already exists", t)).toBe("standardPrices.errors.duplicateVersion");
 		expect(localizeStandardPriceError("effective_from must be RFC3339", t)).toBe("standardPrices.errors.effectiveFromInvalid");
 		expect(localizeStandardPriceError("unexpected upstream failure", t)).toBe("standardPrices.errors.requestFailed");
+	});
+
+	it("maps the cost report log-store prerequisite note", () => {
+		expect(localizeCostNote("log store not configured", t)).toBe("cost.noteLogStoreMissing");
+		expect(localizeCostNote("", t)).toBeUndefined();
 	});
 });

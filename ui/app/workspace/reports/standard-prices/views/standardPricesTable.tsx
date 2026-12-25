@@ -220,6 +220,15 @@ export default function StandardPricesTable() {
 				</div>
 			</div>
 
+			{rows_data?.log_store_configured === false && (
+				<div
+					className="border-border bg-card text-muted-foreground rounded-sm border px-3 py-2 text-xs"
+					data-testid="standard-prices-log-store-note"
+				>
+					{t("standardPrices.logStoreMissingNote")}
+				</div>
+			)}
+
 			<div className="border-border bg-card rounded-sm border">
 				<Table>
 					<TableHeader>

@@ -44,6 +44,7 @@ export interface StandardPriceListParams {
 export interface StandardPriceListResponse {
 	rows: StandardPriceRow[];
 	total: number;
+	log_store_configured?: boolean;
 }
 
 export interface StandardPriceSyncItem {
@@ -353,6 +354,8 @@ export interface IdleKeysParams {
 	idle_days?: number;
 	limit?: number;
 	offset?: number;
+	search?: string;
+	only_active?: boolean;
 }
 
 export interface IdleKeyRow {
@@ -361,7 +364,9 @@ export interface IdleKeyRow {
 	description?: string;
 	is_active: boolean;
 	team_id?: string | null;
+	team_name?: string | null;
 	user_id?: string | null;
+	user_name?: string | null;
 	customer_id?: string | null;
 	last_used_at?: string | null;
 	created_at: string;
@@ -375,6 +380,8 @@ export interface IdleKeysResponse {
 	rows: IdleKeyRow[];
 	limit: number;
 	offset: number;
+	search?: string;
+	only_active?: boolean;
 }
 
 // ── Reconciliation ────────────────────────────────────────────────
@@ -741,6 +748,8 @@ export const reportsApi = baseApi.injectEndpoints({
 				if (params?.idle_days) out.idle_days = params.idle_days;
 				if (params?.limit) out.limit = params.limit;
 				if (params?.offset) out.offset = params.offset;
+				if (params?.search) out.search = params.search;
+				if (params?.only_active) out.only_active = "true";
 				return { url: "/reports/idle-keys", params: out };
 			},
 			providesTags: ["GatewayDelta"],
@@ -842,6 +851,23 @@ export const buildGatewayDeltaExportUrl = (params: GatewayDeltaParams | void): s
 	const q = search.toString();
 	return `/api/reports/gateway-delta/export${q ? `?${q}` : ""}`;
 };
+
+// buildCostExportUrl mirrors the summary query parameters so the CSV matches
+// what the admin is looking at (window, dimension, price_mode, actual fields).
+export const buildCostExportUrl = (params: CostSummaryParams | void): string => {
+	const search = new URLSearchParams();
+	if (params?.start) search.set("start_time", params.start);
+	if (params?.end) search.set("end_time", params.end);
+	if (params?.dimension) search.set("dimension", params.dimension);
+	if (params?.price_mode) search.set("price_mode", params.price_mode);
+	if (params?.include_actual) search.set("include_actual", "true");
+	const q = search.toString();
+	return `/api/reports/cost/export${q ? `?${q}` : ""}`;
+};
+
+// buildReconciliationExportUrl points at the batch overview + items CSV.
+export const buildReconciliationExportUrl = (reconciliationId: string): string =>
+	`/api/reports/reconciliations/${encodeURIComponent(reconciliationId)}/export`;
 
 export const {
 	useListStandardPricesQuery,

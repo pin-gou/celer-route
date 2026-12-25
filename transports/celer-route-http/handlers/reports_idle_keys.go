@@ -46,12 +46,14 @@ func (h *IdleKeysHandler) RegisterRoutes(r *router.Router, middlewares ...schema
 // key the VK references (those live behind separate endpoints that the
 // admin's own session can reach).
 type idleKeysResponse struct {
-	Period    map[string]any     `json:"period"`
-	Threshold string             `json:"threshold"`
-	Total     int64              `json:"total"`
-	Rows      []map[string]any   `json:"rows"`
-	Limit     int                `json:"limit"`
-	Offset    int                `json:"offset"`
+	Period     map[string]any   `json:"period"`
+	Threshold  string           `json:"threshold"`
+	Total      int64            `json:"total"`
+	Rows       []map[string]any `json:"rows"`
+	Limit      int              `json:"limit"`
+	Offset     int              `json:"offset"`
+	Search     string           `json:"search"`
+	OnlyActive bool             `json:"only_active"`
 }
 
 func (h *IdleKeysHandler) listIdle(ctx *fasthttp.RequestCtx) {
@@ -62,24 +64,32 @@ func (h *IdleKeysHandler) listIdle(ctx *fasthttp.RequestCtx) {
 	threshold := idleKeysThreshold(ctx, 30*24*time.Hour)
 	limit := idleKeysInt(ctx, "limit", 100, 1, 500)
 	offset := idleKeysInt(ctx, "offset", 0, 0, 100000)
-	rows, total, err := h.store.ListIdleVirtualKeys(ctx, threshold, limit, offset)
+	search := strings.TrimSpace(string(ctx.QueryArgs().Peek("search")))
+	onlyActive, _ := parseQueryBool(ctx, "only_active")
+	filter := configstore.IdleVirtualKeyFilter{Search: search, OnlyActive: onlyActive}
+	rows, total, err := h.store.ListIdleVirtualKeys(ctx, threshold, limit, offset, filter)
 	if err != nil {
 		SendError(ctx, fasthttp.StatusInternalServerError, "list idle virtual keys: "+err.Error())
 		return
 	}
+	attr, _ := h.store.(costAttributionStore)
+	teamNames := map[string]string{}
+	userNames := map[string]string{}
 	out := make([]map[string]any, 0, len(rows))
 	for i := range rows {
 		row := map[string]any{
-			"id":         rows[i].ID,
-			"name":       rows[i].Name,
-			"description": rows[i].Description,
-			"is_active":  rows[i].IsActiveValue(),
-			"team_id":    rows[i].TeamID,
-			"user_id":    rows[i].UserID,
-			"customer_id": rows[i].CustomerID,
+			"id":           rows[i].ID,
+			"name":         rows[i].Name,
+			"description":  rows[i].Description,
+			"is_active":    rows[i].IsActiveValue(),
+			"team_id":      rows[i].TeamID,
+			"team_name":    nilIfEmpty(idleLookupTeamName(ctx, attr, rows[i].TeamID, teamNames)),
+			"user_id":      rows[i].UserID,
+			"user_name":    nilIfEmpty(idleLookupUserName(ctx, attr, rows[i].UserID, userNames)),
+			"customer_id":  rows[i].CustomerID,
 			"last_used_at": timeOrNil(rows[i].LastUsedAt),
-			"created_at":  rows[i].CreatedAt.UTC().Format(time.RFC3339),
-			"updated_at":  rows[i].UpdatedAt.UTC().Format(time.RFC3339),
+			"created_at":   rows[i].CreatedAt.UTC().Format(time.RFC3339),
+			"updated_at":   rows[i].UpdatedAt.UTC().Format(time.RFC3339),
 		}
 		out = append(out, row)
 	}
@@ -88,12 +98,53 @@ func (h *IdleKeysHandler) listIdle(ctx *fasthttp.RequestCtx) {
 			"now":       time.Now().UTC(),
 			"threshold": threshold.UTC(),
 		},
-		Threshold: threshold.UTC().Format(time.RFC3339),
-		Total:     total,
-		Rows:      out,
-		Limit:     limit,
-		Offset:    offset,
+		Threshold:  threshold.UTC().Format(time.RFC3339),
+		Total:      total,
+		Rows:       out,
+		Limit:      limit,
+		Offset:     offset,
+		Search:     search,
+		OnlyActive: onlyActive,
 	})
+}
+
+// idleLookupTeamName resolves a team id to its display name once per request.
+// Safe when the store does not implement the attribution slice.
+func idleLookupTeamName(ctx *fasthttp.RequestCtx, attr costAttributionStore, id *string, cache map[string]string) string {
+	if attr == nil || id == nil || strings.TrimSpace(*id) == "" {
+		return ""
+	}
+	key := *id
+	if name, ok := cache[key]; ok {
+		return name
+	}
+	name := ""
+	if row, err := attr.GetTeam(ctx, key); err == nil && row != nil {
+		name = row.Name
+	}
+	cache[key] = name
+	return name
+}
+
+// idleLookupUserName resolves a user id to its display name (falling back to
+// email) once per request.
+func idleLookupUserName(ctx *fasthttp.RequestCtx, attr costAttributionStore, id *string, cache map[string]string) string {
+	if attr == nil || id == nil || strings.TrimSpace(*id) == "" {
+		return ""
+	}
+	key := *id
+	if name, ok := cache[key]; ok {
+		return name
+	}
+	name := ""
+	if row, err := attr.GetUserByID(ctx, key); err == nil && row != nil {
+		name = strings.TrimSpace(row.DisplayName)
+		if name == "" {
+			name = strings.TrimSpace(row.Email)
+		}
+	}
+	cache[key] = name
+	return name
 }
 
 // idleKeysThreshold parses the `idle_days` query param and converts it to

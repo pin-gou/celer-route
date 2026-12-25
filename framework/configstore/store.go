@@ -31,6 +31,15 @@ type VirtualKeyQueryParams struct {
 	ForUserAssignment                  bool   // When true, exclude VKs assigned to any entity (team, customer, access profile, or user) — intended for user-assignment pickers
 }
 
+// IdleVirtualKeyFilter narrows the idle-key report server-side. Search is a
+// case-insensitive substring match against the virtual key's name or id;
+// OnlyActive drops disabled VKs from the result. Both are additive over the
+// original threshold+pagination query.
+type IdleVirtualKeyFilter struct {
+	Search     string
+	OnlyActive bool
+}
+
 // ModelConfigsQueryParams holds pagination, filtering, and search parameters for model configs queries.
 type ModelConfigsQueryParams struct {
 	Limit    int
@@ -625,7 +634,7 @@ type ConfigStore interface {
 	// than the threshold. NULL means "never used" — surfaced alongside
 	// timed-out rows so a brand-new key the admin never shared still
 	// shows up on the first scan. Ordered longest-idle first.
-	ListIdleVirtualKeys(ctx context.Context, threshold time.Time, limit, offset int) ([]tables.TableVirtualKey, int64, error)
+	ListIdleVirtualKeys(ctx context.Context, threshold time.Time, limit, offset int, filter IdleVirtualKeyFilter) ([]tables.TableVirtualKey, int64, error)
 
 	// Temp token CRUD
 	CreateTempToken(ctx context.Context, token *tables.TempToken, tx ...*gorm.DB) error

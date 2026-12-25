@@ -1,10 +1,20 @@
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { TeamSelector } from "@/components/entitySelectors/teamSelector";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { parseAsSafeString } from "@/lib/queryParamsParser";
 import { getErrorMessage, useGetBudgetsQuery, useGetBudgetProjectionQuery } from "@/lib/store";
+import type { Budget } from "@/lib/types/governance";
 import { formatUSDSummary } from "@/lib/utils/currency";
 import { localizeBudgetForecastError } from "@/lib/utils/reportMessages";
 import { Coins, RefreshCw, TrendingDown, TrendingUp } from "lucide-react";
+import { useQueryStates } from "nuqs";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
+
+const BUDGET_OWNER_TYPES = ["team", "virtual_key", "customer", "model_config", "provider_config", "unassigned"] as const;
 
 function formatCost(n: number | undefined): string {
 	return formatUSDSummary(n);
@@ -27,14 +37,31 @@ const riskVariant: Record<string, "default" | "secondary" | "destructive" | "out
 	low: "success",
 	medium: "warning",
 	high: "destructive",
+	unknown: "secondary",
 };
+
+function budgetOwnerType(budget: Budget): string {
+	if (budget.owner_type && budget.owner_type.trim() !== "") return budget.owner_type;
+	if (budget.team_id) return "team";
+	if (budget.virtual_key_id) return "virtual_key";
+	if (budget.customer_id) return "customer";
+	return budget.scope && budget.scope.trim() !== "" ? budget.scope : "unassigned";
+}
+
+function budgetOwnerID(budget: Budget): string {
+	return budget.owner_id || budget.team_id || budget.virtual_key_id || budget.customer_id || "";
+}
 
 // BudgetProjectionRow — renders a single budget's projection. The query
 // is enabled only when the budget id is known, so budgets with no
 // projection endpoint data still render the used/max + risk fallback.
-function BudgetProjectionRow({ budgetId }: { budgetId: string }) {
+function BudgetProjectionRow({ budget }: { budget: Budget }) {
 	const { t } = useTranslation("reports");
+	const budgetId = budget.id;
 	const { data, isLoading, isError, error } = useGetBudgetProjectionQuery(budgetId);
+	const ownerType = budgetOwnerType(budget);
+	const ownerID = budgetOwnerID(budget);
+	const ownerLabel = budget.owner_name?.trim() || ownerID || t("budgetForecast.owner_unassigned");
 
 	if (isLoading) {
 		return (
@@ -61,7 +88,8 @@ function BudgetProjectionRow({ budgetId }: { budgetId: string }) {
 
 	if (!data) return null;
 
-	const risk = data.risk_level ?? data.projection?.risk_level ?? "low";
+	// A missing risk level must never render as healthy green ("low").
+	const risk = data.risk_level || data.projection?.risk_level || "unknown";
 	const usagePct = data.usage_percent;
 	const barWidth = Math.min(100, Math.max(0, usagePct));
 	const barColor = usagePct >= 90 ? "bg-red-500" : usagePct >= 80 ? "bg-yellow-500" : "bg-green-500";
@@ -69,12 +97,24 @@ function BudgetProjectionRow({ budgetId }: { budgetId: string }) {
 	return (
 		<Card data-testid={`budget-forecast-row-${budgetId}`}>
 			<CardHeader className="pb-2">
-				<div className="flex items-center justify-between gap-2">
-					<div>
+				<div className="flex items-start justify-between gap-2">
+					<div className="min-w-0">
 						<CardTitle className="flex items-center gap-2 text-sm">
-							<Coins className="h-4 w-4" />
-							<span className="font-mono text-xs">{budgetId}</span>
+							<Coins className="h-4 w-4 shrink-0" />
+							<span className="truncate font-mono text-xs">{budgetId}</span>
 						</CardTitle>
+						<div className="mt-1 flex flex-wrap items-center gap-1.5">
+							<Badge variant="outline" className="text-xs" data-testid={`budget-forecast-scope-${budgetId}`}>
+								{t(`budgetForecast.owner_${ownerType}`)}
+							</Badge>
+							<span
+								className="text-muted-foreground truncate text-xs"
+								title={ownerID ? `${ownerType}: ${ownerID}` : undefined}
+								data-testid={`budget-forecast-owner-${budgetId}`}
+							>
+								{ownerLabel}
+							</span>
+						</div>
 					</div>
 					<Badge variant={riskVariant[risk] ?? "secondary"} data-testid={`budget-forecast-risk-${budgetId}`}>
 						{t(`cost.risk.${risk}`)}
@@ -156,8 +196,37 @@ function BudgetProjectionRow({ budgetId }: { budgetId: string }) {
 export default function BudgetForecastView() {
 	const { t } = useTranslation("reports");
 	const { data, isLoading, isError, error, refetch, isFetching } = useGetBudgetsQuery();
+	const [filters, setFilters] = useQueryStates({
+		scope: parseAsSafeString.withDefault(""),
+		team_id: parseAsSafeString.withDefault(""),
+	});
 
-	const budgets = data?.budgets ?? [];
+	const budgets = useMemo(() => data?.budgets ?? [], [data?.budgets]);
+	const filteredBudgets = useMemo(
+		() =>
+			budgets.filter((budget) => {
+				const ownerType = budgetOwnerType(budget);
+				if (filters.scope && ownerType !== filters.scope) return false;
+				if (filters.team_id) {
+					if (ownerType !== "team") return false;
+					if (budgetOwnerID(budget) !== filters.team_id) return false;
+				}
+				return true;
+			}),
+		[budgets, filters.scope, filters.team_id],
+	);
+
+	const teamFallbackOption = useMemo(() => {
+		if (!filters.team_id) return null;
+		const matched = budgets.find((budget) => budgetOwnerType(budget) === "team" && budgetOwnerID(budget) === filters.team_id);
+		if (!matched) return { value: filters.team_id, label: filters.team_id };
+		return { value: filters.team_id, label: matched.owner_name?.trim() || filters.team_id };
+	}, [budgets, filters.team_id]);
+
+	const hasFilters = !!filters.scope || !!filters.team_id;
+	const clearFilters = () => {
+		void setFilters({ scope: null, team_id: null });
+	};
 
 	return (
 		<div className="mx-auto max-w-5xl space-y-6 p-8" data-testid="budget-forecast">
@@ -188,10 +257,14 @@ export default function BudgetForecastView() {
 
 			{isError && (
 				<Card>
-					<CardContent className="py-6">
+					<CardContent className="space-y-3 py-6">
 						<p className="text-destructive text-sm" data-testid="budget-forecast-load-error">
 							<span title={getErrorMessage(error)}>{localizeBudgetForecastError(getErrorMessage(error), t)}</span>
 						</p>
+						<Button type="button" variant="outline" size="sm" onClick={() => refetch()} data-testid="budget-forecast-retry">
+							<RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+							{t("retry")}
+						</Button>
 					</CardContent>
 				</Card>
 			)}
@@ -207,11 +280,60 @@ export default function BudgetForecastView() {
 			)}
 
 			{!isLoading && !isError && budgets.length > 0 && (
-				<div className="grid grid-cols-1 gap-4 md:grid-cols-2" data-testid="budget-forecast-grid">
-					{budgets.map((b) => (
-						<BudgetProjectionRow key={b.id} budgetId={b.id} />
-					))}
-				</div>
+				<>
+					<Card data-testid="budget-forecast-filters">
+						<CardContent className="flex flex-wrap items-end gap-3 py-4">
+							<div className="space-y-1.5">
+								<Label>{t("budgetForecast.filterScope")}</Label>
+								<Select value={filters.scope || "all"} onValueChange={(v) => void setFilters({ scope: v === "all" ? null : v })}>
+									<SelectTrigger className="w-44" data-testid="budget-forecast-filter-scope">
+										<SelectValue />
+									</SelectTrigger>
+									<SelectContent>
+										<SelectItem value="all">{t("budgetForecast.filterAll")}</SelectItem>
+										{BUDGET_OWNER_TYPES.map((type) => (
+											<SelectItem key={type} value={type}>
+												{t(`budgetForecast.owner_${type}`)}
+											</SelectItem>
+										))}
+									</SelectContent>
+								</Select>
+							</div>
+							<div className="space-y-1.5">
+								<Label>{t("budgetForecast.filterTeam")}</Label>
+								<div data-testid="budget-forecast-filter-team">
+									<TeamSelector
+										value={filters.team_id}
+										onChange={(value) => void setFilters({ team_id: value || null })}
+										placeholder={t("budgetForecast.filterTeamPlaceholder")}
+										fallbackOption={teamFallbackOption}
+									/>
+								</div>
+							</div>
+							{hasFilters && (
+								<Button variant="ghost" size="sm" onClick={clearFilters} data-testid="budget-forecast-clear-filters">
+									{t("clearFilters")}
+								</Button>
+							)}
+						</CardContent>
+					</Card>
+
+					{filteredBudgets.length === 0 ? (
+						<Card>
+							<CardContent className="py-6">
+								<p className="text-muted-foreground text-sm" data-testid="budget-forecast-filtered-empty">
+									{t("budgetForecast.filteredEmpty")}
+								</p>
+							</CardContent>
+						</Card>
+					) : (
+						<div className="grid grid-cols-1 gap-4 md:grid-cols-2" data-testid="budget-forecast-grid">
+							{filteredBudgets.map((b) => (
+								<BudgetProjectionRow key={b.id} budget={b} />
+							))}
+						</div>
+					)}
+				</>
 			)}
 
 			<Card>

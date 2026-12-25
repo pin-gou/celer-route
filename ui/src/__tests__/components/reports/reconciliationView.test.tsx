@@ -464,6 +464,15 @@ describe("ReconciliationDetailView — preview, apply & snapshot", () => {
 		expect(screen.getByTestId("reconciliation-apply-recalc-hint")).toBeTruthy();
 	});
 
+	it("exports the batch as CSV from the detail header", () => {
+		const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+		render(<ReconciliationDetailView />);
+
+		fireEvent.click(screen.getByTestId("reconciliation-detail-export"));
+		expect(openSpy).toHaveBeenCalledWith("/api/reports/reconciliations/recon-1/export", "_blank", "noopener,noreferrer");
+		openSpy.mockRestore();
+	});
+
 	it("surfaces the blocked reason and keeps apply disabled when preview cannot apply", async () => {
 		mocks.preview.mockResolvedValue({
 			...samplePreview,

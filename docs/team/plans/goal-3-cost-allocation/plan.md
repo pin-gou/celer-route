@@ -536,21 +536,21 @@
 
 ### Phase 9：P2 体验打磨——导出、闲置 key/预算预测、导航与错误边界（P2 · R10/R11/R12/T1/K4/K6）
 
-- [ ] 9.1 **R10 导出与审计（无迁移部分）**：
+- [x] 9.1 **R10 导出与审计（无迁移部分）**：
   - 后端新增 additive CSV 导出：`/api/reports/cost/export`（窗口/维度/price_mode，复用 summary 计算，CSV 列含标准/实际/账单/delta 按 admin 权限）、`/api/reports/reconciliations/{id}/export`（批次概览 + items）；修复/统一 gateway-delta 导出参数与本地化（Phase 3 已修参数，这里确保新增导出与权限一致）；补 handler 测试
   - UI 在 cost 页与对账详情增加导出按钮（打开同参数 CSV URL），保留/新增 testid
   - 价簿 actor/reason 审计字段与对账结构化快照**显式延后**（需新迁移，在计划与文档记录边界，不在本阶段强行迁移）
-- [ ] 9.2 **R11 闲置 key**：
+- [x] 9.2 **R11 闲置 key**：
   - 后端 `reports_idle_keys.go` / `framework/configstore` 支持服务端分页与 additive 搜索/active 过滤（按名称/id 模糊搜索与 `only_active` 可选参数，或前端明确提示仅当前页；同步 `ListIdleVirtualKeys` 接口/fake），返回 total/limit/offset 与 team/user 名称（additive `team_name`/`user_name` 可读归属）
   - UI `idleKeysView.tsx`：接入后端分页（不再 `slice(0,100)`）、服务端搜索/筛选、显示 team/user 归属、可选「仅 active」筛选、阈值防抖（Phase 7 已有 debounce 时复用）、保留既有 testid 并新增分页/筛选/归属 testid
-- [ ] 9.3 **R11 预算预测归属与筛选**：
+- [x] 9.3 **R11 预算预测归属与筛选**：
   - `budgetForecastView.tsx` 卡片展示预算归属/团队名/范围（基于现有 budgets 数据或 additive 后端字段 `owner_type/owner_id/owner_name/scope` 解析），支持按范围/团队筛选（nuqs），不再只显示 budgetId；保留 `budget-forecast-*` testid，新增归属/筛选 testid；后端若需 enrich 在 `governance` budgets 列表/additive 字段完成并补测试
-- [ ] 9.4 **T1 导航补齐 / K6 错误边界 / K4 打磨**：
+- [x] 9.4 **T1 导航补齐 / K6 错误边界 / K4 打磨**：
   - `ui/hooks/useNavItems.tsx` Reports 子菜单补齐 Cost / Cache Savings / Budget Forecast / Idle Keys / Reconciliation / Standard Prices / Gateway Delta（保留现有项与权限、hidden 规则），landing 卡片与 nav 一致
   - reports 各页面增加局部失败降级与 ErrorBoundary/空态（gateway-delta/cache/cost/standard-prices/对账），当 log store 未配置时展示前置说明；不再整页白屏或把局部失败显示成健康 green
   - `costView` 维度切换/查询错误展示本地化错误并保留重试；任何 `risk` 缺省不为 `low`（与 Phase 7 一致）
-- [ ] 9.5 **R12 回归补齐**：补充 Go 回归测试（成本标准重算/profile/参数别名/cost-by-vk 内容/include_actual/accuracy 写入边界/对账 apply reload 与 sync 保护/导出）与 vitest（各新增视图/边界/导航）；确认既有测试更新无回归
-- [ ] 9.6 i18n en/zh-CN 补齐导出/闲置/预算归属/错误状态/导航文案；更新/新增 vitest 用例
+- [x] 9.5 **R12 回归补齐**：补充 Go 回归测试（成本标准重算/profile/参数别名/cost-by-vk 内容/include_actual/accuracy 写入边界/对账 apply reload 与 sync 保护/导出）与 vitest（各新增视图/边界/导航）；确认既有测试更新无回归
+- [x] 9.6 i18n en/zh-CN 补齐导出/闲置/预算归属/错误状态/导航文案；更新/新增 vitest 用例
 
 **涉及文件**：
 - `transports/celer-route-http/handlers/reports_cost.go`、`reports_reconciliation.go`、`reports_idle_keys.go`、`reports_gateway_delta.go`（导出相关）、对应 tests

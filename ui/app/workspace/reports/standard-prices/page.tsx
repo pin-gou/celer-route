@@ -1,5 +1,10 @@
+import { ReportErrorBoundary } from "@/components/reports/reportErrorBoundary";
 import StandardPricesTable from "./views/standardPricesTable";
 
 export default function StandardPricesPage() {
-	return <StandardPricesTable />;
+	return (
+		<ReportErrorBoundary testId="standard-prices-error-boundary">
+			<StandardPricesTable />
+		</ReportErrorBoundary>
+	);
 }

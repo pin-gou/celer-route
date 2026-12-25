@@ -144,6 +144,7 @@ func (h *ReportsReconciliationHandler) RegisterRoutes(r *router.Router, middlewa
 	r.POST("/api/reports/reconciliations/run", lib.ChainMiddlewares(h.run, middlewares...))
 	r.POST("/api/reports/reconciliations/manual", lib.ChainMiddlewares(h.manual, middlewares...))
 	r.GET("/api/reports/reconciliations/{id}", lib.ChainMiddlewares(h.detail, middlewares...))
+	r.GET("/api/reports/reconciliations/{id}/export", lib.ChainMiddlewares(h.export, middlewares...))
 	r.POST("/api/reports/reconciliations/{id}/preview", lib.ChainMiddlewares(h.preview, middlewares...))
 	r.POST("/api/reports/reconciliations/{id}/apply", lib.ChainMiddlewares(h.apply, middlewares...))
 }
@@ -355,6 +356,83 @@ func (h *ReportsReconciliationHandler) detail(ctx *fasthttp.RequestCtx) {
 		"items":          items,
 		"currency":       datasheet.PricingCurrency,
 	})
+}
+
+// export streams one reconciliation batch (overview row + per-model items) as
+// CSV for offline accounting / audit. Admin-only via the router middleware.
+func (h *ReportsReconciliationHandler) export(ctx *fasthttp.RequestCtx) {
+	id, ok := reconciliationIDFromCtx(ctx)
+	if !ok {
+		return
+	}
+	batch, err := h.store.GetReconciliationByID(ctx, id)
+	if err != nil {
+		writeReconciliationLookupError(ctx, err)
+		return
+	}
+	items, err := h.store.ListReconciliationItems(ctx, id)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "list reconciliation items: "+err.Error())
+		return
+	}
+	ctx.Response.Header.Set("Content-Type", "text/csv; charset=utf-8")
+	ctx.Response.Header.Set("Content-Disposition",
+		fmt.Sprintf("attachment; filename=reconciliation-%s-%s.csv", batch.ID, time.Now().UTC().Format("20060102")))
+	w := csv.NewWriter(ctx)
+	_ = w.Write([]string{
+		"section", "reconciliation_id", "provider", "model", "period_start", "period_end",
+		"source", "status", "gateway_cost", "provider_cost", "delta",
+		"gateway_requests", "gateway_tokens", "provider_requests", "provider_tokens",
+		"token_delta_pct", "price_delta_pct", "notes",
+	})
+	_ = w.Write([]string{
+		"batch",
+		batch.ID,
+		batch.Provider,
+		"",
+		batch.PeriodStart.UTC().Format(time.RFC3339),
+		batch.PeriodEnd.UTC().Format(time.RFC3339),
+		batch.Source,
+		batch.Status,
+		strconv.FormatFloat(batch.GatewayCost, 'f', 10, 64),
+		strconv.FormatFloat(batch.ProviderCost, 'f', 10, 64),
+		strconv.FormatFloat(batch.Delta, 'f', 10, 64),
+		"", "", "", "", "", "",
+		func() string {
+			if batch.Notes == nil {
+				return ""
+			}
+			return *batch.Notes
+		}(),
+	})
+	for i := range items {
+		it := items[i]
+		_ = w.Write([]string{
+			"item",
+			batch.ID,
+			batch.Provider,
+			it.Model,
+			"", "", "", "",
+			strconv.FormatFloat(it.GatewayCost, 'f', 10, 64),
+			strconv.FormatFloat(it.ProviderCost, 'f', 10, 64),
+			strconv.FormatFloat(it.ProviderCost-it.GatewayCost, 'f', 10, 64),
+			strconv.FormatInt(it.GatewayRequests, 10),
+			strconv.FormatInt(it.GatewayTokens, 10),
+			strconv.FormatInt(it.ProviderRequests, 10),
+			strconv.FormatInt(it.ProviderTokens, 10),
+			optionalFloatCell(it.TokenDeltaPct),
+			optionalFloatCell(it.PriceDeltaPct),
+			"",
+		})
+	}
+	w.Flush()
+}
+
+func optionalFloatCell(v *float64) string {
+	if v == nil {
+		return ""
+	}
+	return strconv.FormatFloat(*v, 'f', 4, 64)
 }
 
 // upload accepts a supplier invoice CSV as the ground-truth side of a batch.

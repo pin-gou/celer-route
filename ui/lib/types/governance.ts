@@ -18,6 +18,14 @@ export interface Budget {
 	override_amount?: number;
 	override_mode?: BudgetOverrideMode;
 	override_cycles_remaining?: number;
+	// Additive owner attribution from GET /api/governance/budgets.
+	owner_type?: string;
+	owner_id?: string;
+	owner_name?: string;
+	scope?: string;
+	team_id?: string | null;
+	virtual_key_id?: string | null;
+	customer_id?: string | null;
 }
 
 export type BudgetOverrideMode = "cycles" | "forever";

@@ -21,6 +21,7 @@ import type {
 	ReconciliationItem,
 	ReconciliationPreviewResponse,
 } from "@/lib/store/apis/reportsApi";
+import { buildReconciliationExportUrl } from "@/lib/store/apis/reportsApi";
 import {
 	localizeReconciliationBatchNote,
 	localizeReconciliationBlocked,
@@ -29,7 +30,7 @@ import {
 	localizeReconciliationError,
 } from "@/lib/utils/reportMessages";
 import { Link, useParams } from "@tanstack/react-router";
-import { AlertTriangle, ArrowLeft, CheckCircle2, ClipboardCheck, Eye, Loader2, Play, RefreshCw, ShieldCheck } from "lucide-react";
+import { AlertTriangle, ArrowLeft, CheckCircle2, ClipboardCheck, Download, Eye, Loader2, Play, RefreshCw, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -202,6 +203,10 @@ export default function ReconciliationDetailView() {
 		}
 	};
 
+	const onExport = () => {
+		window.open(buildReconciliationExportUrl(reconciliationId), "_blank", "noopener,noreferrer");
+	};
+
 	if (isLoading) {
 		return (
 			<div className="flex min-h-[40vh] items-center justify-center" data-testid="reconciliation-detail-loading">
@@ -266,6 +271,10 @@ export default function ReconciliationDetailView() {
 						{t(`reconciliation.status_${batch.status}`)}
 					</Badge>
 					<Badge variant="outline">{t(`reconciliation.source_${batch.source}`)}</Badge>
+					<Button variant="outline" size="sm" onClick={onExport} data-testid="reconciliation-detail-export">
+						<Download className="mr-1 h-3 w-3" />
+						{t("export")}
+					</Button>
 					<Button variant="outline" size="sm" onClick={() => refetch()} isLoading={isFetching} data-testid="reconciliation-detail-refresh">
 						<RefreshCw className="mr-1 h-3 w-3" />
 						{t("refresh")}

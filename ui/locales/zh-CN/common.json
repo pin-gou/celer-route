@@ -70,6 +70,10 @@
 		"reportsStandardPrices": "标准价",
 		"reportsGatewayDelta": "网关损益",
 		"reportsReconciliation": "对账",
+		"reportsCost": "成本分配",
+		"reportsCacheSavings": "缓存节省",
+		"reportsBudgetForecast": "预算预测",
+		"reportsIdleKeys": "闲置密钥",
 		"extensions": "扩展",
 		"keyRequests": "成员申请"
 	},

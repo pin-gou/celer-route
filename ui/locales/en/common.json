@@ -70,6 +70,10 @@
 		"reportsStandardPrices": "Standard prices",
 		"reportsGatewayDelta": "Gateway delta",
 		"reportsReconciliation": "Reconciliation",
+		"reportsCost": "Cost allocation",
+		"reportsCacheSavings": "Cache savings",
+		"reportsBudgetForecast": "Budget forecast",
+		"reportsIdleKeys": "Idle keys",
 		"extensions": "Extensions",
 		"keyRequests": "Key Requests"
 	},
