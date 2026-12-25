@@ -309,17 +309,43 @@ func (e SecretVar) MarshalJSON() ([]byte, error) {
 	}{Val: e.Val, Ref: e.ref, SecretType: e.SecretType})
 }
 
-// GoString makes fmt printing (%v/%+v/%#v) of a SecretVar emit a redacted
-// representation instead of the plaintext value, so a stray debug log or test
-// assertion can never leak provider keys, virtual keys, OAuth secrets, or any
-// other credential held in a SecretVar. Without this, fmt.Sprintf("%+v", key)
-// falls back to reflection and prints Val verbatim.
-func (e SecretVar) GoString() string {
+// redactedString renders a SecretVar as a redacted representation that keeps
+// the reference and SecretType metadata visible while masking Val. It never
+// returns the plaintext value.
+func (e SecretVar) redactedString() string {
 	r := e.Redacted()
 	if r == nil {
 		return "SecretVar(<nil>)"
 	}
-	return fmt.Sprintf("SecretVar{Val:%q, ref:%q, SecretType:%s}", r.Val, r.ref, r.SecretType)
+	secretType := r.SecretType
+	if secretType == "" {
+		secretType = SecretTypePlainText
+	}
+	return fmt.Sprintf("SecretVar{Val:%q, ref:%q, SecretType:%s}", r.Val, r.ref, secretType)
+}
+
+// Format implements fmt.Formatter so every fmt verb (%v, %+v, %#v, %s, %q,
+// %x, %X, ...) renders a redacted representation for both SecretVar values and
+// *SecretVar pointers. A stray debug log, error message, or test assertion can
+// therefore never leak provider keys, virtual keys, OAuth secrets, or any
+// other credential held in a SecretVar. JSON serialization (MarshalJSON) and
+// internal plaintext access (GetValue) are unaffected.
+//
+// The value receiver makes the method available on both SecretVar and
+// *SecretVar. fmt prints a nil *SecretVar as <nil> without calling Format.
+func (e SecretVar) Format(f fmt.State, verb rune) {
+	rendered := e.redactedString()
+	if verb == 'q' {
+		fmt.Fprintf(f, "%q", rendered)
+		return
+	}
+	_, _ = f.Write([]byte(rendered))
+}
+
+// GoString returns the redacted Go-syntax representation for direct
+// GoStringer callers. fmt uses Format for %#v as well.
+func (e SecretVar) GoString() string {
+	return e.redactedString()
 }
 
 // UnmarshalJSON unmarshals the value from JSON.
@@ -428,12 +454,13 @@ func (e *SecretVar) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// String returns the value as a string.
+// String returns the redacted representation of the SecretVar. Use GetValue()
+// to read the plaintext value internally.
 func (e *SecretVar) String() string {
 	if e == nil {
 		return ""
 	}
-	return e.Val
+	return e.redactedString()
 }
 
 // Scan scans the value from the database.

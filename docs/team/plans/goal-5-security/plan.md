@@ -163,15 +163,15 @@
 
 ### Phase 1：SecretVar 调试打印脱敏（P0 · S3）
 
-- [ ] 1.1 **red before green**：在 `core/schemas/secretvar_test.go` 补/改可复现测试并先确认按预期失败（修改前 `%v/%+v` 输出明文）：
+- [x] 1.1 **red before green**：在 `core/schemas/secretvar_test.go` 补/改可复现测试并先确认按预期失败（修改前 `%v/%+v` 输出明文）：
   - 断言 `fmt.Sprintf("%v", v)`、`%+v`、`%#v`、`%s`、`%q`、`fmt.Errorf` 等对 `SecretVar` **值**与 `*SecretVar` **指针**均不包含明文，且包含脱敏占位/保留 `ref`/`SecretType` 语义；
   - 覆盖短值（≤8，如 `abcdefgh`）、长值（如 `sk-secret-1234567890`）、env/vault 引用（`SecretTypeEnv`/`SecretTypeVault`）、`Redacted()`/`FullyRedacted()` 结果；
   - 覆盖嵌套结构体（如 `schemas.Key{Value: ...}`、含 `SecretVar` 字段的 provider/MCP 配置结构）在 `%+v`/`%#v` 下不泄露明文；
   - 覆盖 nil `*SecretVar` 打印不 panic；
   - 断言 `GetValue()` 仍返回原始明文，内部调用不受影响。
-- [ ] 1.2 实现脱敏：在 `core/schemas/secretvar.go` 为 `SecretVar` 实现 `fmt.Formatter`（或调整 `String()`/`GoString()` + `Format()` 组合）使 `fmt` 对值和指针的所有 verb 均走脱敏表示（保留 `SecretType`/`ref` 可见、值使用 `Redacted` 或固定占位），不要改变 `MarshalJSON`/`UnmarshalJSON`/`Scan`/`GetValue()` 的语义与 JSON wire 输出；修正误导性注释（原注释声称 `%v/%+v/%#v` 都脱敏）。
-- [ ] 1.3 回归检查：检索 `SecretVar` 的 `fmt`/`String()` 使用点（日志、测试断言、错误信息），确认没有依赖 `fmt` 打印明文取值的内部逻辑；如有必要改为显式 `GetValue()`；确保 `secretvar_test.go` 既有测试全部通过。
-- [ ] 1.4 **provider-harness 显式豁免**：本阶段仅改变 Go 格式化输出、不改变 JSON/HTTP wire 字节；在阶段完成说明/提交说明写明豁免理由（若发现任何 wire 变化则改走 harness 用例）。
+- [x] 1.2 实现脱敏：在 `core/schemas/secretvar.go` 为 `SecretVar` 实现 `fmt.Formatter`（或调整 `String()`/`GoString()` + `Format()` 组合）使 `fmt` 对值和指针的所有 verb 均走脱敏表示（保留 `SecretType`/`ref` 可见、值使用 `Redacted` 或固定占位），不要改变 `MarshalJSON`/`UnmarshalJSON`/`Scan`/`GetValue()` 的语义与 JSON wire 输出；修正误导性注释（原注释声称 `%v/%+v/%#v` 都脱敏）。
+- [x] 1.3 回归检查：检索 `SecretVar` 的 `fmt`/`String()` 使用点（日志、测试断言、错误信息），确认没有依赖 `fmt` 打印明文取值的内部逻辑；如有必要改为显式 `GetValue()`；确保 `secretvar_test.go` 既有测试全部通过。
+- [x] 1.4 **provider-harness 显式豁免**：本阶段仅改变 Go 格式化输出、不改变 JSON/HTTP wire 字节；在阶段完成说明/提交说明写明豁免理由（若发现任何 wire 变化则改走 harness 用例）。
 
 **涉及文件**：
 - `core/schemas/secretvar.go`

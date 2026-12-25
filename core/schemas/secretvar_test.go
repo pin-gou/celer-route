@@ -2,7 +2,9 @@ package schemas
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -809,5 +811,237 @@ func TestSecretVar_MarshalJSON(t *testing.T) {
 				t.Errorf("MarshalJSON() = %s, want %s", b, tt.want)
 			}
 		})
+	}
+}
+
+// formatSecretVarOutputs collects the output of every common fmt verb for both
+// a value and a pointer to the same SecretVar.
+func formatSecretVarOutputs(v SecretVar) map[string]string {
+	p := &v
+	return map[string]string{
+		"value %v":     fmt.Sprintf("%v", v),
+		"value %+v":    fmt.Sprintf("%+v", v),
+		"value %#v":    fmt.Sprintf("%#v", v),
+		"value %s":     fmt.Sprintf("%s", v),
+		"value %q":     fmt.Sprintf("%q", v),
+		"value %x":     fmt.Sprintf("%x", v),
+		"value %X":     fmt.Sprintf("%X", v),
+		"value Errorf": fmt.Sprintf("%v", fmt.Errorf("wrapped: %v", v)),
+		"ptr %v":       fmt.Sprintf("%v", p),
+		"ptr %+v":      fmt.Sprintf("%+v", p),
+		"ptr %#v":      fmt.Sprintf("%#v", p),
+		"ptr %s":       fmt.Sprintf("%s", p),
+		"ptr %q":       fmt.Sprintf("%q", p),
+		"ptr %x":       fmt.Sprintf("%x", p),
+		"ptr %X":       fmt.Sprintf("%X", p),
+		"ptr Errorf":   fmt.Sprintf("%v", fmt.Errorf("wrapped: %v", p)),
+	}
+}
+
+func assertNoSecretLeak(t *testing.T, outputs map[string]string, secrets ...string) {
+	t.Helper()
+	for name, out := range outputs {
+		if strings.Contains(out, "PANIC") {
+			t.Errorf("%s panicked while formatting: %s", name, out)
+		}
+		for _, secret := range secrets {
+			if secret != "" && strings.Contains(out, secret) {
+				t.Errorf("%s leaked plaintext %q: %s", name, secret, out)
+			}
+		}
+	}
+}
+
+func TestSecretVar_FormatRedactsValueAndPointer(t *testing.T) {
+	cases := []struct {
+		name           string
+		input          SecretVar
+		secrets        []string
+		wantContains   []string
+		wantNotContain []string
+	}{
+		{
+			name:           "short plaintext value",
+			input:          SecretVar{Val: "abcdefgh", SecretType: SecretTypePlainText},
+			secrets:        []string{"abcdefgh"},
+			wantContains:   []string{"SecretVar", "********", "plain_text"},
+			wantNotContain: []string{"abcdefgh"},
+		},
+		{
+			name:           "long plaintext value",
+			input:          SecretVar{Val: "sk-secret-1234567890", SecretType: SecretTypePlainText},
+			secrets:        []string{"sk-secret-1234567890", "secret-1234"},
+			wantContains:   []string{"SecretVar", "********", "7890", "plain_text"},
+			wantNotContain: []string{"sk-secret-1234567890", "secret-1234"},
+		},
+		{
+			name:           "env reference",
+			input:          SecretVar{Val: "resolved-env-secret-123456", ref: "env.API_KEY", SecretType: SecretTypeEnv},
+			secrets:        []string{"resolved-env-secret-123456", "env-secret-1234"},
+			wantContains:   []string{"SecretVar", "env.API_KEY", "env", "********"},
+			wantNotContain: []string{"resolved-env-secret-123456"},
+		},
+		{
+			name:           "vault reference",
+			input:          SecretVar{Val: "resolved-vault-secret-123456", ref: "vault.path/to/secret", SecretType: SecretTypeVault},
+			secrets:        []string{"resolved-vault-secret-123456", "vault-secret-123"},
+			wantContains:   []string{"SecretVar", "vault.path/to/secret", "vault", "********"},
+			wantNotContain: []string{"resolved-vault-secret-123456"},
+		},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			outputs := formatSecretVarOutputs(tt.input)
+			assertNoSecretLeak(t, outputs, tt.secrets...)
+			for name, out := range outputs {
+				for _, want := range tt.wantContains {
+					if !strings.Contains(out, want) && name != "value %q" && name != "ptr %q" {
+						t.Errorf("%s = %q, want it to contain %q", name, out, want)
+					}
+				}
+				for _, notWant := range tt.wantNotContain {
+					if strings.Contains(out, notWant) {
+						t.Errorf("%s = %q, must not contain %q", name, out, notWant)
+					}
+				}
+			}
+			// Formatting must not mutate the stored value.
+			if tt.input.GetValue() != tt.input.Val {
+				t.Errorf("GetValue() = %q, want %q", tt.input.GetValue(), tt.input.Val)
+			}
+		})
+	}
+}
+
+func TestSecretVar_FormatRedactedAndFullyRedacted(t *testing.T) {
+	secret := SecretVar{Val: "sk-secret-1234567890", ref: "env.MY_SECRET", SecretType: SecretTypeEnv}
+
+	for name, variant := range map[string]SecretVar{
+		"Redacted":      *secret.Redacted(),
+		"FullyRedacted": *secret.FullyRedacted(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			outputs := formatSecretVarOutputs(variant)
+			assertNoSecretLeak(t, outputs, "sk-secret-1234567890", "secret-1234")
+			for verb, out := range outputs {
+				if !strings.Contains(out, "SecretVar") && verb != "value %q" && verb != "ptr %q" {
+					t.Errorf("%s = %q, want SecretVar marker", verb, out)
+				}
+			}
+		})
+	}
+}
+
+func TestSecretVar_FormatNestedStructures(t *testing.T) {
+	const plainSecret = "sk-nested-secret-1234567890"
+	const envSecret = "resolved-env-nested-secret"
+	const vaultSecret = "resolved-vault-nested-secret"
+	const headerSecret = "Bearer header-secret-1234567890"
+
+	key := Key{
+		ID:   "key-1",
+		Name: "test-key",
+		Value: SecretVar{
+			Val:        plainSecret,
+			SecretType: SecretTypePlainText,
+		},
+	}
+	vertex := VertexKeyConfig{
+		ProjectID:       SecretVar{Val: "project-id"},
+		ProjectNumber:   SecretVar{Val: "1234567890"},
+		Region:          SecretVar{Val: "us-central1"},
+		AuthCredentials: SecretVar{Val: plainSecret, SecretType: SecretTypePlainText},
+	}
+	mcpClient := MCPClientConfig{
+		ID:                "mcp-1",
+		Name:              "test-mcp",
+		ConnectionString:  &SecretVar{Val: "https://mcp.example.com/" + plainSecret, SecretType: SecretTypeEnv, ref: "env.MCP_URL"},
+		OauthClientID:     &SecretVar{Val: "client-id-" + envSecret, SecretType: SecretTypeEnv, ref: "env.CLIENT_ID"},
+		OauthClientSecret: &SecretVar{Val: envSecret, SecretType: SecretTypeEnv, ref: "env.CLIENT_SECRET"},
+		Headers: map[string]SecretVar{
+			"Authorization": {Val: headerSecret, SecretType: SecretTypePlainText},
+			"X-Vault":       {Val: vaultSecret, ref: "vault.headers/x", SecretType: SecretTypeVault},
+		},
+	}
+
+	structs := map[string]any{
+		"Key":             key,
+		"Key pointer":     &key,
+		"VertexKeyConfig": vertex,
+		"MCPClientConfig": mcpClient,
+	}
+
+	for name, s := range structs {
+		t.Run(name, func(t *testing.T) {
+			outputs := map[string]string{
+				"%v":  fmt.Sprintf("%v", s),
+				"%+v": fmt.Sprintf("%+v", s),
+				"%#v": fmt.Sprintf("%#v", s),
+				"%s":  fmt.Sprintf("%s", s),
+			}
+			assertNoSecretLeak(t, outputs, plainSecret, envSecret, vaultSecret, headerSecret, "header-secret-1234")
+			for verb, out := range outputs {
+				if !strings.Contains(out, "SecretVar") {
+					t.Errorf("%s output = %q, want redacted SecretVar marker", verb, out)
+				}
+			}
+		})
+	}
+}
+
+func TestSecretVar_FormatNilPointer(t *testing.T) {
+	var nilSecret *SecretVar
+	outputs := map[string]string{
+		"%v":     fmt.Sprintf("%v", nilSecret),
+		"%+v":    fmt.Sprintf("%+v", nilSecret),
+		"%#v":    fmt.Sprintf("%#v", nilSecret),
+		"%s":     fmt.Sprintf("%s", nilSecret),
+		"%q":     fmt.Sprintf("%q", nilSecret),
+		"Errorf": fmt.Sprintf("%v", fmt.Errorf("wrapped: %v", nilSecret)),
+	}
+	type holder struct {
+		Value *SecretVar
+		Name  string
+	}
+	outputs["nested %+v"] = fmt.Sprintf("%+v", holder{Value: nilSecret, Name: "x"})
+	outputs["nested %#v"] = fmt.Sprintf("%#v", holder{Value: nilSecret, Name: "x"})
+
+	for verb, out := range outputs {
+		if strings.Contains(out, "PANIC") {
+			t.Errorf("%s = %q, must not panic", verb, out)
+		}
+	}
+	if !strings.Contains(outputs["%v"], "<nil>") {
+		t.Errorf("%%v of nil *SecretVar = %q, want <nil>", outputs["%v"])
+	}
+}
+
+func TestSecretVar_FormatPreservesGetValueAndJSON(t *testing.T) {
+	os.Setenv("MY_KEY", "sk-secret-1234567890")
+	defer os.Unsetenv("MY_KEY")
+	v := SecretVar{Val: "sk-secret-1234567890", ref: "env.MY_KEY", SecretType: SecretTypeEnv}
+
+	_ = fmt.Sprintf("%v %+v %#v %s %q", v, v, v, v, v)
+
+	if got := v.GetValue(); got != "sk-secret-1234567890" {
+		t.Errorf("GetValue() = %q, want plaintext preserved", got)
+	}
+
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("json.Marshal() error: %v", err)
+	}
+	want := `{"value":"sk-secret-1234567890","ref":"env.MY_KEY","type":"env"}`
+	if string(b) != want {
+		t.Errorf("json.Marshal() = %s, want %s", b, want)
+	}
+
+	var roundTrip SecretVar
+	if err := json.Unmarshal(b, &roundTrip); err != nil {
+		t.Fatalf("json.Unmarshal() error: %v", err)
+	}
+	if roundTrip.GetValue() != v.GetValue() {
+		t.Errorf("round-trip GetValue() = %q, want %q", roundTrip.GetValue(), v.GetValue())
 	}
 }
