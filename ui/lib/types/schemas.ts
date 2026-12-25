@@ -1940,6 +1940,70 @@ export const teamPricingProfileSchema = z.object({
 
 export type TeamPricingProfileFormValues = z.infer<typeof teamPricingProfileSchema>;
 
+// ── Alert rule sheet (Phase 3) ─────────────────────────────────────────────
+// Mirrors the canonical backend contract: budget_usage_percent /
+// budget_usage_amount, gte / lte, enabled / disabled, webhook_id channels.
+// Threshold and cooldown stay strings so empty / non-numeric input fails
+// validation inline instead of silently falling back to 0 / 15.
+const alertRuleThresholdField = z
+	.string()
+	.trim()
+	.min(1, t("alerting:validation.thresholdRequired"))
+	.refine((value) => Number.isFinite(Number(value)), {
+		message: t("alerting:validation.thresholdInvalid"),
+	});
+
+const alertRuleCooldownField = z
+	.string()
+	.trim()
+	.min(1, t("alerting:validation.cooldownRequired"))
+	.refine(
+		(value) => {
+			const parsed = Number(value);
+			return Number.isInteger(parsed) && parsed >= 0;
+		},
+		{ message: t("alerting:validation.cooldownInvalid") },
+	);
+
+export const alertRuleFormSchema = z
+	.object({
+		name: z.string().trim().min(1, t("alerting:validation.nameRequired")),
+		scope_type: z.enum(["global", "team", "customer", "virtual_key", "user", "model"], {
+			message: t("alerting:validation.scopeTypeInvalid"),
+		}),
+		scope_id: z.string().trim(),
+		metric: z.enum(["budget_usage_percent", "budget_usage_amount"], {
+			message: t("alerting:validation.metricInvalid"),
+		}),
+		threshold: alertRuleThresholdField,
+		comparison: z.enum(["gte", "lte"], {
+			message: t("alerting:validation.comparisonInvalid"),
+		}),
+		cooldown_minutes: alertRuleCooldownField,
+		status: z.enum(["enabled", "disabled"], {
+			message: t("alerting:validation.statusInvalid"),
+		}),
+		channels: z
+			.array(
+				z.object({
+					type: z.literal("webhook"),
+					webhook_id: z.string().trim().min(1, t("alerting:validation.channelWebhookRequired")),
+				}),
+			)
+			.min(1, t("alerting:validation.channelsRequired")),
+	})
+	.superRefine((data, ctx) => {
+		if (data.scope_type !== "global" && !data.scope_id.trim()) {
+			ctx.addIssue({
+				code: "custom",
+				path: ["scope_id"],
+				message: t("alerting:validation.scopeRequired"),
+			});
+		}
+	});
+
+export type AlertRuleFormValues = z.infer<typeof alertRuleFormSchema>;
+
 // Export type inference helpers
 export type SecretVar = z.infer<typeof secretVarSchema>;
 export type MCPClientUpdateSchema = z.infer<typeof mcpClientUpdateSchema>;

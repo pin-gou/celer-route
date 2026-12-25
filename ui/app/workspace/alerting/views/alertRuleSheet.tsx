@@ -1,26 +1,57 @@
+import { CustomerSelector } from "@/components/entitySelectors/customerSelector";
+import { TeamSelector } from "@/components/entitySelectors/teamSelector";
+import { VirtualKeySelector } from "@/components/entitySelectors/virtualKeySelector";
+import { WebhookEndpointSelector } from "@/components/entitySelectors/webhookEndpointSelector";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import type {
-	AlertChannel,
-	AlertChannelType,
-	AlertComparison,
-	AlertMetric,
-	AlertRule,
-	AlertRuleUpsertRequest,
-	AlertRuleStatus,
-} from "@/lib/store/apis/alertingApi";
+import { getErrorMessage, useGetWebhookEndpointQuery } from "@/lib/store";
+import { alertWebhookEventForMetric, type AlertMetric, type AlertRule, type AlertRuleUpsertRequest } from "@/lib/store/apis/alertingApi";
+import { alertRuleFormSchema, type AlertRuleFormValues } from "@/lib/types/schemas";
+import { zodResolver } from "@hookform/resolvers/zod";
 import { Plus, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { Controller, useFieldArray, useForm, useWatch } from "react-hook-form";
 import { useTranslation } from "react-i18next";
+import { type AlertTranslate, localizeAlertError } from "./alertMessages";
 
-const METRICS: AlertMetric[] = ["cost_per_minute", "cost_per_request", "request_error_rate", "tokens_per_minute", "budget_consumption"];
-const COMPARISONS: AlertComparison[] = ["gte", "gt", "lte", "lt", "eq"];
-const STATUSES: AlertRuleStatus[] = ["enabled", "disabled", "draft"];
-const SCOPES: AlertRule["scope_type"][] = ["global", "team", "customer", "virtual_key"];
-const CHANNEL_TYPES: AlertChannelType[] = ["webhook", "slack", "smtp"];
+const SCOPE_OPTIONS: AlertRuleFormValues["scope_type"][] = ["global", "team", "customer", "virtual_key"];
+// Only metrics with an evaluator are offered in P0. spend_rate / error_rate
+// stay hidden until their evaluator lands; cache_miss_rate is never exposed.
+const METRIC_OPTIONS: AlertRuleFormValues["metric"][] = ["budget_usage_percent", "budget_usage_amount"];
+const COMPARISON_OPTIONS: AlertRuleFormValues["comparison"][] = ["gte", "lte"];
+const STATUS_OPTIONS: AlertRuleFormValues["status"][] = ["enabled", "disabled"];
+
+function toFormValues(rule: AlertRule | null): AlertRuleFormValues {
+	if (!rule) {
+		return {
+			name: "",
+			scope_type: "global",
+			scope_id: "",
+			metric: "budget_usage_percent",
+			threshold: "",
+			comparison: "gte",
+			cooldown_minutes: "15",
+			status: "enabled",
+			channels: [{ type: "webhook", webhook_id: "" }],
+		};
+	}
+	return {
+		name: rule.name,
+		scope_type: rule.scope_type,
+		scope_id: rule.scope_id,
+		metric: rule.metric === "budget_usage_amount" ? "budget_usage_amount" : "budget_usage_percent",
+		threshold: String(rule.threshold),
+		comparison: rule.comparison,
+		cooldown_minutes: String(rule.cooldown_minutes),
+		status: rule.status,
+		channels: rule.channels.length
+			? rule.channels.map((channel) => ({ type: "webhook" as const, webhook_id: channel.webhook_id ?? "" }))
+			: [{ type: "webhook", webhook_id: "" }],
+	};
+}
 
 interface AlertRuleSheetProps {
 	open: boolean;
@@ -32,62 +63,70 @@ interface AlertRuleSheetProps {
 
 export function AlertRuleSheet({ open, onOpenChange, rule, onSubmit, isSubmitting }: AlertRuleSheetProps) {
 	const { t } = useTranslation("alerting");
-	const [name, setName] = useState("");
-	const [scopeType, setScopeType] = useState<AlertRule["scope_type"]>("global");
-	const [scopeID, setScopeID] = useState("");
-	const [metric, setMetric] = useState<AlertMetric>("cost_per_minute");
-	const [threshold, setThreshold] = useState<string>("0");
-	const [comparison, setComparison] = useState<AlertComparison>("gte");
-	const [cooldownMinutes, setCooldownMinutes] = useState<string>("15");
-	const [status, setStatus] = useState<AlertRuleStatus>("enabled");
-	const [channels, setChannels] = useState<AlertChannel[]>([{ type: "webhook", target: "" }]);
+	const [submitError, setSubmitError] = useState<string | null>(null);
+
+	const {
+		register,
+		control,
+		handleSubmit,
+		reset,
+		setValue,
+		formState: { errors },
+	} = useForm<AlertRuleFormValues>({
+		resolver: zodResolver(alertRuleFormSchema),
+		defaultValues: toFormValues(rule),
+	});
+	const { fields, append, remove } = useFieldArray({ control, name: "channels" });
+
+	const scopeType = useWatch({ control, name: "scope_type" });
+	const metric = useWatch({ control, name: "metric" });
+	const watchedChannels = useWatch({ control, name: "channels" });
 
 	useEffect(() => {
-		if (rule) {
-			setName(rule.name);
-			setScopeType(rule.scope_type);
-			setScopeID(rule.scope_id);
-			setMetric(rule.metric);
-			setThreshold(String(rule.threshold));
-			setComparison(rule.comparison);
-			setCooldownMinutes(String(rule.cooldown_minutes));
-			setStatus(rule.status);
-			setChannels(rule.channels.length ? rule.channels : [{ type: "webhook", target: "" }]);
-		} else {
-			setName("");
-			setScopeType("global");
-			setScopeID("");
-			setMetric("cost_per_minute");
-			setThreshold("0");
-			setComparison("gte");
-			setCooldownMinutes("15");
-			setStatus("enabled");
-			setChannels([{ type: "webhook", target: "" }]);
-		}
-	}, [rule, open]);
+		if (!open) return;
+		setSubmitError(null);
+		reset(toFormValues(rule));
+	}, [open, rule, reset]);
 
-	const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
-		e.preventDefault();
-		const thresholdNum = Number(threshold);
-		const cooldownNum = Number(cooldownMinutes);
-		if (!name.trim()) return;
-		const cleanChannels = channels.filter((c) => c.target.trim() !== "" || c.webhook_id);
-		if (cleanChannels.length === 0) {
-			alert(t("validationOneChannel"));
-			return;
-		}
-		await onSubmit({
-			name: name.trim(),
-			scope_type: scopeType,
-			scope_id: scopeType === "global" ? "" : scopeID.trim(),
-			metric,
-			threshold: Number.isFinite(thresholdNum) ? thresholdNum : 0,
-			comparison,
-			cooldown_minutes: Number.isFinite(cooldownNum) ? cooldownNum : 15,
-			status,
-			channels: cleanChannels,
+	const scopeFallback = useMemo(() => {
+		if (!rule || rule.scope_type === "global" || !rule.scope_id) return null;
+		return { value: rule.scope_id, label: rule.scope_id };
+	}, [rule]);
+
+	const channelFallbacks = useMemo(() => {
+		const map: Record<number, { value: string; label: string }> = {};
+		(rule?.channels ?? []).forEach((channel, index) => {
+			if (channel.webhook_id) {
+				map[index] = { value: channel.webhook_id, label: channel.webhook_id };
+			}
 		});
-	};
+		return map;
+	}, [rule]);
+
+	const channelsRootError = (() => {
+		const raw = errors.channels as unknown as { message?: string; root?: { message?: string } } | undefined;
+		return raw?.root?.message ?? raw?.message;
+	})();
+
+	const onValid = handleSubmit(async (values) => {
+		setSubmitError(null);
+		const body: AlertRuleUpsertRequest = {
+			name: values.name.trim(),
+			scope_type: values.scope_type,
+			scope_id: values.scope_type === "global" ? "" : values.scope_id.trim(),
+			metric: values.metric,
+			threshold: Number(values.threshold),
+			comparison: values.comparison,
+			cooldown_minutes: Number(values.cooldown_minutes),
+			status: values.status,
+			channels: values.channels.map((channel) => ({ type: "webhook", webhook_id: channel.webhook_id.trim() })),
+		};
+		try {
+			await onSubmit(body);
+		} catch (error) {
+			setSubmitError(localizeAlertError(getErrorMessage(error), t));
+		}
+	});
 
 	return (
 		<Sheet open={open} onOpenChange={onOpenChange}>
@@ -96,115 +135,190 @@ export function AlertRuleSheet({ open, onOpenChange, rule, onSubmit, isSubmittin
 					<SheetTitle>{rule ? t("editRule") : t("createRule")}</SheetTitle>
 					<SheetDescription>{t("sheetDesc")}</SheetDescription>
 				</SheetHeader>
-				<form onSubmit={handleSubmit} className="space-y-4 px-4 pb-4">
+				<form onSubmit={onValid} className="space-y-4 px-4 pb-4" noValidate>
+					{submitError && (
+						<p className="text-destructive text-xs" role="alert" data-testid="alerting-form-error">
+							{submitError}
+						</p>
+					)}
+
 					<div className="space-y-2">
 						<Label htmlFor="alert-name">{t("field_name")}</Label>
-						<Input id="alert-name" value={name} onChange={(e) => setName(e.target.value)} required data-testid="alerting-name" />
+						<Input id="alert-name" aria-invalid={!!errors.name} data-testid="alerting-name" {...register("name")} />
+						{errors.name && (
+							<p className="text-destructive text-xs" data-testid="alerting-name-error">
+								{errors.name.message}
+							</p>
+						)}
 					</div>
 
 					<div className="grid grid-cols-2 gap-3">
 						<div className="space-y-2">
-							<Label>{t("field_scope_type")}</Label>
-							<Select value={scopeType} onValueChange={(v) => setScopeType(v as AlertRule["scope_type"])}>
-								<SelectTrigger data-testid="alerting-scope-type">
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									{SCOPES.map((s) => (
-										<SelectItem key={s} value={s}>
-											{t(`scope_${s}`)}
-										</SelectItem>
-									))}
-								</SelectContent>
-							</Select>
+							<Label htmlFor="alert-scope-type">{t("field_scope_type")}</Label>
+							<Controller
+								control={control}
+								name="scope_type"
+								render={({ field }) => (
+									<Select
+										value={field.value}
+										onValueChange={(value) => {
+											field.onChange(value);
+											setValue("scope_id", "");
+										}}
+									>
+										<SelectTrigger id="alert-scope-type" data-testid="alerting-scope-type">
+											<SelectValue />
+										</SelectTrigger>
+										<SelectContent>
+											{SCOPE_OPTIONS.map((option) => (
+												<SelectItem key={option} value={option}>
+													{t(`scope_${option}`)}
+												</SelectItem>
+											))}
+										</SelectContent>
+									</Select>
+								)}
+							/>
 						</div>
 						{scopeType !== "global" && (
 							<div className="space-y-2">
-								<Label htmlFor="alert-scope-id">{t("field_scope_id")}</Label>
-								<Input
-									id="alert-scope-id"
-									value={scopeID}
-									onChange={(e) => setScopeID(e.target.value)}
-									required
-									placeholder="UUID"
-									data-testid="alerting-scope-id"
-								/>
+								<Label>{t("field_scope_id")}</Label>
+								<div data-testid="alerting-scope-id">
+									<Controller
+										control={control}
+										name="scope_id"
+										render={({ field }) => {
+											const fallbackOption = rule?.scope_type === scopeType ? scopeFallback : null;
+											if (scopeType === "team") {
+												return <TeamSelector value={field.value} onChange={field.onChange} fallbackOption={fallbackOption} />;
+											}
+											if (scopeType === "customer") {
+												return <CustomerSelector value={field.value} onChange={field.onChange} fallbackOption={fallbackOption} />;
+											}
+											if (scopeType === "virtual_key") {
+												return <VirtualKeySelector value={field.value} onChange={field.onChange} fallbackOption={fallbackOption} />;
+											}
+											return <span className="text-muted-foreground text-xs">{t(`scope_${scopeType}`)}</span>;
+										}}
+									/>
+								</div>
+								{errors.scope_id && (
+									<p className="text-destructive text-xs" data-testid="alerting-scope-id-error">
+										{errors.scope_id.message}
+									</p>
+								)}
 							</div>
 						)}
 					</div>
 
 					<div className="grid grid-cols-3 gap-3">
 						<div className="col-span-2 space-y-2">
-							<Label>{t("field_metric")}</Label>
-							<Select value={metric} onValueChange={(v) => setMetric(v as AlertMetric)}>
-								<SelectTrigger data-testid="alerting-metric">
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									{METRICS.map((m) => (
-										<SelectItem key={m} value={m}>
-											{t(`metric_${m}`)}
-										</SelectItem>
-									))}
-								</SelectContent>
-							</Select>
+							<Label htmlFor="alert-metric">{t("field_metric")}</Label>
+							<Controller
+								control={control}
+								name="metric"
+								render={({ field }) => (
+									<Select value={field.value} onValueChange={field.onChange}>
+										<SelectTrigger id="alert-metric" data-testid="alerting-metric">
+											<SelectValue />
+										</SelectTrigger>
+										<SelectContent>
+											{METRIC_OPTIONS.map((option) => (
+												<SelectItem key={option} value={option}>
+													{t(`metric_${option}`)}
+												</SelectItem>
+											))}
+										</SelectContent>
+									</Select>
+								)}
+							/>
+							{errors.metric && (
+								<p className="text-destructive text-xs" data-testid="alerting-metric-error">
+									{errors.metric.message}
+								</p>
+							)}
 						</div>
 						<div className="space-y-2">
-							<Label>{t("field_status")}</Label>
-							<Select value={status} onValueChange={(v) => setStatus(v as AlertRuleStatus)}>
-								<SelectTrigger data-testid="alerting-status">
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									{STATUSES.map((s) => (
-										<SelectItem key={s} value={s}>
-											{t(`status_${s}`)}
-										</SelectItem>
-									))}
-								</SelectContent>
-							</Select>
+							<Label htmlFor="alert-status">{t("field_status")}</Label>
+							<Controller
+								control={control}
+								name="status"
+								render={({ field }) => (
+									<Select value={field.value} onValueChange={field.onChange}>
+										<SelectTrigger id="alert-status" data-testid="alerting-status">
+											<SelectValue />
+										</SelectTrigger>
+										<SelectContent>
+											{STATUS_OPTIONS.map((option) => (
+												<SelectItem key={option} value={option}>
+													{t(`status_${option}`)}
+												</SelectItem>
+											))}
+										</SelectContent>
+									</Select>
+								)}
+							/>
 						</div>
 					</div>
 
 					<div className="grid grid-cols-3 gap-3">
 						<div className="space-y-2">
-							<Label>{t("field_comparison")}</Label>
-							<Select value={comparison} onValueChange={(v) => setComparison(v as AlertComparison)}>
-								<SelectTrigger data-testid="alerting-comparison">
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									{COMPARISONS.map((c) => (
-										<SelectItem key={c} value={c}>
-											{c}
-										</SelectItem>
-									))}
-								</SelectContent>
-							</Select>
+							<Label htmlFor="alert-comparison">{t("field_comparison")}</Label>
+							<Controller
+								control={control}
+								name="comparison"
+								render={({ field }) => (
+									<Select value={field.value} onValueChange={field.onChange}>
+										<SelectTrigger id="alert-comparison" data-testid="alerting-comparison">
+											<SelectValue />
+										</SelectTrigger>
+										<SelectContent>
+											{COMPARISON_OPTIONS.map((option) => (
+												<SelectItem key={option} value={option}>
+													{t(`comparison_${option}`)}
+												</SelectItem>
+											))}
+										</SelectContent>
+									</Select>
+								)}
+							/>
+							{errors.comparison && (
+								<p className="text-destructive text-xs" data-testid="alerting-comparison-error">
+									{errors.comparison.message}
+								</p>
+							)}
 						</div>
 						<div className="space-y-2">
 							<Label htmlFor="alert-threshold">{t("field_threshold")}</Label>
 							<Input
 								id="alert-threshold"
-								type="number"
-								step="any"
-								value={threshold}
-								onChange={(e) => setThreshold(e.target.value)}
-								required
+								type="text"
+								inputMode="decimal"
+								aria-invalid={!!errors.threshold}
 								data-testid="alerting-threshold"
+								{...register("threshold")}
 							/>
+							{errors.threshold && (
+								<p className="text-destructive text-xs" data-testid="alerting-threshold-error">
+									{errors.threshold.message}
+								</p>
+							)}
 						</div>
 						<div className="space-y-2">
 							<Label htmlFor="alert-cooldown">{t("field_cooldown")}</Label>
 							<Input
 								id="alert-cooldown"
-								type="number"
-								min={1}
-								value={cooldownMinutes}
-								onChange={(e) => setCooldownMinutes(e.target.value)}
-								required
+								type="text"
+								inputMode="numeric"
+								aria-invalid={!!errors.cooldown_minutes}
 								data-testid="alerting-cooldown"
+								{...register("cooldown_minutes")}
 							/>
+							{errors.cooldown_minutes && (
+								<p className="text-destructive text-xs" data-testid="alerting-cooldown-error">
+									{errors.cooldown_minutes.message}
+								</p>
+							)}
 						</div>
 					</div>
 
@@ -215,44 +329,62 @@ export function AlertRuleSheet({ open, onOpenChange, rule, onSubmit, isSubmittin
 								type="button"
 								variant="ghost"
 								size="sm"
-								onClick={() => setChannels([...channels, { type: "webhook", target: "" }])}
+								onClick={() => append({ type: "webhook", webhook_id: "" })}
 								data-testid="alerting-add-channel"
 							>
 								<Plus className="mr-1 h-3 w-3" /> {t("addChannel")}
 							</Button>
 						</div>
+						<p className="text-muted-foreground text-xs">{t("channelsHint")}</p>
 						<div className="space-y-2">
-							{channels.map((ch, idx) => (
-								<div key={idx} className="grid grid-cols-[120px_1fr_auto] items-center gap-2" data-testid={`alerting-channel-${idx}`}>
-									<Select value={ch.type} onValueChange={(v) => updateChannel(idx, { type: v as AlertChannelType })}>
-										<SelectTrigger>
-											<SelectValue />
-										</SelectTrigger>
-										<SelectContent>
-											{CHANNEL_TYPES.map((ct) => (
-												<SelectItem key={ct} value={ct}>
-													{ct}
-												</SelectItem>
-											))}
-										</SelectContent>
-									</Select>
-									<Input
-										placeholder={t("channelTargetPlaceholder")}
-										value={ch.target}
-										onChange={(e) => updateChannel(idx, { target: e.target.value })}
-									/>
-									<Button
-										type="button"
-										variant="ghost"
-										size="icon"
-										disabled={channels.length === 1}
-										onClick={() => setChannels(channels.filter((_, i) => i !== idx))}
-									>
-										<Trash2 className="h-4 w-4" />
-									</Button>
-								</div>
-							))}
+							{fields.map((field, index) => {
+								const itemError = errors.channels?.[index]?.webhook_id?.message;
+								const webhookID = watchedChannels?.[index]?.webhook_id ?? "";
+								return (
+									<div key={field.id} className="space-y-1" data-testid={`alerting-channel-${index}`}>
+										<div className="flex items-center gap-2">
+											<span className="text-muted-foreground w-24 shrink-0 text-xs">{t("channel_webhook")}</span>
+											<div className="flex-1">
+												<Controller
+													control={control}
+													name={`channels.${index}.webhook_id`}
+													render={({ field: webhookField }) => (
+														<WebhookEndpointSelector
+															value={webhookField.value}
+															onChange={webhookField.onChange}
+															fallbackOption={channelFallbacks[index] ?? null}
+															placeholder={t("channelPlaceholder")}
+														/>
+													)}
+												/>
+											</div>
+											<Button
+												type="button"
+												variant="ghost"
+												size="icon"
+												disabled={fields.length === 1}
+												onClick={() => remove(index)}
+												aria-label={t("removeChannel")}
+												data-testid={`alerting-channel-${index}-remove`}
+											>
+												<Trash2 className="h-4 w-4" />
+											</Button>
+										</div>
+										{itemError && (
+											<p className="text-destructive text-xs" data-testid={`alerting-channel-${index}-error`}>
+												{itemError}
+											</p>
+										)}
+										<ChannelSubscriptionHint index={index} webhookID={webhookID} metric={metric} t={t} />
+									</div>
+								);
+							})}
 						</div>
+						{channelsRootError && (
+							<p className="text-destructive text-xs" data-testid="alerting-channels-error">
+								{channelsRootError}
+							</p>
+						)}
 					</div>
 
 					<SheetFooter className="px-0">
@@ -267,8 +399,36 @@ export function AlertRuleSheet({ open, onOpenChange, rule, onSubmit, isSubmittin
 			</SheetContent>
 		</Sheet>
 	);
+}
 
-	function updateChannel(idx: number, patch: Partial<AlertChannel>) {
-		setChannels((prev) => prev.map((c, i) => (i === idx ? { ...c, ...patch } : c)));
+function ChannelSubscriptionHint({
+	index,
+	webhookID,
+	metric,
+	t,
+}: {
+	index: number;
+	webhookID: string;
+	metric: AlertMetric;
+	t: AlertTranslate;
+}) {
+	const { data: endpoint, isError } = useGetWebhookEndpointQuery(webhookID, { skip: !webhookID });
+	if (!webhookID) return null;
+	const requiredEvent = alertWebhookEventForMetric(metric);
+	let hint: string | null = null;
+	if (isError) {
+		hint = t("channelHintNotFound");
+	} else if (endpoint) {
+		if (endpoint.disabled) {
+			hint = t("channelHintDisabled");
+		} else if (!(endpoint.events as string[]).includes(requiredEvent)) {
+			hint = t("channelHintNotSubscribed", { event: requiredEvent });
+		}
 	}
+	if (!hint) return null;
+	return (
+		<p className="text-xs text-amber-600 dark:text-amber-400" data-testid={`alerting-channel-${index}-hint`}>
+			{hint}
+		</p>
+	);
 }

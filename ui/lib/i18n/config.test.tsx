@@ -30,7 +30,7 @@ function AlertingPage() {
 	return (
 		<div>
 			<span data-testid="alerting-title">{t("title")}</span>
-			<span data-testid="alerting-metric">{t("metric_tokens_per_minute")}</span>
+			<span data-testid="alerting-metric">{t("metric_budget_usage_percent")}</span>
 			<span data-testid="alerting-refresh">{t("refresh")}</span>
 			<span data-testid="alerting-shared">{t("cancel")}</span>
 		</div>
@@ -73,7 +73,7 @@ describe("alerting namespace", () => {
 	it("resolves own keys without rendering raw key names", () => {
 		render(<AlertingPage />);
 		expect(screen.getByTestId("alerting-title").textContent).toBe("Alerting");
-		expect(screen.getByTestId("alerting-metric").textContent).toBe("Tokens per minute");
+		expect(screen.getByTestId("alerting-metric").textContent).toBe("Budget usage (%)");
 	});
 
 	it("resolves shared keys included in the namespace", () => {

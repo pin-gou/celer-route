@@ -49,13 +49,12 @@ export default function AlertRuleDetailView() {
 		rule_id: ruleId,
 		limit: PAGE_SIZE,
 		offset,
-		status: statusFilter === "all" ? undefined : statusFilter,
+		state: statusFilter === "all" ? undefined : statusFilter,
 	});
-	// US17: budget_consumption rules attach to a specific budget_id. The
-	// projection endpoint powers the "predicted exhaustion" card on the
-	// rule detail page so the admin sees the budget's risk level + ETA
-	// alongside the event history.
-	const showBudgetProjection = rule?.metric === "budget_consumption";
+	// Budget usage rules monitor a budget; the projection endpoint powers the
+	// "predicted exhaustion" card on the rule detail page. The budget binding
+	// itself is corrected in a later phase.
+	const showBudgetProjection = rule?.metric === "budget_usage_percent" || rule?.metric === "budget_usage_amount";
 	const { data: projection, isLoading: projectionLoading } = useGetBudgetProjectionQuery(ruleId, {
 		skip: !showBudgetProjection,
 	});

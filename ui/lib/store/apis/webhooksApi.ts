@@ -33,6 +33,11 @@ export const webhooksApi = baseApi.injectEndpoints({
 			providesTags: ["WebhookEndpoints"],
 		}),
 
+		getWebhookEndpoint: builder.query<WebhookEndpoint, string>({
+			query: (id) => ({ url: `/webhooks/${encodeURIComponent(id)}` }),
+			providesTags: (_r, _e, id) => [{ type: "WebhookEndpoints" as const, id }],
+		}),
+
 		createWebhookEndpoint: builder.mutation<WebhookSecretResponse, WebhookEndpointRequest>({
 			query: (data) => ({
 				url: "/webhooks",
@@ -98,6 +103,7 @@ export const webhooksApi = baseApi.injectEndpoints({
 
 export const {
 	useGetWebhookEndpointsQuery,
+	useGetWebhookEndpointQuery,
 	useCreateWebhookEndpointMutation,
 	useUpdateWebhookEndpointMutation,
 	useDeleteWebhookEndpointMutation,

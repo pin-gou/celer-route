@@ -3,25 +3,36 @@ import { baseApi } from "./baseApi";
 // Admin alerting surface — wraps transports/celer-route-http/handlers/alerting.go.
 // Routes go through /api/alert-rules and /api/alert-events; the same router
 // also exposes /api/governance/budgets/{id}/projection and
-// /api/alert-rules/snapshot-budgets, but Batch C-B only needs the rule
-// CRUD + event list, which is what this slice covers.
+// /api/alert-rules/snapshot-budgets.
+//
+// Enum values mirror the backend canonical contract in
+// framework/configstore/tables/alertrule.go — do not add UI-only values such
+// as draft / gt / lt / eq / slack / smtp here; the backend rejects them.
 
-export type AlertMetric = "cost_per_minute" | "cost_per_request" | "request_error_rate" | "tokens_per_minute" | "budget_consumption";
+export type AlertMetric = "budget_usage_percent" | "budget_usage_amount" | "spend_rate" | "error_rate";
+export type AlertComparison = "gte" | "lte";
+export type AlertRuleStatus = "enabled" | "disabled";
+export type AlertScope = "global" | "team" | "virtual_key" | "customer" | "user" | "model";
+export type AlertChannelType = "webhook";
 
-export type AlertComparison = "gte" | "gt" | "lte" | "lt" | "eq";
-export type AlertRuleStatus = "enabled" | "disabled" | "draft";
-export type AlertChannelType = "webhook" | "slack" | "smtp";
+export type AlertWebhookEvent = "alert.budget_threshold" | "alert.spend_rate" | "alert.error_rate";
+export type AlertDeliveryStatus = "pending" | "delivered" | "failed" | "skipped";
+export type AlertEventState = "firing" | "resolved";
 
 export interface AlertChannel {
 	type: AlertChannelType;
-	target: string;
-	webhook_id?: string;
+	webhook_id: string;
+	/**
+	 * @deprecated Legacy rows created before channels moved to webhook_id.
+	 * Never submitted by the UI; kept optional so older rows still render.
+	 */
+	target?: string;
 }
 
 export interface AlertRule {
 	id: string;
 	name: string;
-	scope_type: "team" | "customer" | "virtual_key" | "global";
+	scope_type: AlertScope;
 	scope_id: string;
 	metric: AlertMetric;
 	threshold: number;
@@ -34,7 +45,7 @@ export interface AlertRule {
 }
 
 export interface AlertRulesListParams {
-	scope_type?: AlertRule["scope_type"];
+	scope_type?: AlertScope;
 	scope_id?: string;
 	metric?: AlertMetric;
 	status?: AlertRuleStatus;
@@ -52,7 +63,7 @@ export interface AlertRulesListResponse {
 
 export interface AlertRuleUpsertRequest {
 	name: string;
-	scope_type: AlertRule["scope_type"];
+	scope_type: AlertScope;
 	scope_id: string;
 	metric: AlertMetric;
 	threshold: number;
@@ -66,13 +77,13 @@ export interface AlertEvent {
 	id: string;
 	rule_id: string;
 	rule_name: string;
-	scope_type: AlertRule["scope_type"];
+	scope_type: AlertScope;
 	scope_id: string;
 	metric: AlertMetric;
 	value: number;
 	threshold: number;
 	comparison: AlertComparison;
-	status: "firing" | "resolved";
+	status: AlertEventState;
 	severity: "warning" | "critical";
 	channels: AlertChannel[];
 	triggered_at: string;
@@ -82,10 +93,15 @@ export interface AlertEvent {
 
 export interface AlertEventsListParams {
 	rule_id?: string;
-	scope_type?: AlertRule["scope_type"];
+	scope_type?: AlertScope;
 	scope_id?: string;
-	status?: AlertEvent["status"];
-	severity?: AlertEvent["severity"];
+	event?: string;
+	/** Backend filter on delivery_status (pending/delivered/failed/skipped). */
+	status?: AlertDeliveryStatus;
+	/** Additive recovery-state filter; resolved_at is the source of truth. */
+	state?: AlertEventState;
+	start_time?: string;
+	end_time?: string;
 	limit?: number;
 	offset?: number;
 }
@@ -97,21 +113,65 @@ export interface AlertEventsListResponse {
 	offset: number;
 }
 
+export interface AlertTestChannelResult {
+	webhook_id?: string;
+	status?: string;
+	status_code?: number;
+	error?: string;
+}
+
+export interface AlertTestRuleResponse {
+	event_id?: string;
+	channels: AlertTestChannelResult[];
+	warning?: string;
+}
+
+/** Which webhook event a rule metric delivers; used for endpoint subscription hints. */
+export function alertWebhookEventForMetric(metric: AlertMetric): AlertWebhookEvent {
+	switch (metric) {
+		case "spend_rate":
+			return "alert.spend_rate";
+		case "error_rate":
+			return "alert.error_rate";
+		default:
+			return "alert.budget_threshold";
+	}
+}
+
+export function buildAlertRulesListParams(params?: AlertRulesListParams): Record<string, string | number> {
+	const out: Record<string, string | number> = {};
+	if (!params) return out;
+	if (params.scope_type) out.scope_type = params.scope_type;
+	if (params.scope_id) out.scope_id = params.scope_id;
+	if (params.metric) out.metric = params.metric;
+	if (params.status) out.status = params.status;
+	if (params.search) out.search = params.search;
+	if (params.limit !== undefined) out.limit = params.limit;
+	if (params.offset !== undefined) out.offset = params.offset;
+	return out;
+}
+
+export function buildAlertEventsListParams(params?: AlertEventsListParams): Record<string, string | number> {
+	const out: Record<string, string | number> = {};
+	if (!params) return out;
+	if (params.rule_id) out.rule_id = params.rule_id;
+	if (params.scope_type) out.scope_type = params.scope_type;
+	if (params.scope_id) out.scope_id = params.scope_id;
+	if (params.event) out.event = params.event;
+	if (params.status) out.status = params.status;
+	if (params.state) out.state = params.state;
+	if (params.start_time) out.start_time = params.start_time;
+	if (params.end_time) out.end_time = params.end_time;
+	if (params.limit !== undefined) out.limit = params.limit;
+	if (params.offset !== undefined) out.offset = params.offset;
+	return out;
+}
+
 export const alertingApi = baseApi.injectEndpoints({
 	overrideExisting: false,
 	endpoints: (builder) => ({
 		listAlertRules: builder.query<AlertRulesListResponse, AlertRulesListParams | void>({
-			query: (params) => {
-				const out: Record<string, string | number> = {};
-				if (params?.scope_type) out.scope_type = params.scope_type;
-				if (params?.scope_id) out.scope_id = params.scope_id;
-				if (params?.metric) out.metric = params.metric;
-				if (params?.status) out.status = params.status;
-				if (params?.search) out.search = params.search;
-				if (params?.limit !== undefined) out.limit = params.limit;
-				if (params?.offset !== undefined) out.offset = params.offset;
-				return { url: "/alert-rules", params: out };
-			},
+			query: (params) => ({ url: "/alert-rules", params: buildAlertRulesListParams(params ?? undefined) }),
 			providesTags: (result) =>
 				result
 					? [...result.rules.map((r) => ({ type: "AlertRules" as const, id: r.id })), { type: "AlertRules" as const, id: "LIST" }]
@@ -125,7 +185,10 @@ export const alertingApi = baseApi.injectEndpoints({
 
 		createAlertRule: builder.mutation<AlertRule, AlertRuleUpsertRequest>({
 			query: (body) => ({ url: "/alert-rules", method: "POST", body }),
-			invalidatesTags: [{ type: "AlertRules", id: "LIST" }],
+			invalidatesTags: [
+				{ type: "AlertRules", id: "LIST" },
+				{ type: "AlertEvents", id: "LIST" },
+			],
 		}),
 
 		updateAlertRule: builder.mutation<AlertRule, { id: string; body: AlertRuleUpsertRequest }>({
@@ -133,6 +196,7 @@ export const alertingApi = baseApi.injectEndpoints({
 			invalidatesTags: (_r, _e, { id }) => [
 				{ type: "AlertRules", id },
 				{ type: "AlertRules", id: "LIST" },
+				{ type: "AlertEvents", id: "LIST" },
 			],
 		}),
 
@@ -141,29 +205,20 @@ export const alertingApi = baseApi.injectEndpoints({
 			invalidatesTags: (_r, _e, id) => [
 				{ type: "AlertRules", id },
 				{ type: "AlertRules", id: "LIST" },
+				{ type: "AlertEvents", id: "LIST" },
 			],
 		}),
 
-		testAlertRule: builder.mutation<{ ok: boolean; message?: string }, string>({
+		testAlertRule: builder.mutation<AlertTestRuleResponse, string>({
 			query: (id) => ({ url: `/alert-rules/${encodeURIComponent(id)}/test`, method: "POST" }),
 		}),
 
 		listAlertEvents: builder.query<AlertEventsListResponse, AlertEventsListParams | void>({
-			query: (params) => {
-				const out: Record<string, string | number> = {};
-				if (params?.rule_id) out.rule_id = params.rule_id;
-				if (params?.scope_type) out.scope_type = params.scope_type;
-				if (params?.scope_id) out.scope_id = params.scope_id;
-				if (params?.status) out.status = params.status;
-				if (params?.severity) out.severity = params.severity;
-				if (params?.limit !== undefined) out.limit = params.limit;
-				if (params?.offset !== undefined) out.offset = params.offset;
-				return { url: "/alert-events", params: out };
-			},
+			query: (params) => ({ url: "/alert-events", params: buildAlertEventsListParams(params ?? undefined) }),
 			providesTags: (result) =>
 				result
 					? [...result.events.map((e) => ({ type: "AlertEvents" as const, id: e.id })), { type: "AlertEvents" as const, id: "LIST" }]
-					: [{ type: "AlertEvents", id: "LIST" }],
+					: [{ type: "AlertEvents" as const, id: "LIST" }],
 		}),
 
 		getAlertEvent: builder.query<AlertEvent, string>({

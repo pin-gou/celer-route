@@ -25,16 +25,17 @@ import {
 	useTestAlertRuleMutation,
 	useUpdateAlertRuleMutation,
 } from "@/lib/store";
-import type { AlertRule, AlertRuleUpsertRequest, AlertRuleStatus } from "@/lib/store/apis/alertingApi";
+import type { AlertMetric, AlertRule, AlertRuleUpsertRequest, AlertRuleStatus } from "@/lib/store/apis/alertingApi";
 import { Link } from "@tanstack/react-router";
 import { BellRing, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Send, Search, Trash2, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { localizeAlertError } from "./alertMessages";
 import { AlertRuleSheet } from "./alertRuleSheet";
 
 const PAGE_SIZE = 25;
-const STATUS_OPTIONS: AlertRuleStatus[] = ["enabled", "disabled", "draft"];
+const STATUS_OPTIONS: AlertRuleStatus[] = ["enabled", "disabled"];
 const SCOPE_OPTIONS: AlertRule["scope_type"][] = ["global", "team", "customer", "virtual_key"];
 
 function statusVariant(status: AlertRuleStatus) {
@@ -43,8 +44,18 @@ function statusVariant(status: AlertRuleStatus) {
 			return "default" as const;
 		case "disabled":
 			return "secondary" as const;
-		case "draft":
-			return "outline" as const;
+	}
+}
+
+function thresholdUnit(metric: AlertMetric): string {
+	switch (metric) {
+		case "budget_usage_percent":
+		case "error_rate":
+			return "%";
+		case "budget_usage_amount":
+			return " USD";
+		default:
+			return "";
 	}
 }
 
@@ -99,7 +110,7 @@ export default function AlertRulesTable() {
 			setSheetOpen(false);
 			setEditingRule(null);
 		} catch (e) {
-			toast.error(getErrorMessage(e));
+			toast.error(localizeAlertError(getErrorMessage(e), t));
 		}
 	};
 
@@ -109,7 +120,7 @@ export default function AlertRulesTable() {
 			toast.success(t("ruleDeleted"));
 			setPendingDelete(null);
 		} catch (e) {
-			toast.error(getErrorMessage(e));
+			toast.error(localizeAlertError(getErrorMessage(e), t));
 		}
 	};
 
@@ -118,7 +129,7 @@ export default function AlertRulesTable() {
 			await testAlertRule(rule.id).unwrap();
 			toast.success(t("ruleTestSent", { name: rule.name }));
 		} catch (e) {
-			toast.error(getErrorMessage(e));
+			toast.error(localizeAlertError(getErrorMessage(e), t));
 		}
 	};
 
@@ -235,7 +246,7 @@ export default function AlertRulesTable() {
 						) : error ? (
 							<TableRow>
 								<TableCell colSpan={7} className="text-destructive py-8 text-center text-sm">
-									{getErrorMessage(error)}
+									{localizeAlertError(getErrorMessage(error), t)}
 								</TableCell>
 							</TableRow>
 						) : rules.length === 0 ? (
@@ -258,13 +269,14 @@ export default function AlertRulesTable() {
 									</TableCell>
 									<TableCell className="font-mono text-xs">{t(`metric_${rule.metric}`)}</TableCell>
 									<TableCell className="font-mono text-xs">
-										{rule.comparison} {rule.threshold}
+										{t(`comparison_${rule.comparison}`)} {rule.threshold}
+										{thresholdUnit(rule.metric)}
 									</TableCell>
 									<TableCell>
 										<Badge variant={statusVariant(rule.status)}>{t(`status_${rule.status}`)}</Badge>
 									</TableCell>
 									<TableCell className="text-muted-foreground text-xs">
-										{rule.channels.length} {t("channelsCount", { count: rule.channels.length })}
+										{t("channelsSummary", { count: rule.channels.length, type: t("channel_webhook") })}
 									</TableCell>
 									<TableCell className="text-right">
 										<DropdownMenu>
