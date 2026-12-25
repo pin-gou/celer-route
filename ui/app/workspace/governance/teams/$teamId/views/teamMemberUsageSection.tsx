@@ -113,6 +113,9 @@ export default function TeamMemberUsageSection({ teamId }: { teamId: string }) {
 					{t("teams.memberUsage.title")}
 				</CardTitle>
 				<CardDescription>{t("teams.memberUsage.description")}</CardDescription>
+				<p className="text-muted-foreground text-xs" data-testid="team-member-usage-window-note">
+					{t("teams.memberUsage.windowNote")}
+				</p>
 			</CardHeader>
 			<CardContent>
 				{isError ? (

@@ -46,6 +46,9 @@ export default function MyUsageView() {
 						{t("users.memberUsage.title")}
 					</h1>
 					<p className="text-muted-foreground mt-1 text-sm">{t("users.memberUsage.subtitle")}</p>
+					<p className="text-muted-foreground mt-1 text-xs" data-testid="member-usage-window-note">
+						{t("users.memberUsage.windowNote")}
+					</p>
 				</div>
 				<button
 					type="button"

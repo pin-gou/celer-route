@@ -25,8 +25,9 @@ import (
 type teamScopeRankingStore struct {
 	logstore.LogStore
 
-	rows       []teamScopeRankingRow
-	gotFilters logstore.SearchFilters
+	rows         []teamScopeRankingRow
+	gotFilters   logstore.SearchFilters
+	gotDimension logstore.RankingDimension
 }
 
 type teamScopeRankingRow struct {
@@ -70,6 +71,7 @@ func (s *teamScopeRankingStore) GetDimensionRankings(_ context.Context, filters 
 
 func (s *teamScopeRankingStore) GetCostAllocationBuckets(_ context.Context, filters logstore.SearchFilters, dimension logstore.RankingDimension) (*logstore.CostAllocationResult, error) {
 	s.gotFilters = filters
+	s.gotDimension = dimension
 	result := &logstore.CostAllocationResult{Dimension: dimension}
 	for _, row := range s.rows {
 		if !s.teamAllowed(filters, row.teamID) {
@@ -80,6 +82,10 @@ func (s *teamScopeRankingStore) GetCostAllocationBuckets(_ context.Context, filt
 		if dimension == logstore.RankingDimensionTeam {
 			id = row.teamID
 			name = row.teamID
+		}
+		if dimension == logstore.RankingDimensionVirtualKey {
+			id = "vk-" + row.userID
+			name = "VK " + row.userName
 		}
 		result.Buckets = append(result.Buckets, logstore.CostAllocationBucket{
 			DimensionID:   id,
@@ -171,11 +177,11 @@ func TestReportsCostSummaryStaysGatewayWide(t *testing.T) {
 		"summary is a gateway-wide rollup and must not carry a team filter")
 }
 
-// TestReportsCostByVKKeepsGatewayWideQuery pins the deliberate P0 scope
-// boundary: cost-by-vk still reads all team rankings and narrows in memory, so
-// its behavior is unchanged by the team-filter plumbing. When that endpoint is
-// reworked it should switch to forwarding teamIDs like cost-by-member does.
-func TestReportsCostByVKKeepsGatewayWideQuery(t *testing.T) {
+// TestReportsCostByVKScopesTeamAndReadsVKDimension pins the Phase 7 fix:
+// cost-by-vk must forward the team filter to the log query and read the real
+// virtual_key dimension, so the response contains this team's VK rows (not the
+// single team rollup row).
+func TestReportsCostByVKScopesTeamAndReadsVKDimension(t *testing.T) {
 	store := newTeamScopeStore()
 	h := &ReportsCostHandler{logStore: store}
 	ctx := newReportsCtx()
@@ -187,6 +193,13 @@ func TestReportsCostByVKKeepsGatewayWideQuery(t *testing.T) {
 	h.costByVK(ctx)
 
 	require.Equal(t, http.StatusOK, ctx.Response.StatusCode())
-	assert.Empty(t, store.gotFilters.TeamIDs,
-		"cost-by-vk still filters in memory; P0 must not change its query scope")
+	assert.Equal(t, []string{"team-A"}, store.gotFilters.TeamIDs,
+		"cost-by-vk must forward the team filter to the log query")
+	assert.Equal(t, logstore.RankingDimensionVirtualKey, store.gotDimension,
+		"cost-by-vk must read virtual-key rows")
+
+	ids := costByMemberIDs(t, ctx.Response.Body())
+	assert.Contains(t, ids, "vk-user-a", "team-A's VK rows must be listed")
+	assert.NotContains(t, ids, "vk-user-b", "other teams' VK rows must not leak")
+	assert.NotContains(t, ids, "vk-Unassigned", "team-less traffic must not be listed")
 }

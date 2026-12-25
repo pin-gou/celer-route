@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,38 +53,69 @@ func TestReportsCostSummaryRequiresWindow(t *testing.T) {
 	}
 }
 
-// TestReportsCostForecastRiskLevels exercises the risk-level cutoff path so
-// a future refactor of forecast thresholds stays honest.
-func TestReportsCostForecastRiskLevels(t *testing.T) {
-	cases := []struct {
-		cost float64
-		want string
-	}{
-		{0, "low"},
-		{999, "low"},
-		{1000, "medium"},
-		{10000, "high"},
+// TestReportsCostForecastDeprecated verifies Phase 7's degradation: the old
+// flat 1.4x forecast no longer reports a fake risk level and points at the
+// budget projection endpoint instead.
+func TestReportsCostForecastDeprecated(t *testing.T) {
+	h := &ReportsCostHandler{}
+	ctx := newReportsCtx()
+	ctx.Request.SetRequestURI("/api/reports/cost/forecast")
+	h.forecast(ctx)
+	if ctx.Response.StatusCode() != http.StatusOK {
+		t.Fatalf("status=%d, want 200", ctx.Response.StatusCode())
 	}
-	for _, c := range cases {
-		h := &ReportsCostHandler{}
-		ctx := newReportsCtx()
-		ctx.Request.SetRequestURI("/api/reports/cost/forecast")
-		// No log store → empty rows → forecast uses total = 0, but the risk
-		// thresholds still need to be exercised. We construct rows via a
-		// nil log store path, so the returned observed_total is always 0 and
-		// the risk is "low". This test only validates the cutoff function
-		// doesn't panic and returns valid JSON.
-		h.forecast(ctx)
-		if ctx.Response.StatusCode() != http.StatusOK {
-			t.Errorf("cost=%v status=%d, want 200", c.cost, ctx.Response.StatusCode())
-		}
-		var body map[string]any
-		if err := json.Unmarshal(ctx.Response.Body(), &body); err != nil {
-			t.Errorf("cost=%v invalid JSON: %v", c.cost, err)
-		}
-		if body["risk"] == "" {
-			t.Errorf("cost=%v missing risk field", c.cost)
-		}
+	var body map[string]any
+	if err := json.Unmarshal(ctx.Response.Body(), &body); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if body["risk"] != "unknown" {
+		t.Errorf("risk = %v, want unknown", body["risk"])
+	}
+	if deprecated, _ := body["deprecated"].(bool); !deprecated {
+		t.Errorf("deprecated = %v, want true", body["deprecated"])
+	}
+	if hasProjection, ok := body["has_projection"].(bool); !ok || hasProjection {
+		t.Errorf("has_projection = %v, want false", body["has_projection"])
+	}
+	note, _ := body["note"].(string)
+	if note == "" || !strings.Contains(note, "/api/governance/budgets/") {
+		t.Errorf("note = %q, want budget projection path", note)
+	}
+	if projected, ok := body["projected_total"].(float64); !ok || projected != 0 {
+		t.Errorf("projected_total = %v, want observed total echoed (0) instead of a 1.4x simulation", body["projected_total"])
+	}
+}
+
+func TestParseReportWindow_AliasCompatibility(t *testing.T) {
+	ctx := newReportsCtx()
+	ctx.QueryArgs().Set("start", "2026-08-01T00:00:00Z")
+	ctx.QueryArgs().Set("end", "2026-08-31T23:59:59Z")
+	start, end, ok := parseReportWindow(ctx)
+	if !ok {
+		t.Fatalf("alias window should parse")
+	}
+	if got := start.Format(time.RFC3339); got != "2026-08-01T00:00:00Z" {
+		t.Errorf("start = %s", got)
+	}
+	if got := end.Format(time.RFC3339); got != "2026-08-31T23:59:59Z" {
+		t.Errorf("end = %s", got)
+	}
+
+	// start_time/end_time win over aliases when both are supplied.
+	ctx = newReportsCtx()
+	ctx.QueryArgs().Set("start_time", "2026-09-01T00:00:00Z")
+	ctx.QueryArgs().Set("end_time", "2026-09-30T00:00:00Z")
+	ctx.QueryArgs().Set("start", "2026-08-01T00:00:00Z")
+	ctx.QueryArgs().Set("end", "2026-08-31T00:00:00Z")
+	start, end, ok = parseReportWindow(ctx)
+	if !ok {
+		t.Fatalf("primary window should parse")
+	}
+	if got := start.Format(time.RFC3339); got != "2026-09-01T00:00:00Z" {
+		t.Errorf("primary start must win, got %s", got)
+	}
+	if got := end.Format(time.RFC3339); got != "2026-09-30T00:00:00Z" {
+		t.Errorf("primary end must win, got %s", got)
 	}
 }
 
@@ -145,6 +177,7 @@ func TestRankingFromHistogram(t *testing.T) {
 		{logstore.DimensionApp, true},
 		{logstore.DimensionUserAgent, true},
 		{logstore.DimensionProvider, true},
+		{logstore.HistogramDimension("virtual_key_id"), true},
 		{logstore.HistogramDimension("nonsense"), false},
 	}
 	for _, c := range cases {
@@ -152,6 +185,12 @@ func TestRankingFromHistogram(t *testing.T) {
 		if ok != c.ok {
 			t.Errorf("dim=%q ok=%v, want %v", c.dim, ok, c.ok)
 		}
+	}
+	if got, _ := rankingFromHistogram(logstore.DimensionProvider); got != logstore.RankingDimensionProvider {
+		t.Errorf("provider ranking = %q, want %q (not app)", got, logstore.RankingDimensionProvider)
+	}
+	if got, _ := rankingFromHistogram(logstore.HistogramDimension("virtual_key_id")); got != logstore.RankingDimensionVirtualKey {
+		t.Errorf("virtual key ranking = %q, want %q", got, logstore.RankingDimensionVirtualKey)
 	}
 }
 

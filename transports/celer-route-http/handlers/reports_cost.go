@@ -95,7 +95,7 @@ func (h *ReportsCostHandler) summary(ctx *fasthttp.RequestCtx) {
 	dim := logstore.HistogramDimension(string(ctx.QueryArgs().Peek("dimension")))
 	rankingDim, ok := rankingFromHistogram(dim)
 	if !ok {
-		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("invalid dimension %q; want provider|team_id|customer_id|user_id|business_unit_id|app|user_agent", dim))
+		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("invalid dimension %q; want provider|team_id|customer_id|user_id|virtual_key_id|business_unit_id|app|user_agent", dim))
 		return
 	}
 	includeActual, _ := parseQueryBool(ctx, "include_actual")
@@ -131,7 +131,8 @@ func (h *ReportsCostHandler) trend(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	dim := logstore.HistogramDimension(string(ctx.QueryArgs().Peek("dimension")))
-	if !logstore.ValidHistogramDimensions[dim] {
+	rankingDim, ok := rankingDimFromHistogram(dim)
+	if !ok {
 		SendError(ctx, fasthttp.StatusBadRequest, "invalid dimension")
 		return
 	}
@@ -148,11 +149,6 @@ func (h *ReportsCostHandler) trend(ctx *fasthttp.RequestCtx) {
 			"series":        []any{},
 			"currency":      datasheet.PricingCurrency,
 		})
-		return
-	}
-	rankingDim, ok := rankingDimFromHistogram(dim)
-	if !ok {
-		SendError(ctx, fasthttp.StatusBadRequest, "invalid dimension")
 		return
 	}
 	filters := logstore.SearchFilters{StartTime: &start, EndTime: &end}
@@ -293,7 +289,7 @@ func (h *ReportsCostHandler) details(ctx *fasthttp.RequestCtx) {
 		if id != "" {
 			filters.UserIDs = []string{id}
 		}
-	case "virtual_key", "vk":
+	case "virtual_key", "virtual_key_id", "vk":
 		if id != "" {
 			filters.VirtualKeyIDs = []string{id}
 		}
@@ -341,6 +337,7 @@ func (h *ReportsCostHandler) details(ctx *fasthttp.RequestCtx) {
 	}
 
 	pricer := newCostPricer(h.store, ctx, end)
+	names := newCostNameResolver(h.store, ctx)
 	rows := make([]map[string]any, 0, len(result.Logs))
 	for i := range result.Logs {
 		log := result.Logs[i]
@@ -360,7 +357,7 @@ func (h *ReportsCostHandler) details(ctx *fasthttp.RequestCtx) {
 			"provider":          log.Provider,
 			"model":             log.Model,
 			"virtual_key_id":    strOrNil(log.VirtualKeyID),
-			"virtual_key_name":  strOrNil(log.VirtualKeyName),
+			"virtual_key_name":  names.virtualKey(log.VirtualKeyName, log.VirtualKeyID),
 			"status":            log.Status,
 			"prompt_tokens":     log.PromptTokens,
 			"completion_tokens": log.CompletionTokens,
@@ -372,7 +369,9 @@ func (h *ReportsCostHandler) details(ctx *fasthttp.RequestCtx) {
 			"cost_accuracy":     log.CostAccuracy,
 			"latency_ms":        float64OrNil(log.Latency),
 			"team_id":           strOrNil(log.TeamID),
+			"team_name":         names.team(log.TeamName, log.TeamID),
 			"user_id":           strOrNil(log.UserID),
+			"user_name":         names.user(log.UserName, log.UserID),
 			"customer_id":       strOrNil(log.CustomerID),
 		}
 		rows = append(rows, row)
@@ -404,20 +403,23 @@ func (h *ReportsCostHandler) forecast(ctx *fasthttp.RequestCtx) {
 	for _, r := range rows {
 		total += r.ActualCost
 	}
-	risk := "low"
-	if total > 1000 {
-		risk = "medium"
-	}
-	if total > 10000 {
-		risk = "high"
-	}
+	// This endpoint is a deprecated stub from Phase 4. It used to apply a flat
+	// 1.4× multiplier and report a fake low/medium/high risk level; that gave
+	// operators a second, unrelated projection next to the budget-snapshot
+	// forecast. Phase 7 degrades it explicitly and points callers at the real
+	// per-budget projection endpoint instead of inventing a number.
 	SendJSON(ctx, map[string]any{
-		"period":          map[string]any{"start": start, "end": end},
-		"observed_total":  total,
-		"projected_total": total * 1.4,
-		"risk":            risk,
-		"currency":        datasheet.PricingCurrency,
-		"note":            "Phase 4 forecast uses a flat 1.4× multiplier from observed spend; Phase 5 wires budget_snapshots",
+		"period":         map[string]any{"start": start, "end": end},
+		"observed_total": total,
+		// Keep projected_total in the wire shape for additive compatibility,
+		// but echo the observed total instead of inventing a 1.4× forecast.
+		"projected_total":     total,
+		"deprecated":          true,
+		"has_projection":      false,
+		"projection_endpoint": "/api/governance/budgets/{id}/projection",
+		"risk":                "unknown",
+		"currency":            datasheet.PricingCurrency,
+		"note":                "cost/forecast is deprecated and no longer simulates spend; use /api/governance/budgets/{id}/projection (or the budget-forecast report) for the snapshot-based projection and risk level",
 	})
 }
 
@@ -459,12 +461,22 @@ func (h *ReportsCostHandler) costByVK(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	priceMode := parsePriceMode(ctx)
-	rows := h.allocationRows(ctx, start, end, logstore.RankingDimensionTeam, nil, teamID, priceMode)
+	// Read real virtual-key buckets scoped to this team at query time. The
+	// old implementation read the gateway-wide team rollup and picked the
+	// single team row in memory, which returned the team itself instead of
+	// its virtual keys.
+	rows := h.allocationRows(ctx, start, end, logstore.RankingDimensionVirtualKey, []string{teamID}, teamID, priceMode)
+	names := newCostNameResolver(h.store, ctx)
 	out := make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
-		if r.ID == teamID {
-			out = append(out, allocationRowMap(r))
+		row := allocationRowMap(r)
+		if r.Name == "" {
+			vkID := r.ID
+			if name := names.virtualKey(nil, &vkID); name != nil {
+				row["name"] = name
+			}
 		}
+		out = append(out, row)
 	}
 	SendJSON(ctx, map[string]any{
 		"team_id":       teamID,
@@ -745,21 +757,125 @@ func trendBucketTimestamps(start, end time.Time, bucketSizeSeconds int64) []int6
 	return timestamps
 }
 
+// costAttributionStore is the optional slice of the config store used to turn
+// log attribution ids into readable names. ConfigStore implements it; test
+// fakes may not, in which case the resolver degrades to nil-safe no-ops.
+type costAttributionStore interface {
+	GetTeam(ctx context.Context, id string) (*tables.TableTeam, error)
+	GetUserByID(ctx context.Context, id string) (*tables.TableUser, error)
+	GetVirtualKey(ctx context.Context, id string) (*tables.TableVirtualKey, error)
+}
+
+// costNameResolver memoizes per-request name lookups for the distinct team /
+// user / virtual-key ids referenced by a cost details page.
+type costNameResolver struct {
+	store costAttributionStore
+	ctx   context.Context
+
+	teams    map[string]string
+	users    map[string]string
+	vks      map[string]string
+	teamSeen map[string]bool
+	userSeen map[string]bool
+	vkSeen   map[string]bool
+}
+
+func newCostNameResolver(store CostReportStore, ctx context.Context) *costNameResolver {
+	attr, ok := store.(costAttributionStore)
+	if !ok || attr == nil {
+		return nil
+	}
+	return &costNameResolver{
+		store:    attr,
+		ctx:      ctx,
+		teams:    make(map[string]string),
+		users:    make(map[string]string),
+		vks:      make(map[string]string),
+		teamSeen: make(map[string]bool),
+		userSeen: make(map[string]bool),
+		vkSeen:   make(map[string]bool),
+	}
+}
+
+func (r *costNameResolver) team(known, id *string) any {
+	if known != nil && strings.TrimSpace(*known) != "" {
+		return *known
+	}
+	if r == nil || id == nil || strings.TrimSpace(*id) == "" {
+		return nil
+	}
+	key := *id
+	if !r.teamSeen[key] {
+		r.teamSeen[key] = true
+		if row, err := r.store.GetTeam(r.ctx, key); err == nil && row != nil {
+			r.teams[key] = row.Name
+		}
+	}
+	return nilIfEmpty(r.teams[key])
+}
+
+func (r *costNameResolver) user(known, id *string) any {
+	if known != nil && strings.TrimSpace(*known) != "" {
+		return *known
+	}
+	if r == nil || id == nil || strings.TrimSpace(*id) == "" {
+		return nil
+	}
+	key := *id
+	if !r.userSeen[key] {
+		r.userSeen[key] = true
+		if row, err := r.store.GetUserByID(r.ctx, key); err == nil && row != nil {
+			name := row.DisplayName
+			if strings.TrimSpace(name) == "" {
+				name = row.Email
+			}
+			r.users[key] = name
+		}
+	}
+	return nilIfEmpty(r.users[key])
+}
+
+func (r *costNameResolver) virtualKey(known, id *string) any {
+	if known != nil && strings.TrimSpace(*known) != "" {
+		return *known
+	}
+	if r == nil || id == nil || strings.TrimSpace(*id) == "" {
+		return nil
+	}
+	key := *id
+	if !r.vkSeen[key] {
+		r.vkSeen[key] = true
+		if row, err := r.store.GetVirtualKey(r.ctx, key); err == nil && row != nil {
+			r.vks[key] = row.Name
+		}
+	}
+	return nilIfEmpty(r.vks[key])
+}
+
+func nilIfEmpty(s string) any {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	return s
+}
+
 // rankingFromHistogram maps the report-style histogram dimension string
 // ("team_id") to the underlying ranking dimension ("team") the log store
-// uses. Returns false when the dimension isn't supported.
+// uses. Returns false when the dimension isn't supported. Provider and
+// virtual-key dimensions map to their real grouping columns (never a
+// fallback to app).
 func rankingFromHistogram(dim logstore.HistogramDimension) (logstore.RankingDimension, bool) {
 	switch dim {
 	case logstore.DimensionProvider:
-		// Provider rankings aren't exposed; fall back to "app" so reports at
-		// least return non-team rows for the provider dimension.
-		return logstore.RankingDimensionApp, true
+		return logstore.RankingDimensionProvider, true
 	case logstore.DimensionTeam:
 		return logstore.RankingDimensionTeam, true
 	case logstore.DimensionCustomer:
 		return logstore.RankingDimensionCustomer, true
 	case logstore.DimensionUser:
 		return logstore.RankingDimensionUser, true
+	case logstore.HistogramDimension("virtual_key_id"), logstore.HistogramDimension("virtual_key"), logstore.HistogramDimension("vk"):
+		return logstore.RankingDimensionVirtualKey, true
 	case logstore.DimensionBusinessUnit:
 		return logstore.RankingDimensionBusinessUnit, true
 	case logstore.DimensionApp:
@@ -770,22 +886,26 @@ func rankingFromHistogram(dim logstore.HistogramDimension) (logstore.RankingDime
 	return "", false
 }
 
-// rankingDimFromHistogram maps histogram dimensions directly (including the
-// provider column) for readers that group by the histogram dimension itself.
+// rankingDimFromHistogram keeps the named helper for trend/readers that group
+// by the dimension itself; the mapping is identical to rankingFromHistogram.
 func rankingDimFromHistogram(dim logstore.HistogramDimension) (logstore.RankingDimension, bool) {
-	if dim == logstore.DimensionProvider {
-		return logstore.RankingDimensionProvider, true
-	}
 	return rankingFromHistogram(dim)
 }
 
-// parseReportWindow reads start_time / end_time from query params and falls
-// back to a 30-day window when both are missing. Returns false and writes a
-// 400 when either value is malformed.
+// parseReportWindow reads start_time / end_time from query params (with
+// additive start / end aliases) and falls back to a 30-day window when both
+// bounds are missing. start_time / end_time always win when both are present.
+// Returns false and writes a 400 when either value is malformed.
 func parseReportWindow(ctx *fasthttp.RequestCtx) (time.Time, time.Time, bool) {
 	now := time.Now().UTC()
-	start, hasStart := parseQueryTime(ctx, "start_time")
-	end, hasEnd := parseQueryTime(ctx, "end_time")
+	start, hasStart, valid := lookupQueryTime(ctx, "start_time", "start")
+	if !valid {
+		return time.Time{}, time.Time{}, false
+	}
+	end, hasEnd, valid := lookupQueryTime(ctx, "end_time", "end")
+	if !valid {
+		return time.Time{}, time.Time{}, false
+	}
 	switch {
 	case hasStart && hasEnd:
 		// both provided; keep them
@@ -802,6 +922,29 @@ func parseReportWindow(ctx *fasthttp.RequestCtx) (time.Time, time.Time, bool) {
 		return time.Time{}, time.Time{}, false
 	}
 	return start.UTC(), end.UTC(), true
+}
+
+// lookupQueryTime parses primary first, falling back to alias only when the
+// primary param is absent. A malformed supplied value writes a 400 and marks
+// the result invalid so callers stop instead of silently using a default.
+func lookupQueryTime(ctx *fasthttp.RequestCtx, primary, alias string) (time.Time, bool, bool) {
+	name := primary
+	raw := strings.TrimSpace(string(ctx.QueryArgs().Peek(name)))
+	if raw == "" {
+		name = alias
+		raw = strings.TrimSpace(string(ctx.QueryArgs().Peek(name)))
+	}
+	if raw == "" {
+		return time.Time{}, false, true
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t, true, true
+	}
+	if t, err := time.Parse("2006-01-02", raw); err == nil {
+		return t, true, true
+	}
+	SendError(ctx, fasthttp.StatusBadRequest, "invalid "+name+" (RFC3339 or YYYY-MM-DD expected)")
+	return time.Time{}, false, false
 }
 
 func parseQueryTime(ctx *fasthttp.RequestCtx, name string) (time.Time, bool) {

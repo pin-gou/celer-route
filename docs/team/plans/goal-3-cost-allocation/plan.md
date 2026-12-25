@@ -422,8 +422,8 @@
 
 ### Phase 7：统一时间窗口与成本分配维度/预测收口（P1 · R6/K4/R7/T3）
 
-- [ ] 7.1 **red before green**：后端测试覆盖 `parseReportWindow` 兼容 `start`/`end` 别名且 `start_time`/`end_time` 优先；cost summary 支持 `virtual_key_id` 维度（返回 VK 行而非 400）、`provider` 维度使用真实 provider 排行（非 app）、`include_actual=true` 正确输出 `cost_actual`/`delta`；`cost-by-vk` 按 team 过滤返回真实 VK 行内容；`cost/details` 含 `cost_standard`/`cost_actual`/`cost_accuracy` 与可读归属；`cost/forecast` 不再默认 `low`/误导性风险（deprecated + risk unknown 或等价降级）；先确认失败原因
-- [ ] 7.2 `transports/celer-route-http/handlers/reports_cost.go`：
+- [x] 7.1 **red before green**：后端测试覆盖 `parseReportWindow` 兼容 `start`/`end` 别名且 `start_time`/`end_time` 优先；cost summary 支持 `virtual_key_id` 维度（返回 VK 行而非 400）、`provider` 维度使用真实 provider 排行（非 app）、`include_actual=true` 正确输出 `cost_actual`/`delta`；`cost-by-vk` 按 team 过滤返回真实 VK 行内容；`cost/details` 含 `cost_standard`/`cost_actual`/`cost_accuracy` 与可读归属；`cost/forecast` 不再默认 `low`/误导性风险（deprecated + risk unknown 或等价降级）；先确认失败原因
+- [x] 7.2 `transports/celer-route-http/handlers/reports_cost.go`：
   - `parseReportWindow` 兼容 `start`/`end` 别名（`start_time`/`end_time` 优先），统一所有报表 handler 与导出；
   - `rankingFromHistogram` 支持 virtual_key → `RankingDimensionVirtualKey`；provider 维度改用 `GetProviderRankings`（真实 provider 排行，不再映射 app），同步调整 logstore 接口依赖/fake；
   - `dimensionTotals` 接入 Phase 1 标准账单字段；summary/rows 同时返回 `cost_standard`/`cost_billed`/`cost_actual`/`delta` 规则与 team 行清理；`include_actual=true` 不再用空 `cost_actual` 生成伪亏损；
@@ -431,9 +431,9 @@
   - `cost/details` 增加 `cost_standard`、`cost_actual`、`cost_accuracy`（`log.CostAccuracy`）与可读归属（复用 configstore 批量解析 team/user/VK 名称，nil 安全）；
   - `cost/forecast` 降级：标记 `deprecated: true`、`risk: "unknown"`（或明确无预测），note 指向 `/api/governance/budgets/{id}/projection`；不新增第二套预测体系
   - 保持既有路由与字段 additive
-- [ ] 7.3 共享时间窗口 UI：新增共享日期范围控件（放 `ui/components/reports/` 或复用现有组件），支持「最近 30 天 / 本月（UTC）/ 自定义」并通过 nuqs 写入 query params，展示 UTC/本地时区说明；接入 `cost`、`gateway-delta`、`cache-savings` 页面；`reportsApi.ts` 所有报表参数统一发送 `start_time`/`end_time`；团队成员用量/成员门户注明当前窗口口径（如 UTC 自然月）；`idle-keys` 阈值输入加 debounce（为 Phase 9 分页做前置）；保留现有 testid
-- [ ] 7.4 `ui/app/workspace/reports/cost/views/costView.tsx`：读取显式 `cost_standard/cost_billed/cost_actual/delta` 并明示当前 `price_mode`/`pricing_as_of` 与窗口口径；维度选项修复为可用维度（team/user/virtual_key/provider/app 等，移除/修正必 400 项）；移除 1.4× forecast 风险卡片或改为指向 budget-forecast 的链接/降级提示（不再默认为 low）；Top 行可点击跳转团队详情/VK/模型等对应筛选（T3，按维度生成链接）；展示错误信息友好本地化；保留 `cost-report-*` testid，新增窗口/口径/跳转 testid
-- [ ] 7.5 i18n en/zh-CN（窗口预设/时区说明/维度名/口径说明/预测降级/成本列名/跳转提示），更新/新增 vitest（costView 字段/维度/窗口/降级/跳转、共享 window picker、gateway-delta/cache-savings 窗口参数断言）
+- [x] 7.3 共享时间窗口 UI：新增共享日期范围控件（放 `ui/components/reports/` 或复用现有组件），支持「最近 30 天 / 本月（UTC）/ 自定义」并通过 nuqs 写入 query params，展示 UTC/本地时区说明；接入 `cost`、`gateway-delta`、`cache-savings` 页面；`reportsApi.ts` 所有报表参数统一发送 `start_time`/`end_time`；团队成员用量/成员门户注明当前窗口口径（如 UTC 自然月）；`idle-keys` 阈值输入加 debounce（为 Phase 9 分页做前置）；保留现有 testid
+- [x] 7.4 `ui/app/workspace/reports/cost/views/costView.tsx`：读取显式 `cost_standard/cost_billed/cost_actual/delta` 并明示当前 `price_mode`/`pricing_as_of` 与窗口口径；维度选项修复为可用维度（team/user/virtual_key/provider/app 等，移除/修正必 400 项）；移除 1.4× forecast 风险卡片或改为指向 budget-forecast 的链接/降级提示（不再默认为 low）；Top 行可点击跳转团队详情/VK/模型等对应筛选（T3，按维度生成链接）；展示错误信息友好本地化；保留 `cost-report-*` testid，新增窗口/口径/跳转 testid
+- [x] 7.5 i18n en/zh-CN（窗口预设/时区说明/维度名/口径说明/预测降级/成本列名/跳转提示），更新/新增 vitest（costView 字段/维度/窗口/降级/跳转、共享 window picker、gateway-delta/cache-savings 窗口参数断言）
 
 **涉及文件**：
 - `transports/celer-route-http/handlers/reports_cost.go`、`reports_gateway_delta.go`（窗口/导出参数复用，如需小改）、`reports_cache.go`（如需窗口小改）

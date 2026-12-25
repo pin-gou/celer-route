@@ -20,6 +20,9 @@ import (
 type fakeCostReportStore struct {
 	prices   []*tables.TableStandardPrice
 	profiles map[string]*tables.TableTeamPricingProfile
+	teams    map[string]*tables.TableTeam
+	users    map[string]*tables.TableUser
+	vks      map[string]*tables.TableVirtualKey
 
 	priceCalls   []fakePriceCall
 	profileCalls []string
@@ -51,6 +54,27 @@ func (s *fakeCostReportStore) GetActiveStandardPrice(_ context.Context, provider
 func (s *fakeCostReportStore) GetTeamPricingProfile(_ context.Context, teamID string) (*tables.TableTeamPricingProfile, error) {
 	s.profileCalls = append(s.profileCalls, teamID)
 	return s.profiles[teamID], nil
+}
+
+func (s *fakeCostReportStore) GetTeam(_ context.Context, id string) (*tables.TableTeam, error) {
+	if s.teams == nil {
+		return nil, nil
+	}
+	return s.teams[id], nil
+}
+
+func (s *fakeCostReportStore) GetUserByID(_ context.Context, id string) (*tables.TableUser, error) {
+	if s.users == nil {
+		return nil, nil
+	}
+	return s.users[id], nil
+}
+
+func (s *fakeCostReportStore) GetVirtualKey(_ context.Context, id string) (*tables.TableVirtualKey, error) {
+	if s.vks == nil {
+		return nil, nil
+	}
+	return s.vks[id], nil
 }
 
 // fakeCostLogStore implements the cost-report log store methods used by
@@ -354,7 +378,7 @@ func TestReportsCostByMemberAppliesTeamProfile(t *testing.T) {
 	assert.NotContains(t, row, "cost_actual")
 }
 
-func TestReportsCostByVKAppliesTeamProfileWithoutTeamFilter(t *testing.T) {
+func TestReportsCostByVKAppliesTeamProfileAndTeamFilter(t *testing.T) {
 	store := &fakeCostReportStore{
 		prices: []*tables.TableStandardPrice{standardPriceRow("openai", "gpt-4o", 10, 20)},
 		profiles: map[string]*tables.TableTeamPricingProfile{
@@ -362,10 +386,12 @@ func TestReportsCostByVKAppliesTeamProfileWithoutTeamFilter(t *testing.T) {
 		},
 	}
 	ls := &fakeCostLogStore{buckets: []logstore.CostAllocationBucket{
-		{DimensionID: "team-A", DimensionName: "Team A", Provider: "openai", Model: "gpt-4o",
+		{DimensionID: "vk-a1", DimensionName: "Key A1", Provider: "openai", Model: "gpt-4o",
 			Requests: 1, PromptTokens: 1000, CompletionTokens: 500, TotalTokens: 1500, ActualCost: 5},
-		{DimensionID: "team-B", DimensionName: "Team B", Provider: "openai", Model: "gpt-4o",
+		{DimensionID: "vk-a2", DimensionName: "Key A2", Provider: "openai", Model: "gpt-4o",
 			Requests: 1, PromptTokens: 1000, CompletionTokens: 500, TotalTokens: 1500, ActualCost: 1},
+		{DimensionID: "vk-b1", DimensionName: "Key B1", Provider: "openai", Model: "gpt-4o",
+			Requests: 1, PromptTokens: 1000, CompletionTokens: 500, TotalTokens: 1500, ActualCost: 2},
 	}}
 	h := &ReportsCostHandler{store: store, logStore: ls}
 	ctx := newReportsCtx()
@@ -376,14 +402,21 @@ func TestReportsCostByVKAppliesTeamProfileWithoutTeamFilter(t *testing.T) {
 	h.costByVK(ctx)
 
 	require.Equal(t, http.StatusOK, ctx.Response.StatusCode())
-	assert.Empty(t, ls.gotFilters.TeamIDs, "cost-by-vk keeps the gateway-wide query")
+	assert.Equal(t, []string{"team-A"}, ls.gotFilters.TeamIDs, "cost-by-vk must filter by team at query time")
+	assert.Equal(t, logstore.RankingDimensionVirtualKey, ls.gotDimension, "cost-by-vk must read the VK dimension")
 	body := decodeCostReportBody(t, ctx.Response.Body())
 	rows := body["rows"].([]any)
-	require.Len(t, rows, 1)
-	row := rows[0].(map[string]any)
-	assert.Equal(t, "team-A", row["id"])
-	assert.InDelta(t, 0.03, row["cost_standard"], 1e-9)
-	assert.InDelta(t, 0.03, row["cost_billed"], 1e-9)
+	require.Len(t, rows, 3)
+	byID := map[string]map[string]any{}
+	for _, raw := range rows {
+		row := raw.(map[string]any)
+		byID[row["id"].(string)] = row
+	}
+	rowA1 := byID["vk-a1"]
+	require.NotNil(t, rowA1)
+	assert.InDelta(t, 0.03, rowA1["cost_standard"], 1e-9)
+	assert.InDelta(t, 0.03, rowA1["cost_billed"], 1e-9)
+	assert.NotContains(t, rowA1, "cost_actual")
 }
 
 func TestReportsCostDetailsAppliesLogTeamProfile(t *testing.T) {

@@ -1,7 +1,9 @@
+import { ReportWindowPicker, useReportWindow } from "@/components/reports/reportWindowPicker";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { getErrorMessage, useGetCacheSavingsQuery } from "@/lib/store";
 import { formatUSDSummary } from "@/lib/utils/currency";
 import { CalendarClock, Coins, Database, Percent, RefreshCw, TrendingUp } from "lucide-react";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
 function formatNumber(n: number | undefined): string {
@@ -33,7 +35,12 @@ const dateFormatter = new Intl.DateTimeFormat(undefined, {
 // when the semantic cache plugin isn't loaded.
 export default function CacheSavingsView() {
 	const { t } = useTranslation("reports");
-	const { data, isLoading, isError, error, refetch, isFetching } = useGetCacheSavingsQuery();
+	const windowState = useReportWindow();
+	const queryParams = useMemo(
+		() => ({ start: windowState.startTime, end: windowState.endTime }),
+		[windowState.startTime, windowState.endTime],
+	);
+	const { data, isLoading, isError, error, refetch, isFetching } = useGetCacheSavingsQuery(queryParams);
 
 	return (
 		<div className="mx-auto max-w-5xl space-y-6 p-8" data-testid="cache-savings">
@@ -55,6 +62,8 @@ export default function CacheSavingsView() {
 					{t("refresh")}
 				</button>
 			</header>
+
+			<ReportWindowPicker state={windowState} />
 
 			{isLoading && (
 				<div className="flex min-h-[20vh] items-center justify-center" data-testid="cache-savings-loading">

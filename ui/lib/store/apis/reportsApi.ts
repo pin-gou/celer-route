@@ -178,28 +178,60 @@ export interface GatewayDeltaParams {
 
 // ── Cost allocation ───────────────────────────────────────────────
 
+export type CostPriceMode = "standard" | "actual";
+
 export interface CostSummaryParams {
 	start?: string;
 	end?: string;
 	dimension?: string;
+	price_mode?: CostPriceMode;
+	include_actual?: boolean;
+}
+
+export interface CostSummaryRow {
+	id: string;
+	name?: string;
+	requests?: number;
+	tokens?: number;
+	cost?: number;
+	cost_standard?: number;
+	cost_billed?: number;
+	cost_actual?: number;
+	delta?: number;
+	share_pct?: number;
 }
 
 export interface CostSummaryResponse {
+	dimension: string;
 	period: { start: string; end: string };
+	price_mode?: CostPriceMode;
+	pricing_as_of?: string;
 	currency: string;
-	total: { cost?: number; cost_actual?: number; delta?: number };
-	rows: Array<{ id: string; name?: string; requests?: number; tokens?: number; cost?: number; cost_actual?: number; delta?: number }>;
+	total: {
+		cost?: number;
+		cost_standard?: number;
+		cost_billed?: number;
+		cost_actual?: number;
+		delta?: number;
+	};
+	rows: CostSummaryRow[];
+	note?: string;
 }
 
 export interface CostTrendParams {
 	start?: string;
 	end?: string;
 	dimension?: string;
+	price_mode?: CostPriceMode;
 }
 
 export interface CostTrendResponse {
 	dimension: string;
 	period: { start: string; end: string };
+	price_mode?: CostPriceMode;
+	pricing_as_of?: string;
+	cost_standard?: number;
+	cost_billed?: number;
 	series: unknown;
 	currency: string;
 }
@@ -209,6 +241,7 @@ export interface CostDetailsParams {
 	end?: string;
 	dimension?: string;
 	dimension_id?: string;
+	price_mode?: CostPriceMode;
 	limit?: number;
 	offset?: number;
 }
@@ -217,6 +250,9 @@ export interface CostDetailsResponse {
 	dimension: string;
 	dimension_id: string;
 	period: { start: string; end: string };
+	price_mode?: CostPriceMode;
+	pricing_as_of?: string;
+	currency?: string;
 	page: {
 		rows: Array<Record<string, unknown>>;
 		total: number;
@@ -228,9 +264,13 @@ export interface CostDetailsResponse {
 export interface CostForecastResponse {
 	period: { start: string; end: string };
 	observed_total: number;
-	projected_total: number;
+	deprecated?: boolean;
+	has_projection?: boolean;
+	projection_endpoint?: string;
+	projected_total?: number;
 	risk: string;
 	currency: string;
+	note?: string;
 }
 
 export interface CostByMemberResponse {
@@ -607,9 +647,11 @@ export const reportsApi = baseApi.injectEndpoints({
 		getCostSummary: builder.query<CostSummaryResponse, CostSummaryParams | void>({
 			query: (params) => {
 				const out: Record<string, string> = {};
-				if (params?.start) out.start = params.start;
-				if (params?.end) out.end = params.end;
+				if (params?.start) out.start_time = params.start;
+				if (params?.end) out.end_time = params.end;
 				if (params?.dimension) out.dimension = params.dimension;
+				if (params?.price_mode) out.price_mode = params.price_mode;
+				if (params?.include_actual) out.include_actual = "true";
 				return { url: "/reports/cost/summary", params: out };
 			},
 			providesTags: ["GatewayDelta"],
@@ -618,9 +660,10 @@ export const reportsApi = baseApi.injectEndpoints({
 		getCostTrend: builder.query<CostTrendResponse, CostTrendParams | void>({
 			query: (params) => {
 				const out: Record<string, string> = {};
-				if (params?.start) out.start = params.start;
-				if (params?.end) out.end = params.end;
+				if (params?.start) out.start_time = params.start;
+				if (params?.end) out.end_time = params.end;
 				if (params?.dimension) out.dimension = params.dimension;
+				if (params?.price_mode) out.price_mode = params.price_mode;
 				return { url: "/reports/cost/trend", params: out };
 			},
 			providesTags: ["GatewayDelta"],
@@ -629,10 +672,11 @@ export const reportsApi = baseApi.injectEndpoints({
 		getCostDetails: builder.query<CostDetailsResponse, CostDetailsParams | void>({
 			query: (params) => {
 				const out: Record<string, string | number> = {};
-				if (params?.start) out.start = params.start;
-				if (params?.end) out.end = params.end;
+				if (params?.start) out.start_time = params.start;
+				if (params?.end) out.end_time = params.end;
 				if (params?.dimension) out.dimension = params.dimension;
 				if (params?.dimension_id) out.dimension_id = params.dimension_id;
+				if (params?.price_mode) out.price_mode = params.price_mode;
 				if (params?.limit) out.limit = params.limit;
 				if (params?.offset) out.offset = params.offset;
 				return { url: "/reports/cost/details", params: out };
@@ -643,8 +687,8 @@ export const reportsApi = baseApi.injectEndpoints({
 		getCostForecast: builder.query<CostForecastResponse, CostSummaryParams | void>({
 			query: (params) => {
 				const out: Record<string, string> = {};
-				if (params?.start) out.start = params.start;
-				if (params?.end) out.end = params.end;
+				if (params?.start) out.start_time = params.start;
+				if (params?.end) out.end_time = params.end;
 				return { url: "/reports/cost/forecast", params: out };
 			},
 			providesTags: ["GatewayDelta"],
@@ -677,8 +721,8 @@ export const reportsApi = baseApi.injectEndpoints({
 		getCacheSavings: builder.query<CacheSavingsResponse, CacheSavingsParams | void>({
 			query: (params) => {
 				const out: Record<string, string> = {};
-				if (params?.start) out.start = params.start;
-				if (params?.end) out.end = params.end;
+				if (params?.start) out.start_time = params.start;
+				if (params?.end) out.end_time = params.end;
 				return { url: "/reports/cache/savings", params: out };
 			},
 			providesTags: ["GatewayDelta"],

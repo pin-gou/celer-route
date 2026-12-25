@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 //
-// Phase 3 (K1) — gateway-delta must send canonical accuracy values, render
-// the canonical response, and export with start_time/end_time.
+// Phase 3 (K1) + Phase 7 — gateway-delta must send canonical accuracy values,
+// render the canonical response, forward window start_time/end_time, and
+// export with start_time/end_time.
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayDeltaResponse } from "@/lib/store/apis/reportsApi";
@@ -9,6 +10,7 @@ import type { GatewayDeltaResponse } from "@/lib/store/apis/reportsApi";
 const mocks = vi.hoisted(() => ({
 	queryParams: undefined as unknown,
 	data: undefined as GatewayDeltaResponse | undefined,
+	windowState: { window: "30d", start_time: "", end_time: "" },
 }));
 
 vi.mock("@/lib/store", () => ({
@@ -18,6 +20,14 @@ vi.mock("@/lib/store", () => ({
 	},
 	getErrorMessage: (e: unknown) => String(e),
 }));
+
+vi.mock("nuqs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("nuqs")>();
+	return {
+		...actual,
+		useQueryStates: () => [mocks.windowState, vi.fn()],
+	};
+});
 
 vi.mock("@tanstack/react-router", () => ({
 	Link: ({ children, ...props }: { children?: React.ReactNode }) => <a {...props}>{children}</a>,
@@ -64,6 +74,7 @@ describe("GatewayDeltaView contract (K1)", () => {
 	beforeEach(() => {
 		mocks.queryParams = undefined;
 		mocks.data = sampleResponse;
+		mocks.windowState = { window: "30d", start_time: "", end_time: "" };
 		vi.restoreAllMocks();
 	});
 
@@ -74,8 +85,20 @@ describe("GatewayDeltaView contract (K1)", () => {
 		expect(screen.queryByText("loadFailed")).toBeNull();
 		expect(screen.getByTestId("gateway-delta-total")).toBeTruthy();
 		expect(screen.getByTestId("gateway-delta-row-openai")).toBeTruthy();
+		expect(screen.getByTestId("report-window-picker")).toBeTruthy();
 		const coveragePct = screen.getByTestId("gateway-delta-coverage-pct");
 		expect(coveragePct.textContent).toContain("42.5%");
+	});
+
+	it("forwards custom window bounds as start_time/end_time parameters", () => {
+		mocks.windowState = { window: "custom", start_time: "2026-09-01", end_time: "2026-09-30" };
+		render(<GatewayDeltaView />);
+
+		expect(mocks.queryParams).toMatchObject({
+			accuracy: "all",
+			start: "2026-09-01T00:00:00Z",
+			end: "2026-09-30T23:59:59Z",
+		});
 	});
 
 	it("exports with start_time/end_time and canonical accuracy", () => {

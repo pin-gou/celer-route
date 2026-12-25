@@ -1,10 +1,12 @@
+import { ReportWindowPicker, useReportWindow } from "@/components/reports/reportWindowPicker";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { getErrorMessage, useGetCostForecastQuery, useGetCostSummaryQuery } from "@/lib/store";
+import { getErrorMessage, useGetCostSummaryQuery } from "@/lib/store";
+import type { CostPriceMode, CostSummaryRow } from "@/lib/store/apis/reportsApi";
 import { formatUSDSummary } from "@/lib/utils/currency";
-import { AlertTriangle, BarChart3, Coins, RefreshCw, TrendingDown, TrendingUp } from "lucide-react";
-import { useState } from "react";
+import { AlertTriangle, BarChart3, Coins, RefreshCw, TrendingDown } from "lucide-react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "@tanstack/react-router";
 
@@ -17,38 +19,118 @@ function formatCost(n: number | undefined): string {
 	return formatUSDSummary(n);
 }
 
-// /workspace/reports/cost — admin cost-allocation dashboard. Shows the
-// cost summary (totals + top dimensions), trend forecast, and a panel
-// explaining what's been implemented vs. what's deferred. The trend chart
-// reuses the buckets from /api/logs/histogram/cost/by-dimension when the
-// log store exposes them.
-// Dimension selector for the cost summary. The backend accepts
-// team | customer | user | virtual_key | app | user_agent (and
-// business_unit). The UI exposes the most useful three by default;
-// "app" is US8's entry point — slice spend by which backend-detected
-// client app produced the request (claude-cowork, codex, etc.).
+const utcDateFormatter = new Intl.DateTimeFormat("en-US", {
+	year: "numeric",
+	month: "short",
+	day: "2-digit",
+	hour: "2-digit",
+	minute: "2-digit",
+	timeZone: "UTC",
+	timeZoneName: "short",
+});
+
+function formatUtc(value: string | undefined | null): string {
+	if (!value) return "—";
+	const date = new Date(value);
+	if (Number.isNaN(date.getTime())) return value;
+	return utcDateFormatter.format(date);
+}
+
+// Dimension values match the log-store ranking dimensions the cost handler
+// exposes: team/user/virtual_key/provider/app (plus customer, business unit,
+// user agent via the same reader). Every option here is a real grouping — no
+// dimension is silently remapped onto another column.
 const COST_DIMENSIONS: Array<{ value: string; labelKey: string }> = [
 	{ value: "team_id", labelKey: "dimTeam" },
 	{ value: "user_id", labelKey: "dimUser" },
 	{ value: "virtual_key_id", labelKey: "dimVK" },
-	{ value: "app", labelKey: "dimApp" },
 	{ value: "provider", labelKey: "dimProvider" },
+	{ value: "app", labelKey: "dimApp" },
 ];
+
+function friendlyCostError(error: unknown, t: (key: string) => string): string {
+	const raw = getErrorMessage(error);
+	const lower = raw.toLowerCase();
+	if (lower.includes("invalid dimension")) return t("cost.errors.invalidDimension");
+	if (lower.includes("start_time") || lower.includes("end_time") || lower.includes("must be before")) {
+		return t("cost.errors.invalidWindow");
+	}
+	return t("cost.errors.loadFailed");
+}
+
+function CostRowLink({ dimension, id, children }: { dimension: string; id: string; children: React.ReactNode }) {
+	const className = "flex flex-1 items-center justify-between gap-2 border-b py-2 text-sm transition-colors hover:bg-muted/40";
+	switch (dimension) {
+		case "team_id":
+			return (
+				<Link
+					to="/workspace/governance/teams/$teamId"
+					params={{ teamId: id }}
+					className={className}
+					data-testid={`cost-report-row-link-${id}`}
+				>
+					{children}
+				</Link>
+			);
+		case "user_id":
+			return (
+				<Link
+					to="/workspace/governance/users/$userId"
+					params={{ userId: id }}
+					className={className}
+					data-testid={`cost-report-row-link-${id}`}
+				>
+					{children}
+				</Link>
+			);
+		case "virtual_key_id":
+			return (
+				<Link to="/workspace/config/api-keys" search={{ selected_vk: id }} className={className} data-testid={`cost-report-row-link-${id}`}>
+					{children}
+				</Link>
+			);
+		case "provider":
+			return (
+				<Link to="/workspace/logs" search={{ providers: [id] }} className={className} data-testid={`cost-report-row-link-${id}`}>
+					{children}
+				</Link>
+			);
+		case "app":
+			return (
+				<Link to="/workspace/logs" search={{ apps: [id] }} className={className} data-testid={`cost-report-row-link-${id}`}>
+					{children}
+				</Link>
+			);
+		default:
+			return <div className={className}>{children}</div>;
+	}
+}
 
 export default function CostView() {
 	const { t } = useTranslation("reports");
 	const [dimension, setDimension] = useState("team_id");
-	const { data, isLoading, isError, error, refetch, isFetching } = useGetCostSummaryQuery({ dimension });
-	const forecast = useGetCostForecastQuery({ dimension });
+	const [priceMode, setPriceMode] = useState<CostPriceMode>("standard");
+	const windowState = useReportWindow();
+
+	const queryParams = useMemo(
+		() => ({
+			dimension,
+			price_mode: priceMode,
+			include_actual: true,
+			start: windowState.startTime,
+			end: windowState.endTime,
+		}),
+		[dimension, priceMode, windowState.startTime, windowState.endTime],
+	);
+
+	const { data, isLoading, isError, error, refetch, isFetching } = useGetCostSummaryQuery(queryParams);
 
 	const total = data?.total;
-	const risk = forecast.data?.risk ?? "low";
-
-	const riskColor = risk === "high" ? "text-red-600" : risk === "medium" ? "text-yellow-600" : "text-green-600";
+	const riskColor = "text-muted-foreground";
 
 	return (
 		<div className="mx-auto max-w-5xl space-y-6 p-8" data-testid="cost-report">
-			<header className="flex flex-wrap items-end justify-between gap-3">
+			<header className="flex flex-wrap items-start justify-between gap-3">
 				<div>
 					<h1 className="text-foreground flex items-center gap-2 text-2xl font-semibold" data-testid="cost-report-title">
 						<Coins className="h-6 w-6" />
@@ -56,7 +138,7 @@ export default function CostView() {
 					</h1>
 					<p className="text-muted-foreground mt-1 text-sm">{t("cost.subtitle")}</p>
 				</div>
-				<div className="flex items-center gap-2">
+				<div className="flex flex-wrap items-center gap-2">
 					<Select value={dimension} onValueChange={setDimension}>
 						<SelectTrigger className="w-44" data-testid="cost-report-dimension">
 							<SelectValue />
@@ -67,6 +149,15 @@ export default function CostView() {
 									{t(`cost.${d.labelKey}`)}
 								</SelectItem>
 							))}
+						</SelectContent>
+					</Select>
+					<Select value={priceMode} onValueChange={(v) => setPriceMode(v as CostPriceMode)}>
+						<SelectTrigger className="w-40" data-testid="cost-report-price-mode">
+							<SelectValue />
+						</SelectTrigger>
+						<SelectContent>
+							<SelectItem value="standard">{t("cost.priceMode_standard")}</SelectItem>
+							<SelectItem value="actual">{t("cost.priceMode_actual")}</SelectItem>
 						</SelectContent>
 					</Select>
 					<button
@@ -81,6 +172,8 @@ export default function CostView() {
 				</div>
 			</header>
 
+			<ReportWindowPicker state={windowState} />
+
 			{isLoading && (
 				<div className="flex min-h-[20vh] items-center justify-center" data-testid="cost-report-loading">
 					<RefreshCw className="text-muted-foreground h-6 w-6 animate-spin" />
@@ -91,7 +184,7 @@ export default function CostView() {
 				<Card>
 					<CardContent className="py-6">
 						<p className="text-destructive text-sm" data-testid="cost-report-error">
-							{getErrorMessage(error)}
+							{friendlyCostError(error, t)}
 						</p>
 					</CardContent>
 				</Card>
@@ -99,7 +192,16 @@ export default function CostView() {
 
 			{!isLoading && !isError && (
 				<>
-					<div className="grid grid-cols-1 gap-4 sm:grid-cols-3" data-testid="cost-report-grid">
+					<div className="text-muted-foreground flex flex-wrap gap-3 text-xs" data-testid="cost-report-meta">
+						<span data-testid="cost-report-window">
+							{t("cost.windowMeta", { start: formatUtc(data?.period?.start), end: formatUtc(data?.period?.end) })}
+						</span>
+						<span data-testid="cost-report-price-mode-value">{t(`cost.priceMode_${data?.price_mode ?? priceMode}`)}</span>
+						<span data-testid="cost-report-pricing-as-of">{t("cost.pricingAsOf", { at: formatUtc(data?.pricing_as_of) })}</span>
+						<span data-testid="cost-report-currency">{data?.currency ?? "USD"}</span>
+					</div>
+
+					<div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4" data-testid="cost-report-grid">
 						<Card>
 							<CardHeader className="pb-2">
 								<CardDescription className="flex items-center gap-1.5 text-xs">
@@ -109,7 +211,7 @@ export default function CostView() {
 							</CardHeader>
 							<CardContent>
 								<p className="text-2xl font-semibold" data-testid="cost-report-total">
-									{formatCost(total?.cost)}
+									{formatCost(total?.cost_actual ?? total?.cost)}
 								</p>
 								<p className="text-muted-foreground mt-1 text-xs">{data?.currency ?? "USD"}</p>
 							</CardContent>
@@ -118,25 +220,30 @@ export default function CostView() {
 						<Card>
 							<CardHeader className="pb-2">
 								<CardDescription className="flex items-center gap-1.5 text-xs">
-									<TrendingUp className="h-3.5 w-3.5" />
-									{t("cost.projectedTotal")}
+									<Coins className="h-3.5 w-3.5" />
+									{t("cost.standardTotal")}
 								</CardDescription>
 							</CardHeader>
 							<CardContent>
-								<p className="text-2xl font-semibold" data-testid="cost-report-forecast">
-									{formatCost(forecast.data?.projected_total)}
+								<p className="text-2xl font-semibold" data-testid="cost-report-standard">
+									{formatCost(total?.cost_standard)}
 								</p>
-								<p className={`mt-1 text-xs ${riskColor}`} data-testid="cost-report-risk">
-									{t(`cost.risk.${risk}`)}
+								<p className="text-muted-foreground mt-1 text-xs">{t("cost.standardHint")}</p>
+							</CardContent>
+						</Card>
+
+						<Card>
+							<CardHeader className="pb-2">
+								<CardDescription className="flex items-center gap-1.5 text-xs">
+									<Coins className="h-3.5 w-3.5" />
+									{t("cost.billedTotal")}
+								</CardDescription>
+							</CardHeader>
+							<CardContent>
+								<p className="text-2xl font-semibold" data-testid="cost-report-billed">
+									{formatCost(total?.cost_billed)}
 								</p>
-								<Link
-									to="/workspace/reports/budget-forecast"
-									className="mt-2 inline-flex items-center gap-1 text-xs text-blue-600 hover:underline dark:text-blue-400"
-									data-testid="cost-report-forecast-link"
-								>
-									<TrendingDown className="h-3 w-3" />
-									{t("cost.budgetForecastLink")}
-								</Link>
+								<p className="text-muted-foreground mt-1 text-xs">{t("cost.billedHint")}</p>
 							</CardContent>
 						</Card>
 
@@ -144,17 +251,44 @@ export default function CostView() {
 							<CardHeader className="pb-2">
 								<CardDescription className="flex items-center gap-1.5 text-xs">
 									<BarChart3 className="h-3.5 w-3.5" />
-									{t("cost.dimensions")}
+									{t("cost.deltaTotal")}
 								</CardDescription>
 							</CardHeader>
 							<CardContent>
-								<p className="text-2xl font-semibold" data-testid="cost-report-rows-count">
-									{formatNumber(data?.rows.length)}
+								<p className="text-2xl font-semibold" data-testid="cost-report-delta">
+									{formatCost(total?.delta)}
 								</p>
-								<p className="text-muted-foreground mt-1 text-xs">{t("cost.dimensionsHint")}</p>
+								<p className="text-muted-foreground mt-1 text-xs" data-testid="cost-report-rows-count">
+									{t("cost.rowsCount", { count: formatNumber(data?.rows.length) })}
+								</p>
 							</CardContent>
 						</Card>
 					</div>
+
+					<Card>
+						<CardHeader className="pb-2">
+							<CardTitle className="flex items-center gap-2 text-base">
+								<TrendingDown className="h-4 w-4" />
+								{t("cost.forecastTitle")}
+							</CardTitle>
+						</CardHeader>
+						<CardContent className="space-y-2">
+							<p className="text-sm" data-testid="cost-report-forecast">
+								{t("cost.forecastDeprecated")}
+							</p>
+							<p className={`text-xs ${riskColor}`} data-testid="cost-report-risk">
+								{t("cost.risk.unknown")}
+							</p>
+							<Link
+								to="/workspace/reports/budget-forecast"
+								className="inline-flex items-center gap-1 text-xs text-blue-600 hover:underline dark:text-blue-400"
+								data-testid="cost-report-forecast-link"
+							>
+								<TrendingDown className="h-3 w-3" />
+								{t("cost.budgetForecastLink")}
+							</Link>
+						</CardContent>
+					</Card>
 
 					<Tabs defaultValue="rows">
 						<TabsList>
@@ -171,19 +305,35 @@ export default function CostView() {
 								<CardContent>
 									{data?.rows && data.rows.length > 0 ? (
 										<div className="space-y-2" data-testid="cost-report-rows">
-											{data.rows.slice(0, 50).map((row, i) => (
-												<div key={`${row.id}-${i}`} className="flex items-center justify-between gap-2 border-b py-2 text-sm">
-													<div className="min-w-0 flex-1">
-														<p className="truncate font-medium">{row.name ?? row.id}</p>
-														<p className="text-muted-foreground text-xs">{row.id}</p>
+											{data.rows.slice(0, 50).map((row: CostSummaryRow) => (
+												<CostRowLink key={row.id} dimension={dimension} id={row.id}>
+													<div className="flex flex-1 items-center justify-between gap-2" data-testid={`cost-report-row-${row.id}`}>
+														<div className="min-w-0 flex-1">
+															<p className="truncate font-medium">{row.name ?? row.id}</p>
+															<p className="text-muted-foreground text-xs">{row.id}</p>
+															{row.cost_standard !== undefined && (
+																<p className="text-muted-foreground text-xs" data-testid={`cost-report-row-costs-${row.id}`}>
+																	{t("cost.rowCosts", {
+																		standard: formatCost(row.cost_standard),
+																		actual: row.cost_actual !== undefined ? formatCost(row.cost_actual) : "—",
+																		delta: row.delta !== undefined ? formatCost(row.delta) : "—",
+																	})}
+																</p>
+															)}
+														</div>
+														<div className="text-right">
+															<p className="font-medium tabular-nums" data-testid={`cost-report-row-billed-${row.id}`}>
+																{formatCost(row.cost_billed ?? row.cost)}
+															</p>
+															<p className="text-muted-foreground text-xs">
+																{t("cost.rowMeta", {
+																	requests: formatNumber(row.requests),
+																	tokens: formatNumber(row.tokens),
+																})}
+															</p>
+														</div>
 													</div>
-													<div className="text-right">
-														<p className="font-medium tabular-nums">{formatCost(row.cost)}</p>
-														<p className="text-muted-foreground text-xs">
-															{formatNumber(row.requests)} req · {formatNumber(row.tokens)} tok
-														</p>
-													</div>
-												</div>
+												</CostRowLink>
 											))}
 										</div>
 									) : (

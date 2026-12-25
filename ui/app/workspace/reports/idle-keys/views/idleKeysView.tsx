@@ -1,6 +1,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { useDebouncedValue } from "@/hooks/useDebounce";
 import { getErrorMessage, useListIdleKeysQuery } from "@/lib/store";
 import { AlertCircle, CalendarClock, KeyRound, RefreshCw, Search } from "lucide-react";
 import { useState } from "react";
@@ -20,7 +21,8 @@ const dateFormatter = new Intl.DateTimeFormat(undefined, {
 // separate badge so brand-new unshared keys show up.
 export default function IdleKeysView() {
 	const { t } = useTranslation("reports");
-	const [idleDays, setIdleDays] = useState(30);
+	const [idleDaysInput, setIdleDays] = useState(30);
+	const idleDays = useDebouncedValue(idleDaysInput, 300) as number;
 	const [search, setSearch] = useState("");
 
 	const { data, isLoading, isError, error, refetch, isFetching } = useListIdleKeysQuery({ idle_days: idleDays });
@@ -66,12 +68,12 @@ export default function IdleKeysView() {
 							type="number"
 							min={1}
 							max={365}
-							value={idleDays}
+							value={idleDaysInput}
 							onChange={(e) => setIdleDays(Math.max(1, Math.min(365, Number(e.target.value) || 30)))}
 							className="w-24"
 							data-testid="idle-keys-threshold"
 						/>
-						<span className="text-muted-foreground text-sm">{t("idleKeys.daysLabel", { days: idleDays })}</span>
+						<span className="text-muted-foreground text-sm">{t("idleKeys.daysLabel", { days: idleDaysInput })}</span>
 					</div>
 					<div className="flex items-center gap-2">
 						<Search className="text-muted-foreground h-4 w-4" />

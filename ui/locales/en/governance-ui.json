@@ -597,6 +597,7 @@
 		"memberUsage": {
 			"title": "My usage",
 			"subtitle": "Current month's consumption across your virtual keys.",
+			"windowNote": "Window: current calendar month (UTC, from the 1st 00:00 UTC to now).",
 			"activeKeys": "Active keys",
 			"activeKeysHint": "Virtual keys currently issued to you and not expired.",
 			"totalCost": "Total cost",
@@ -844,6 +845,7 @@
 		"memberUsage": {
 			"title": "Member usage (this month)",
 			"description": "Requests, tokens and spend per member for the current calendar month.",
+			"windowNote": "Window: current calendar month (UTC, from the 1st 00:00 UTC to now).",
 			"colMember": "Member",
 			"colRequests": "Requests",
 			"colTokens": "Tokens",

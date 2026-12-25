@@ -1,3 +1,4 @@
+import { ReportWindowPicker, useReportWindow } from "@/components/reports/reportWindowPicker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -32,8 +33,12 @@ export default function GatewayDeltaView() {
 	const [dimension, setDimension] = useState<Dimension>("provider");
 	const [accuracy, setAccuracy] = useState("all");
 	const [offset, setOffset] = useState(0);
+	const windowState = useReportWindow();
 
-	const params = useMemo(() => ({ accuracy }), [accuracy]);
+	const params = useMemo(
+		() => ({ accuracy, start: windowState.startTime, end: windowState.endTime }),
+		[accuracy, windowState.startTime, windowState.endTime],
+	);
 
 	const { data, isLoading, error, isFetching } = useGetGatewayDeltaQuery(params);
 
@@ -79,6 +84,8 @@ export default function GatewayDeltaView() {
 					</Button>
 				</div>
 			</header>
+
+			<ReportWindowPicker state={windowState} />
 
 			{error ? (
 				<Card>

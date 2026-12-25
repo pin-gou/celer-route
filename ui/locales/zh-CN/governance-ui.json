@@ -597,6 +597,7 @@
 		"memberUsage": {
 			"title": "我的用量",
 			"subtitle": "查看您虚拟密钥的本月消耗情况。",
+			"windowNote": "统计窗口：当前自然月（UTC，自每月 1 日 00:00 UTC 至当前时刻）。",
 			"activeKeys": "有效密钥数",
 			"activeKeysHint": "当前分配给您且未过期的虚拟密钥数量。",
 			"totalCost": "总成本",
@@ -844,6 +845,7 @@
 		"memberUsage": {
 			"title": "成员用量（本月）",
 			"description": "本月各成员的请求数、词元数与花费。",
+			"windowNote": "统计窗口：当前自然月（UTC，自每月 1 日 00:00 UTC 至当前时刻）。",
 			"colMember": "成员",
 			"colRequests": "请求数",
 			"colTokens": "词元数",
