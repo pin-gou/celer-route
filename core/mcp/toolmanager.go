@@ -1019,7 +1019,16 @@ func (m *ToolsManager) triggerBackgroundReconnect(config *schemas.MCPClientConfi
 
 	result := make(chan error, 1)
 	go func() {
+		var reconnectErr error
+		defer func() {
+			if r := recover(); r != nil {
+				logMCPPanicValue(m.logger, "background reconnect client "+clientID+" ("+clientName+")", r)
+				reconnectErr = fmt.Errorf("background reconnect panicked for client %s: %v", clientName, r)
+			}
+			result <- reconnectErr
+		}()
 		refreshCtx, cancel := context.WithTimeout(context.Background(), MCPClientConnectionEstablishTimeout)
+		defer cancel()
 		bgCtx := schemas.NewBifrostContext(refreshCtx, schemas.NoDeadline)
 		if err := m.credStore.ForceRefresh(bgCtx, config); err != nil {
 			// Not fatal — connectToMCPClient's own credential resolution
@@ -1030,13 +1039,12 @@ func (m *ToolsManager) triggerBackgroundReconnect(config *schemas.MCPClientConfi
 		}
 		cancel()
 
-		reconnectErr := m.clientManager.ReconnectClient(clientID)
+		reconnectErr = m.clientManager.ReconnectClient(clientID)
 		if reconnectErr != nil {
 			m.logger.Debug("%s Background reconnect triggered by an upstream auth rejection did not complete for %s: %v", MCPLogPrefix, clientName, reconnectErr)
 		} else {
 			m.logger.Info("%s Background reconnect triggered by an upstream auth rejection succeeded for %s", MCPLogPrefix, clientName)
 		}
-		result <- reconnectErr
 	}()
 	return result
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +19,29 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/pin-gou/celer-route/core/schemas"
 )
+
+// recoverGoroutinePanic is deferred at the top of an MCP background goroutine:
+//
+//	defer recoverGoroutinePanic(logger, "label")
+//
+// It recovers any panic escaping the goroutine so a background component
+// failure cannot crash the whole gateway process, logging the panic value and
+// stack trace. It never re-panics.
+func recoverGoroutinePanic(logger schemas.Logger, label string) {
+	if r := recover(); r != nil {
+		logMCPPanicValue(logger, label, r)
+	}
+}
+
+// logMCPPanicValue is the shared error-log formatting for recovered MCP
+// goroutine panics. It prefers identifier-only labels (client/tool names or
+// IDs) and never re-panics when the logger is nil.
+func logMCPPanicValue(logger schemas.Logger, label string, panicValue any) {
+	if logger == nil {
+		logger = defaultLogger
+	}
+	logger.Error("%s goroutine panic in %s: %v\n%s", MCPLogPrefix, label, panicValue, debug.Stack())
+}
 
 // computeToolsHash returns a stable content hash of a tool map + name
 // mapping, used to gate the tools-change funnel (SetClientTools,

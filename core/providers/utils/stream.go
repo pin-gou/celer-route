@@ -2,9 +2,19 @@ package utils
 
 import (
 	"context"
+	"runtime/debug"
 
 	schemas "github.com/pin-gou/celer-route/core/schemas"
 )
+
+// recoverStreamGoroutinePanic recovers a panic escaping one of the stream
+// forwarding/drain goroutines, logging the panic value and stack trace. It
+// never re-panics; channel-closing defers registered before it still run.
+func recoverStreamGoroutinePanic(label string) {
+	if r := recover(); r != nil {
+		getLogger().Error("stream goroutine panic in %s: %v\n%s", label, r, debug.Stack())
+	}
+}
 
 // CheckFirstStreamChunkForError reads the first chunk from a streaming channel to detect
 // errors returned inside HTTP 200 SSE streams (e.g., providers that send rate limit
@@ -46,6 +56,7 @@ func CheckFirstStreamChunkForError(
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
+			defer recoverStreamGoroutinePanic("first-chunk drain")
 			for range stream {
 			}
 		}()
@@ -59,6 +70,7 @@ func CheckFirstStreamChunkForError(
 	go func() {
 		defer close(done)
 		defer close(wrapped)
+		defer recoverStreamGoroutinePanic("first-chunk forwarding")
 		for chunk := range stream {
 			select {
 			case wrapped <- chunk:

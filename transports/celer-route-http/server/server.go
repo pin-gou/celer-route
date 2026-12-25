@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -304,6 +305,21 @@ var logger schemas.Logger
 // SetLogger sets the logger for the server.
 func SetLogger(l schemas.Logger) {
 	logger = l
+}
+
+// recoverServerGoroutinePanic is deferred at the top of background goroutines
+// that must not crash the process on a panic. It recovers, logs the label and
+// a stack trace, and never re-panics; cleanup defers registered before it still
+// run. When the package logger is unset (some tests), it falls back to stderr.
+func recoverServerGoroutinePanic(label string) {
+	if r := recover(); r != nil {
+		l := logger
+		if l == nil {
+			fmt.Fprintf(os.Stderr, "server goroutine panic in %s: %v\n%s\n", label, r, debug.Stack())
+			return
+		}
+		l.Error("server goroutine panic in %s: %v\n%s", label, r, debug.Stack())
+	}
 }
 
 // NewBifrostHTTPServer creates a new instance of BifrostHTTPServer.
@@ -1496,6 +1512,7 @@ func (s *BifrostHTTPServer) RefreshAllLiveModels(ctx context.Context) {
 		wg.Add(1)
 		go func(p schemas.ModelProvider, k []schemas.Key) {
 			defer wg.Done()
+			defer recoverServerGoroutinePanic("live model refresh provider " + string(p))
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			s.RefreshLiveModelsForProvider(ctx, p, k)
@@ -1870,6 +1887,7 @@ func (s *BifrostHTTPServer) RefreshLiveModelsForProvider(ctx context.Context, pr
 		wg.Add(1)
 		go func(keyID string) {
 			defer wg.Done()
+			defer recoverServerGoroutinePanic(fmt.Sprintf("live model refresh provider %s key %s", provider, keyID))
 			s.FetchAndStoreLiveForKey(ctx, provider, keyID, results...)
 		}(key.ID)
 	}
@@ -1931,6 +1949,7 @@ func (s *BifrostHTTPServer) FetchAndStoreLiveForKey(ctx context.Context, provide
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
+		defer recoverServerGoroutinePanic(fmt.Sprintf("filtered list-models provider %s key %s", provider, keyID))
 		bfCtx := newListModelsCtx()
 		defer bfCtx.Cancel()
 		resp, bfErr := s.Client.ListModelsRequest(bfCtx, &schemas.BifrostListModelsRequest{
@@ -1965,6 +1984,7 @@ func (s *BifrostHTTPServer) FetchAndStoreLiveForKey(ctx context.Context, provide
 	}()
 	go func() {
 		defer wg.Done()
+		defer recoverServerGoroutinePanic(fmt.Sprintf("unfiltered list-models provider %s key %s", provider, keyID))
 		bfCtx := newListModelsCtx()
 		defer bfCtx.Cancel()
 		resp, bfErr := s.Client.ListModelsRequest(bfCtx, &schemas.BifrostListModelsRequest{

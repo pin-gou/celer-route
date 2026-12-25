@@ -132,7 +132,10 @@ func (c *ClientConnectionChecker) Start() {
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	c.timer = time.NewTimer(firstInterval)
 
-	go c.checkLoop()
+	go func() {
+		defer recoverGoroutinePanic(c.logger, "connection checker loop client "+c.clientID)
+		c.checkLoop()
+	}()
 	c.logger.Debug("%s Connection checker started for client %s", MCPLogPrefix, clientState.ExecutionConfig.Name)
 }
 
@@ -227,6 +230,7 @@ func (c *ClientConnectionChecker) performCheck() time.Duration {
 		// reactive per-request path, beat this tick to it) is expected and
 		// fine to ignore; whichever attempt finishes is authoritative.
 		go func() {
+			defer recoverGoroutinePanic(c.logger, "connection checker reconnect client "+c.clientID+" ("+clientName+")")
 			if err := c.manager.ReconnectClient(c.clientID); err != nil {
 				c.logger.Debug("%s Connection checker's reconnect attempt for %s did not complete: %v", MCPLogPrefix, clientName, err)
 			}

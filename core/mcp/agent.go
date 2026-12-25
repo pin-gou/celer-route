@@ -291,6 +291,21 @@ func (a *AgentModeExecutor) executeAgent(
 			for _, toolCall := range autoExecutableTools {
 				go func(toolCall schemas.ChatAssistantMessageToolCall) {
 					defer wg.Done()
+					toolLabel := "unknown"
+					if toolCall.Function.Name != nil {
+						toolLabel = *toolCall.Function.Name
+					} else if toolCall.ID != nil {
+						toolLabel = *toolCall.ID
+					}
+					defer func() {
+						if r := recover(); r != nil {
+							logMCPPanicValue(a.logger, "agent parallel tool execution "+toolLabel, r)
+							// Every goroutine must contribute exactly one result so the
+							// buffered channel count matches the waitgroup and the agent
+							// loop cannot block waiting for a missing result.
+							channelToolResults <- createToolResultMessage(toolCall, "", fmt.Errorf("tool execution panicked: %v", r))
+						}
+					}()
 					// Create a derived context with a unique MCP log ID so that the logging
 					// plugin can create separate log entries for each parallel tool call.
 					toolCtx := schemas.NewBifrostContext(ctx, schemas.NoDeadline)

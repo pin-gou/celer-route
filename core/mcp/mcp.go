@@ -261,6 +261,11 @@ func (m *MCPManager) connectConfiguredClients(ctx context.Context) {
 	for _, clientConfig := range m.bootClientConfigs {
 		go func(clientConfig *schemas.MCPClientConfig) {
 			defer wg.Done()
+			clientLabel := "unknown"
+			if clientConfig != nil {
+				clientLabel = clientConfig.Name
+			}
+			defer recoverGoroutinePanic(m.logger, "boot connect client "+clientLabel)
 			if err := m.AddClient(ctx, clientConfig); err != nil {
 				m.logger.Warn("%s Failed to register MCP client %s: %v", MCPLogPrefix, clientConfig.Name, err)
 				// Retain the entry in Unstable state and start a connection checker to

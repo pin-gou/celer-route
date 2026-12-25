@@ -199,17 +199,17 @@
 
 ### Phase 2：MCP 与后台 goroutine panic 恢复（P1 · K1）
 
-- [ ] 2.1 **red before green（最小可测 helper）**：先补/改恢复测试（如新增可注入 panic 的 helper 单测或为可触发的 goroutine helper 写失败用例），断言 panic 被 recover、记录堆栈日志、等待方/channel 得到收尾（不挂起、不向外 panic）；先确认按预期失败（当前无 recover）。
-- [ ] 2.2 为 `core/mcp` 五个 goroutine 最外层加 recover + `runtime/debug.Stack()` 日志 + 必要清理，注意 defer 顺序与永不二次 panic：
+- [x] 2.1 **red before green（最小可测 helper）**：先补/改恢复测试（如新增可注入 panic 的 helper 单测或为可触发的 goroutine helper 写失败用例），断言 panic 被 recover、记录堆栈日志、等待方/channel 得到收尾（不挂起、不向外 panic）；先确认按预期失败（当前无 recover）。
+- [x] 2.2 为 `core/mcp` 五个 goroutine 最外层加 recover + `runtime/debug.Stack()` 日志 + 必要清理，注意 defer 顺序与永不二次 panic：
   - `core/mcp/mcp.go` 启动连接 goroutine（`connectConfiguredClients` 内）：recover 后确保 `wg.Done()` 仍执行，记录 client 配置名（绝不打印凭证）；
   - `core/mcp/connectionchecker.go` 重连 goroutine：recover 记录 client 名/ID，不向外 panic；
   - `core/mcp/toolmanager.go` `triggerBackgroundReconnect` goroutine：recover 后必须向 buffered `result` channel 发送一个错误（或关闭/回传错误）避免调用方阻塞，日志含错误；
   - `core/mcp/agent.go` 并行工具执行 goroutine：recover 后向 `channelToolResults` 发送对应失败工具结果消息，保证 `wg.Done()` 与结果数量匹配，避免 agent 循环等待/死锁；
   - `core/mcp/codemode/starlark/executecode.go` 超时/取消 watcher goroutine：recover 记录日志，不影响 Starlark 执行取消语义。
-- [ ] 2.3 为后台 goroutine 补 recover：
+- [x] 2.3 为后台 goroutine 补 recover：
   - `core/providers/utils/stream.go` 两个转发/排空 goroutine：recover 后确保 `close(done)` / `close(wrapped)` / source drain 正常收尾，日志记录堆栈（不改变正常 chunk 转发顺序与错误语义）；
   - `transports/celer-route-http/server/server.go` `FetchAndStoreLiveForKey` 的 filtered/unfiltered 两个 list-models goroutine：recover 记录 provider/key ID 与堆栈，确保 `wg.Done()` 执行、不阻塞 catalog 刷新等待；检查同函数附近其它未保护 goroutine（`go func` 审计），按同一模式补最小保护（仅处理目标范围内会影响请求/进程安全的）。
-- [ ] 2.4 补测试与走查：
+- [x] 2.4 补测试与走查：
   - 对新增 recovery helper/关键 goroutine 写最小单测（panic 注入或 helper 直接调用），验证不挂起、不泄露凭证、日志包含堆栈摘要；
   - 检索 `core/mcp` 与 `server.FetchAndStoreLiveForKey` 范围内所有新增 `go func` 确认均在执行体最外层有 recover；
   - **provider-harness 显式豁免**：仅崩溃保护/日志/channel 收尾，正常 provider 推理 wire 行为不变；异常情况下也不引入新 wire 字段（若复用既有错误响应则说明）；写明理由。

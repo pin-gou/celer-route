@@ -5,6 +5,7 @@ package starlark
 import (
 	"context"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -45,6 +46,18 @@ type ExecutionError struct {
 // ExecutionEnvironment contains information about the execution environment
 type ExecutionEnvironment struct {
 	ServerKeys []string `json:"serverKeys"`
+}
+
+// recoverStarlarkGoroutinePanic recovers a panic escaping a code-mode
+// background goroutine, logging the panic value and stack trace. It never
+// re-panics.
+func recoverStarlarkGoroutinePanic(logger schemas.Logger, label string) {
+	if r := recover(); r != nil {
+		if logger == nil {
+			logger = defaultLogger
+		}
+		logger.Error("%s goroutine panic in %s: %v\n%s", codemcp.CodeModeLogPrefix, label, r, debug.Stack())
+	}
 }
 
 // createExecuteToolCodeTool creates the executeToolCode tool definition for code mode.
@@ -341,6 +354,7 @@ func (s *StarlarkCodeMode) executeCode(ctx *schemas.BifrostContext, code string)
 	// when the execution timeout fires.
 	thread.SetLocal("context", timeoutCtx)
 	go func() {
+		defer recoverStarlarkGoroutinePanic(s.logger, "code mode timeout watcher")
 		<-timeoutCtx.Done()
 		thread.Cancel(timeoutCtx.Err().Error())
 	}()
