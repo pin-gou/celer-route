@@ -97,34 +97,67 @@ func TestAlertRuleCreateRoundtrip(t *testing.T) {
 }
 
 // TestAlertRuleCreateRejectsUnavailableMetrics locks in the store-layer block
-// for every metric that has no evaluator yet (cache_miss_rate, spend_rate,
-// error_rate). A regression in the table hook would otherwise let a config
-// import smuggle in a rule that is accepted but can never fire.
+// for the metric that still has no evaluator (cache_miss_rate). A regression
+// in the table hook would otherwise let a config import smuggle in a rule
+// that is accepted but can never fire.
 func TestAlertRuleCreateRejectsUnavailableMetrics(t *testing.T) {
 	store := newAlertingTestStore(t)
 	ctx := context.Background()
-	metrics := []string{
-		tables.AlertMetricCacheMissRate,
-		tables.AlertMetricSpendRate,
-		tables.AlertMetricErrorRate,
+	rule := &tables.TableAlertRule{
+		Name:            "unavailable",
+		ScopeType:       tables.AlertScopeGlobal,
+		Metric:          tables.AlertMetricCacheMissRate,
+		Comparison:      tables.AlertComparisonGTE,
+		Threshold:       10,
+		CooldownMinutes: 60,
+		Status:          tables.AlertStatusEnabled,
 	}
-	for _, metric := range metrics {
-		t.Run(metric, func(t *testing.T) {
-			rule := &tables.TableAlertRule{
-				Name:            "unavailable",
-				ScopeType:       tables.AlertScopeGlobal,
-				Metric:          metric,
-				Comparison:      tables.AlertComparisonGTE,
-				Threshold:       10,
-				CooldownMinutes: 60,
-				Status:          tables.AlertStatusEnabled,
-			}
-			err := store.CreateAlertRule(ctx, rule)
-			require.Error(t, err, "metric %s must be rejected at create time", metric)
-			assert.Contains(t, err.Error(), "not available", "error should explain the metric is unavailable: %v", err)
-			assert.NotContains(t, err.Error(), "P1", "error must not leak internal phase codes: %v", err)
-		})
+	err := store.CreateAlertRule(ctx, rule)
+	require.Error(t, err, "cache_miss_rate must be rejected at create time")
+	assert.Contains(t, err.Error(), "not available", "error should explain the metric is unavailable: %v", err)
+	assert.NotContains(t, err.Error(), "P1", "error must not leak internal phase codes: %v", err)
+}
+
+// TestAlertRuleCreateAcceptsSpendAndErrorRateAndListsByMetric pins the Phase 7
+// opening: spend_rate / error_rate persist and the background evaluator query
+// returns only enabled rules for the requested metric.
+func TestAlertRuleCreateAcceptsSpendAndErrorRateAndListsByMetric(t *testing.T) {
+	store := newAlertingTestStore(t)
+	ctx := context.Background()
+	for _, metric := range []string{tables.AlertMetricSpendRate, tables.AlertMetricErrorRate} {
+		rule := &tables.TableAlertRule{
+			Name:            "metric " + metric,
+			ScopeType:       tables.AlertScopeGlobal,
+			Metric:          metric,
+			Comparison:      tables.AlertComparisonGTE,
+			Threshold:       10,
+			CooldownMinutes: 60,
+			Status:          tables.AlertStatusEnabled,
+		}
+		require.NoError(t, store.CreateAlertRule(ctx, rule))
 	}
+	// A disabled spend_rate rule must not be returned.
+	disabled := &tables.TableAlertRule{
+		Name:            "disabled spend",
+		ScopeType:       tables.AlertScopeGlobal,
+		Metric:          tables.AlertMetricSpendRate,
+		Comparison:      tables.AlertComparisonGTE,
+		Threshold:       20,
+		CooldownMinutes: 60,
+		Status:          tables.AlertStatusDisabled,
+	}
+	require.NoError(t, store.CreateAlertRule(ctx, disabled))
+
+	spendRules, err := store.ListEnabledAlertRulesByMetric(ctx, tables.AlertMetricSpendRate)
+	require.NoError(t, err)
+	require.Len(t, spendRules, 1)
+	assert.Equal(t, "metric spend_rate", spendRules[0].Name)
+	assert.Equal(t, tables.AlertStatusEnabled, spendRules[0].Status)
+
+	errorRules, err := store.ListEnabledAlertRulesByMetric(ctx, tables.AlertMetricErrorRate)
+	require.NoError(t, err)
+	require.Len(t, errorRules, 1)
+	assert.Equal(t, "metric error_rate", errorRules[0].Name)
 }
 
 // TestListAlertRulesForScopeMixed covers the AlertEvaluator lookup:

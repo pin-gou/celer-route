@@ -47,18 +47,38 @@ func TestTableAlertRuleBeforeSaveNormalises(t *testing.T) {
 }
 
 // TestTableAlertRuleRejectsUnavailableMetrics locks in the save-time block
-// for every metric that has no evaluator yet (cache_miss_rate, spend_rate,
-// error_rate). The error must be user-facing and must not leak internal
-// phase codes.
+// for the metric that still has no evaluator (cache_miss_rate). The error
+// must be user-facing and must not leak internal phase codes.
 func TestTableAlertRuleRejectsUnavailableMetrics(t *testing.T) {
-	for _, metric := range []string{
-		AlertMetricCacheMissRate,
-		AlertMetricSpendRate,
-		AlertMetricErrorRate,
-	} {
+	rule := &TableAlertRule{
+		Name:            "unavailable",
+		ScopeType:       AlertScopeGlobal,
+		Metric:          AlertMetricCacheMissRate,
+		Threshold:       10,
+		Comparison:      AlertComparisonGTE,
+		CooldownMinutes: 60,
+		Status:          AlertStatusEnabled,
+	}
+	err := rule.BeforeSave(nil)
+	if err == nil {
+		t.Fatalf("BeforeSave accepted unavailable metric %s", AlertMetricCacheMissRate)
+	}
+	if !strings.Contains(err.Error(), "not available") {
+		t.Fatalf("BeforeSave error should explain metric is unavailable, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "P1") {
+		t.Fatalf("BeforeSave error must not leak internal phase code, got: %v", err)
+	}
+}
+
+// TestTableAlertRuleAcceptsSpendAndErrorRate pins the Phase 7 gate opening:
+// spend_rate and error_rate rules now persist because background jobs
+// evaluate them.
+func TestTableAlertRuleAcceptsSpendAndErrorRate(t *testing.T) {
+	for _, metric := range []string{AlertMetricSpendRate, AlertMetricErrorRate} {
 		t.Run(metric, func(t *testing.T) {
 			rule := &TableAlertRule{
-				Name:            "unavailable",
+				Name:            "available",
 				ScopeType:       AlertScopeGlobal,
 				Metric:          metric,
 				Threshold:       10,
@@ -66,31 +86,27 @@ func TestTableAlertRuleRejectsUnavailableMetrics(t *testing.T) {
 				CooldownMinutes: 60,
 				Status:          AlertStatusEnabled,
 			}
-			err := rule.BeforeSave(nil)
-			if err == nil {
-				t.Fatalf("BeforeSave accepted unavailable metric %s", metric)
-			}
-			if !strings.Contains(err.Error(), "not available") {
-				t.Fatalf("BeforeSave error should explain metric is unavailable, got: %v", err)
-			}
-			if strings.Contains(err.Error(), "P1") {
-				t.Fatalf("BeforeSave error must not leak internal phase code, got: %v", err)
+			if err := rule.BeforeSave(nil); err != nil {
+				t.Fatalf("BeforeSave rejected available metric %s: %v", metric, err)
 			}
 		})
 	}
 }
 
 // TestTableAlertRuleUnavailableMetricHelper covers the helper shared by the
-// table hook and the HTTP handler: cache_miss_rate / spend_rate / error_rate
-// are disabled now, while budget_usage_percent / budget_usage_amount stay
+// table hook and the HTTP handler: only cache_miss_rate is disabled now;
+// budget_usage_percent / budget_usage_amount / spend_rate / error_rate are
 // available.
 func TestTableAlertRuleUnavailableMetricHelper(t *testing.T) {
-	for _, metric := range []string{AlertMetricCacheMissRate, AlertMetricSpendRate, AlertMetricErrorRate} {
-		if !IsAlertMetricP1Only(metric) {
-			t.Fatalf("metric %s should be reported as unavailable", metric)
-		}
+	if !IsAlertMetricP1Only(AlertMetricCacheMissRate) {
+		t.Fatalf("metric %s should be reported as unavailable", AlertMetricCacheMissRate)
 	}
-	for _, metric := range []string{AlertMetricBudgetUsagePercent, AlertMetricBudgetUsageAmount} {
+	for _, metric := range []string{
+		AlertMetricBudgetUsagePercent,
+		AlertMetricBudgetUsageAmount,
+		AlertMetricSpendRate,
+		AlertMetricErrorRate,
+	} {
 		if IsAlertMetricP1Only(metric) {
 			t.Fatalf("metric %s should remain available", metric)
 		}

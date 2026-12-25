@@ -1170,6 +1170,7 @@ type ConfigStore interface {
 	GetAlertRuleByID(ctx context.Context, id string) (*tables.TableAlertRule, error)
 	ListAlertRules(ctx context.Context, params AlertRulesQueryParams) ([]tables.TableAlertRule, int64, error)
 	ListAlertRulesForScope(ctx context.Context, scopeType, scopeID string) ([]tables.TableAlertRule, error)
+	ListEnabledAlertRulesByMetric(ctx context.Context, metric string) ([]tables.TableAlertRule, error)
 	UpdateAlertRule(ctx context.Context, rule *tables.TableAlertRule) error
 	DeleteAlertRule(ctx context.Context, id string) error
 

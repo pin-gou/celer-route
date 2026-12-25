@@ -37,11 +37,13 @@ var ValidAlertScopes = []string{
 	AlertScopeModel,
 }
 
-// AlertMetric enumerates the metric axis the rule evaluates. Only
-// budget_usage_percent and budget_usage_amount are evaluated today;
-// spend_rate / error_rate / cache_miss_rate stay in the canonical enum for
-// forward compatibility but are rejected at create/update time (422) so
-// callers cannot persist a rule that would never fire.
+// AlertMetric enumerates the metric axis the rule evaluates.
+// budget_usage_percent / budget_usage_amount run inline on the request hot
+// path; spend_rate / error_rate are evaluated by the background alert_metric
+// sidekiq job from budget_snapshots and the log store; cache_miss_rate stays
+// in the canonical enum for forward compatibility but is rejected at
+// create/update time (422) so callers cannot persist a rule that would never
+// fire.
 const (
 	AlertMetricBudgetUsagePercent = "budget_usage_percent"
 	AlertMetricBudgetUsageAmount  = "budget_usage_amount"
@@ -62,24 +64,28 @@ var ValidAlertMetrics = []string{
 }
 
 // AlertMetricDisabledReason returns a user-facing reason when the metric has
-// no evaluator yet, or "" when the metric is available. Keep this the single
+// no evaluator, or "" when the metric is available. Keep this the single
 // source of truth for both the table hook and the HTTP handler so the
 // rejection message never drifts between layers.
 func AlertMetricDisabledReason(metric string) string {
 	normalized := strings.ToLower(strings.TrimSpace(metric))
 	switch normalized {
-	case AlertMetricSpendRate, AlertMetricErrorRate, AlertMetricCacheMissRate:
+	case AlertMetricCacheMissRate:
 		return fmt.Sprintf(
-			"alert rule metric %q is not available yet; supported metrics are %s and %s",
-			normalized, AlertMetricBudgetUsagePercent, AlertMetricBudgetUsageAmount,
+			"alert rule metric %q is not available; supported metrics are %s, %s, %s and %s",
+			normalized,
+			AlertMetricBudgetUsagePercent,
+			AlertMetricBudgetUsageAmount,
+			AlertMetricSpendRate,
+			AlertMetricErrorRate,
 		)
 	default:
 		return ""
 	}
 }
 
-// IsAlertMetricDisabled reports whether the metric is rejected until its
-// evaluator lands.
+// IsAlertMetricDisabled reports whether the metric is rejected because no
+// evaluator exists for it.
 func IsAlertMetricDisabled(metric string) bool {
 	return AlertMetricDisabledReason(metric) != ""
 }
@@ -89,6 +95,12 @@ func IsAlertMetricDisabled(metric string) bool {
 func IsAlertMetricP1Only(metric string) bool {
 	return IsAlertMetricDisabled(metric)
 }
+
+// AlertErrorRateWindow is the rolling window used by the background
+// error_rate evaluator to compute error requests / total requests. It is a
+// code constant (no config field) so the metric has a stable, documented
+// semantics without expanding the configuration surface.
+const AlertErrorRateWindow = 5 * time.Minute
 
 // AlertComparison is the threshold direction. "lte" is supplied so future
 // "spend dropped below floor" style rules have a clean expression; the

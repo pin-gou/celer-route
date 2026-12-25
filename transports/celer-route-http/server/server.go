@@ -273,6 +273,9 @@ type BifrostHTTPServer struct {
 
 	SidekiqRunner         *sidekiq.Runner
 	SidekiqDispatcherStop func()
+	// alertMetricJobOnce guards the one-time registration + periodic ticker
+	// for the background spend_rate / error_rate alert metric job.
+	alertMetricJobOnce sync.Once
 
 	// Background live model catalog refresher. Guarded because the framework
 	// config handler can restart it from a request goroutine while the boot
@@ -2728,6 +2731,40 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 			evaluator := governance.NewAlertEvaluator(s.Config.ConfigStore, logger, s.WebhookDispatcher)
 			gp.SetAlertEvaluator(evaluator)
 			alertingHandler.SetRulesCache(evaluator.Rules())
+			// Phase 7: background spend_rate / error_rate evaluation. The
+			// metric job reuses the same evaluator (cooldown/event/delivery
+			// chain) and runs on the existing sidekiq runner with a code
+			// constant cadence — no config field or env var.
+			if s.SidekiqRunner != nil && s.Config.ConfigStore != nil {
+				s.alertMetricJobOnce.Do(func() {
+					var metricLogs jobs.ErrorRateLogStore
+					if s.Config.LogsStore != nil {
+						metricLogs = s.Config.LogsStore
+					}
+					metricJob := jobs.NewAlertMetricJob(s.Config.ConfigStore, metricLogs, evaluator, logger)
+					s.SidekiqRunner.Register(metricJob.Kind(), metricJob.Handle)
+					tickerCtx := ctx
+					if tickerCtx == nil {
+						tickerCtx = context.Background()
+					}
+					go func() {
+						ticker := time.NewTicker(jobs.AlertMetricJobInterval)
+						defer ticker.Stop()
+						for {
+							select {
+							case <-tickerCtx.Done():
+								return
+							case <-ticker.C:
+								if _, err := jobs.EnqueueAlertMetricNow(s.SidekiqRunner, metricJob); err != nil {
+									if logger != nil {
+										logger.Warn("failed to enqueue periodic alert metric job: %v", err)
+									}
+								}
+							}
+						}
+					}()
+				})
+			}
 		}
 	}
 	alertingHandler.RegisterRoutes(s.Router, middlewares...)

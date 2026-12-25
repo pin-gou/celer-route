@@ -201,8 +201,9 @@ func newAlertingHandlerTestStore(t *testing.T) configstore.ConfigStore {
 }
 
 // TestAlertRuleHandlerRejectsUnavailableMetrics verifies that creating or
-// updating a rule with spend_rate / error_rate / cache_miss_rate returns 422
-// with a readable message and no internal phase code.
+// updating a rule with cache_miss_rate returns 422 with a readable message
+// and no internal phase code, while spend_rate / error_rate are accepted now
+// that their background evaluators exist.
 func TestAlertRuleHandlerRejectsUnavailableMetrics(t *testing.T) {
 	store := newAlertingHandlerTestStore(t)
 	h := NewAlertingHandler(store, nil, nil)
@@ -220,28 +221,19 @@ func TestAlertRuleHandlerRejectsUnavailableMetrics(t *testing.T) {
 	}
 	require.NoError(t, store.CreateAlertRule(ctx, existing))
 
-	for _, metric := range []string{
-		tables.AlertMetricSpendRate,
-		tables.AlertMetricErrorRate,
-		tables.AlertMetricCacheMissRate,
-	} {
-		t.Run("create_"+metric, func(t *testing.T) {
-			body := `{"name":"r","scope_type":"global","metric":"` + metric + `","threshold":5,"comparison":"gte","cooldown_minutes":60,"status":"enabled"}`
-			reqCtx := newWebhookRequestCtx(body, nil)
-			h.createAlertRule(reqCtx)
-			assert.Equal(t, fasthttp.StatusUnprocessableEntity, reqCtx.Response.StatusCode(), "body: %s", reqCtx.Response.Body())
-			var payload map[string]any
-			require.NoError(t, json.Unmarshal(reqCtx.Response.Body(), &payload))
-			errField, _ := payload["error"].(map[string]any)
-			message, _ := errField["message"].(string)
-			assert.Contains(t, message, "not available", "message should explain metric unavailable: %s", message)
-			assert.NotContains(t, message, "P1", "message must not leak internal phase code")
-		})
+	bodyFor := func(metric string) string {
+		return `{"name":"r","scope_type":"global","metric":"` + metric + `","threshold":5,"comparison":"gte","cooldown_minutes":60,"status":"enabled"}`
+	}
 
-		t.Run("update_"+metric, func(t *testing.T) {
-			body := `{"name":"r","scope_type":"global","metric":"` + metric + `","threshold":5,"comparison":"gte","cooldown_minutes":60,"status":"enabled"}`
-			reqCtx := newWebhookRequestCtx(body, map[string]string{"id": existing.ID})
-			h.updateAlertRule(reqCtx)
+	// cache_miss_rate stays gated with 422.
+	for _, op := range []string{"create", "update"} {
+		t.Run(op+"_cache_miss_rate", func(t *testing.T) {
+			reqCtx := newWebhookRequestCtx(bodyFor(tables.AlertMetricCacheMissRate), map[string]string{"id": existing.ID})
+			if op == "create" {
+				h.createAlertRule(reqCtx)
+			} else {
+				h.updateAlertRule(reqCtx)
+			}
 			assert.Equal(t, fasthttp.StatusUnprocessableEntity, reqCtx.Response.StatusCode(), "body: %s", reqCtx.Response.Body())
 			var payload map[string]any
 			require.NoError(t, json.Unmarshal(reqCtx.Response.Body(), &payload))
@@ -251,6 +243,35 @@ func TestAlertRuleHandlerRejectsUnavailableMetrics(t *testing.T) {
 			assert.NotContains(t, message, "P1", "message must not leak internal phase code")
 		})
 	}
+
+	// spend_rate / error_rate now persist via create and update.
+	for _, metric := range []string{tables.AlertMetricSpendRate, tables.AlertMetricErrorRate} {
+		t.Run("create_"+metric, func(t *testing.T) {
+			reqCtx := newWebhookRequestCtx(bodyFor(metric), nil)
+			h.createAlertRule(reqCtx)
+			assert.EqualValues(t, fasthttp.StatusOK, reqCtx.Response.StatusCode(), "body: %s", reqCtx.Response.Body())
+			payload := decodeJSONResponse(t, reqCtx)
+			assert.Equal(t, metric, payload["metric"])
+		})
+		t.Run("update_"+metric, func(t *testing.T) {
+			reqCtx := newWebhookRequestCtx(bodyFor(metric), map[string]string{"id": existing.ID})
+			h.updateAlertRule(reqCtx)
+			assert.EqualValues(t, fasthttp.StatusOK, reqCtx.Response.StatusCode(), "body: %s", reqCtx.Response.Body())
+			payload := decodeJSONResponse(t, reqCtx)
+			assert.Equal(t, metric, payload["metric"])
+		})
+	}
+
+	// A user-scope rule is accepted by the handler (no enum drift).
+	t.Run("create_user_scope_spend_rate", func(t *testing.T) {
+		body := `{"name":"user spend","scope_type":"user","scope_id":"u-1","metric":"spend_rate","threshold":5,"comparison":"gte","cooldown_minutes":60,"status":"enabled"}`
+		reqCtx := newWebhookRequestCtx(body, nil)
+		h.createAlertRule(reqCtx)
+		assert.EqualValues(t, fasthttp.StatusOK, reqCtx.Response.StatusCode(), "body: %s", reqCtx.Response.Body())
+		payload := decodeJSONResponse(t, reqCtx)
+		assert.Equal(t, "user", payload["scope_type"])
+		assert.Equal(t, "u-1", payload["scope_id"])
+	})
 }
 
 func newAlertingRequestCtx(method, uri, body string, pathParams map[string]string) *fasthttp.RequestCtx {

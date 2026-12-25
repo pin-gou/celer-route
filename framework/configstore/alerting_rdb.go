@@ -729,3 +729,19 @@ func (s *RDBConfigStore) GetBudgetByID(ctx context.Context, id string) (*tables.
 	}
 	return &b, nil
 }
+
+// ListEnabledAlertRulesByMetric returns every enabled rule for metric ordered
+// by creation time. Used by background metric evaluators (error_rate today)
+// that must inspect rules across all scopes rather than one (scope_type,
+// scope_id) pair at a time.
+func (s *RDBConfigStore) ListEnabledAlertRulesByMetric(ctx context.Context, metric string) ([]tables.TableAlertRule, error) {
+	var rules []tables.TableAlertRule
+	err := s.DB().WithContext(ctx).
+		Where("metric = ? AND status = ?", strings.ToLower(strings.TrimSpace(metric)), tables.AlertStatusEnabled).
+		Order("created_at ASC").
+		Find(&rules).Error
+	if err != nil {
+		return nil, err
+	}
+	return rules, nil
+}

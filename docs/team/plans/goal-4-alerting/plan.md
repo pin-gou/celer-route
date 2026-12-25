@@ -429,18 +429,18 @@
 
 ### Phase 7：实现 `spend_rate` / `error_rate` 评估与 `user`/`model` 作用域语义（P1 · S2 P1 + R7 后端）
 
-- [ ] 7.1 **red before green**：先补/改测试——
+- [x] 7.1 **red before green**：先补/改测试——
   - `spend_rate`：基于 `budget_snapshots` 的纯函数/评估测试（窗口内消费速率达到阈值触发、冷却生效、事件 MetricValue 为单位明确、与目标 3 actual 口径一致、不命中不触发）；无快照/单快照/跨越窗口重置边界安全
   - `error_rate`：基于 logstore 滚动窗口的错误率评估测试（错误率计算口径固定：窗口内 error 请求/总请求，窗口默认沿用现有合理常量无新配置；达到阈值触发/冷却/恢复，数据源缺失时安全跳过并 warn）
   - `user` scope：`budgetsToAlertScopes` 对 `scope=user` 的 model config 预算（wildcard model）产出 `AlertScopeUser` + `user_id`（复用目标 2 user 归属约定，不新增映射表）；`model` scope 约定明确（`scope_id` = model_config_id 或 model 名，文档+测试固定，优先 model_config_id 与既有 `ModelConfigID` 一致）；handler/UI 可创建 `user` 规则并能被评估
   - 评估任务调度/幂等/重复触发冷却/错误处理测试；确认修复前失败原因
-- [ ] 7.2 评估实现（`framework/sidekiq/jobs/` 或复用现有 snapshot tick/新增轻量评估任务，按既有 sidekiq 机制注册，不新增配置字段）：
+- [x] 7.2 评估实现（`framework/sidekiq/jobs/` 或复用现有 snapshot tick/新增轻量评估任务，按既有 sidekiq 机制注册，不新增配置字段）：
   - `spend_rate` 基于现有 `budget_snapshots` 计算单位时间消费速率（沿用 actual 口径；复用 Phase 6 的窗口/最新快照逻辑），命中 enabled `spend_rate` 规则按既有冷却/事件/投递链路触发（复用 AlertEvaluator 的事件写入与 webhook enqueue，抽取可复用 helper 避免重复实现冷却/投递）
   - `error_rate` 基于现有 `framework/logstore`（只读查询/接口注入，nil 安全）滚动窗口统计错误率，命中 `error_rate` 规则走同一事件/冷却/投递链路；窗口周期与阈值语义在文档/注释写明（不新增配置字段；若需常量默认取合理值）
   - 调度周期沿用既有 sidekiq timer/job 机制（不新增配置/环境变量），任务可幂等重复执行；确保不阻塞请求热路径
-- [ ] 7.3 `framework/configstore/tables/alertrule.go` + `transports/celer-route-http/handlers/alerting.go`：开放 `spend_rate` / `error_rate`（移除 Phase 1 的 P0 422 阻塞，仅保留 `cache_miss_rate` 422）；调整 `IsAlertMetricP1Only`/错误信息面向用户，去掉内部阶段代号；补 handler 创建/更新合法值与 `cache_miss_rate` 仍 422 的测试
-- [ ] 7.4 `plugins/governance/alert_evaluator.go` + `framework/configstore`：`budgetsToAlertScopes` 支持 user scope（从 user scope model config 预算解析 `user_id`，明确 `model` scope `scope_id` 约定并与 `ModelConfigID` 一致）；`AlertEvaluator` 提供可复用的「按规则触发/冷却/写事件/投递/恢复」接口给新评估任务，保持热路径软阈值行为不回归；恢复事件逻辑（Phase 5）对新指标同样生效
-- [ ] 7.5 测试补充：framework/configstore/logstore 接口/fake 同步（只读 logstore 依赖 nil 安全）、sidekiq job 测试（调度/幂等/无数据/冷却）、plugins/governance 测试（user/model scope、新指标触发与恢复）、transports handler 测试；确认无新增迁移/配置
+- [x] 7.3 `framework/configstore/tables/alertrule.go` + `transports/celer-route-http/handlers/alerting.go`：开放 `spend_rate` / `error_rate`（移除 Phase 1 的 P0 422 阻塞，仅保留 `cache_miss_rate` 422）；调整 `IsAlertMetricP1Only`/错误信息面向用户，去掉内部阶段代号；补 handler 创建/更新合法值与 `cache_miss_rate` 仍 422 的测试
+- [x] 7.4 `plugins/governance/alert_evaluator.go` + `framework/configstore`：`budgetsToAlertScopes` 支持 user scope（从 user scope model config 预算解析 `user_id`，明确 `model` scope `scope_id` 约定并与 `ModelConfigID` 一致）；`AlertEvaluator` 提供可复用的「按规则触发/冷却/写事件/投递/恢复」接口给新评估任务，保持热路径软阈值行为不回归；恢复事件逻辑（Phase 5）对新指标同样生效
+- [x] 7.5 测试补充：framework/configstore/logstore 接口/fake 同步（只读 logstore 依赖 nil 安全）、sidekiq job 测试（调度/幂等/无数据/冷却）、plugins/governance 测试（user/model scope、新指标触发与恢复）、transports handler 测试；确认无新增迁移/配置
 
 **涉及文件**：
 - `framework/configstore/tables/alertrule.go`、`alert_test.go`

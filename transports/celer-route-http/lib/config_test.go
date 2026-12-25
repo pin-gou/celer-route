@@ -2636,6 +2636,9 @@ func (m *MockConfigStore) ListAlertRules(ctx context.Context, params configstore
 func (m *MockConfigStore) ListAlertRulesForScope(ctx context.Context, scopeType, scopeID string) ([]tables.TableAlertRule, error) {
 	return nil, nil
 }
+func (m *MockConfigStore) ListEnabledAlertRulesByMetric(ctx context.Context, metric string) ([]tables.TableAlertRule, error) {
+	return nil, nil
+}
 func (m *MockConfigStore) UpdateAlertRule(ctx context.Context, rule *tables.TableAlertRule) error {
 	return nil
 }

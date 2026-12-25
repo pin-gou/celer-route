@@ -3,6 +3,7 @@ package governance
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,6 +38,23 @@ type AlertEvaluator struct {
 	budgetExceededMu       sync.Mutex
 	budgetExceededAt       map[string]time.Time
 	budgetExceededPrunedAt time.Time
+
+	// Model config lookup cache keyed by model_config_id. A budget only
+	// stores ModelConfigID, so mapping a user-scoped model-config budget to
+	// AlertScopeUser needs one lookup; caching keeps it off the hot path (same
+	// TTL philosophy as the rule cache). Missing configs are cached too so a
+	// deleted owner does not cause a DB read per request.
+	modelConfigMu sync.Mutex
+	modelConfigs  map[string]cachedModelConfig
+}
+
+// alertModelConfigCacheTTL bounds how long a model-config scope resolution is
+// cached before re-reading from the store.
+const alertModelConfigCacheTTL = 60 * time.Second
+
+type cachedModelConfig struct {
+	mc      *configstoreTables.TableModelConfig
+	expires time.Time
 }
 
 // budgetExceededCooldown is the default hard-threshold dedupe window. It
@@ -62,6 +80,12 @@ type AlertEvaluatorStore interface {
 	// MarkAlertEventsResolved stamps resolved_at on unresolved events for the
 	// (rule, scope) pair when the metric falls back below the threshold.
 	MarkAlertEventsResolved(ctx context.Context, ruleID, scopeType, scopeID string, resolvedAt time.Time) (int64, error)
+	// GetModelConfigByID resolves a budget's owning model config so the
+	// evaluator can map a user-scoped model-config budget to AlertScopeUser.
+	GetModelConfigByID(ctx context.Context, id string) (*configstoreTables.TableModelConfig, error)
+	// ListEnabledAlertRulesByMetric enumerates enabled rules for one metric
+	// across all scopes for background evaluators such as error_rate.
+	ListEnabledAlertRulesByMetric(ctx context.Context, metric string) ([]configstoreTables.TableAlertRule, error)
 }
 
 // NewAlertEvaluator builds a stopped evaluator. dispatcher may be nil when
@@ -120,7 +144,7 @@ func (e *AlertEvaluator) EvaluateSoftThresholds(ctx context.Context, result *Eva
 		if budget == nil {
 			continue
 		}
-		owners := budgetsToAlertScopes(budget)
+		owners := e.alertScopesForBudget(ctx, budget)
 		for _, owner := range owners {
 			e.evaluateOne(ctx, owner.ScopeType, owner.ScopeID, budget)
 		}
@@ -228,27 +252,43 @@ func (e *AlertEvaluator) evaluateOne(ctx context.Context, scopeType, scopeID str
 		e.logger.Warn("alert: list rules for %s/%s failed: %v", scopeType, scopeID, err)
 		return
 	}
-	max := budget.EffectiveMaxLimit()
+	mctx := alertMetricContext{max: budget.EffectiveMaxLimit()}
 	for i := range rules {
 		rule := &rules[i]
 		spec, value, ok := metricObservationFor(rule, budget)
 		if !ok {
 			continue
 		}
-		if !rule.ShouldFire(value) {
-			// Recovery lifecycle (S5): the metric no longer breaches this
-			// rule, so any unresolved firing event for this (rule, scope)
-			// pair is marked resolved. The store only touches rows with
-			// resolved_at IS NULL, so repeated below-threshold evaluations are
-			// no-ops and never overwrite an earlier resolved_at. Resolution
-			// never enqueues a webhook.
-			if _, err := e.store.MarkAlertEventsResolved(ctx, rule.ID, scopeType, scopeID, e.now()); err != nil {
-				e.logger.Warn("alert: resolve events for rule %s failed: %v", rule.ID, err)
-			}
-			continue
-		}
-		e.fireAndEnqueue(ctx, rule, scopeType, scopeID, value, max, spec)
+		e.evaluateRuleValue(ctx, rule, scopeType, scopeID, value, spec, mctx)
 	}
+}
+
+// evaluateRuleValue is the single trigger/cooldown/delivery/recovery path
+// shared by the inline budget metrics and the background spend_rate /
+// error_rate evaluators. It fires (respecting cooldown with zero writes when
+// suppressed) when ShouldFire is true, and resolves unresolved firing events
+// for the (rule, scope) pair when the metric falls back below threshold.
+func (e *AlertEvaluator) evaluateRuleValue(
+	ctx context.Context,
+	rule *configstoreTables.TableAlertRule,
+	scopeType, scopeID string,
+	value float64,
+	spec alertMetricSpec,
+	mctx alertMetricContext,
+) bool {
+	if !rule.ShouldFire(value) {
+		// Recovery lifecycle (S5): the metric no longer breaches this rule, so
+		// any unresolved firing event for this (rule, scope) pair is marked
+		// resolved. The store only touches rows with resolved_at IS NULL, so
+		// repeated below-threshold evaluations are no-ops and never overwrite
+		// an earlier resolved_at. Resolution never enqueues a webhook.
+		if _, err := e.store.MarkAlertEventsResolved(ctx, rule.ID, scopeType, scopeID, e.now()); err != nil {
+			e.logger.Warn("alert: resolve events for rule %s failed: %v", rule.ID, err)
+		}
+		return false
+	}
+	e.fireAndEnqueue(ctx, rule, scopeType, scopeID, value, spec, mctx)
+	return true
 }
 
 // fireAndEnqueue records the event row and (best-effort) enqueues webhook
@@ -260,8 +300,8 @@ func (e *AlertEvaluator) fireAndEnqueue(
 	rule *configstoreTables.TableAlertRule,
 	scopeType, scopeID string,
 	value float64,
-	max float64,
 	spec alertMetricSpec,
+	mctx alertMetricContext,
 ) {
 	now := e.now()
 	cooldownStart := now.Add(-rule.CooldownDuration())
@@ -283,7 +323,7 @@ func (e *AlertEvaluator) fireAndEnqueue(
 		Event:          spec.event,
 		MetricValue:    value,
 		Threshold:      rule.Threshold,
-		Message:        spec.message(rule, max, value),
+		Message:        spec.message(rule, value, mctx),
 		DeliveryStatus: configstoreTables.AlertEventDeliveryStatusPending,
 		TriggeredAt:    now,
 	}
@@ -336,8 +376,19 @@ type alertScope struct {
 	ScopeID   string
 }
 
-func budgetsToAlertScopes(budget *configstoreTables.TableBudget) []alertScope {
-	out := make([]alertScope, 0, 3)
+// budgetsToAlertScopes turns a budget row into the (scope_type, scope_id)
+// pairs it can match. A VK-owned budget matches team and VK scopes (a team
+// admin's rule and the VK's owner rule both apply); a customer-owned budget
+// matches customer + global.
+//
+// Model-config budgets always emit AlertScopeModel with scope_id =
+// model_config_id (the TableBudget.ModelConfigID convention, matching existing
+// rule data). When the resolved model config is user-scoped (member quota,
+// typically ModelName="*"), the budget also fans out to AlertScopeUser with
+// scope_id = the model config's scope_id (the user_id) so user-scoped rules
+// can fire without a new alert→user mapping table.
+func budgetsToAlertScopes(budget *configstoreTables.TableBudget, modelConfig *configstoreTables.TableModelConfig) []alertScope {
+	out := make([]alertScope, 0, 4)
 	if budget.VirtualKeyID != nil && *budget.VirtualKeyID != "" {
 		out = append(out, alertScope{configstoreTables.AlertScopeVirtualKey, *budget.VirtualKeyID})
 	}
@@ -354,6 +405,13 @@ func budgetsToAlertScopes(budget *configstoreTables.TableBudget) []alertScope {
 	}
 	if budget.ModelConfigID != nil && *budget.ModelConfigID != "" {
 		out = append(out, alertScope{configstoreTables.AlertScopeModel, *budget.ModelConfigID})
+		if modelConfig != nil &&
+			strings.EqualFold(strings.TrimSpace(modelConfig.Scope), configstoreTables.ModelConfigScopeUser) &&
+			modelConfig.ScopeID != nil {
+			if userID := strings.TrimSpace(*modelConfig.ScopeID); userID != "" {
+				out = append(out, alertScope{configstoreTables.AlertScopeUser, userID})
+			}
+		}
 	}
 	if len(out) == 0 {
 		out = append(out, alertScope{configstoreTables.AlertScopeGlobal, ""})
@@ -361,66 +419,109 @@ func budgetsToAlertScopes(budget *configstoreTables.TableBudget) []alertScope {
 	return out
 }
 
-// alertMetricSpec is the single source of truth for how one metric is
-// observed, compared, messaged and turned into a webhook event. Keeping the
-// value computation, unit-aware message and event name in one place stops
-// ruleMetricMatches / ShouldFire / eventForMetric from drifting apart.
-type alertMetricSpec struct {
-	event   string
-	value   func(budget *configstoreTables.TableBudget, max float64) (float64, bool)
-	message func(rule *configstoreTables.TableAlertRule, max, value float64) string
+// alertMetricContext carries per-evaluation context used to render a
+// human-readable event message (e.g. the budget's effective max).
+type alertMetricContext struct {
+	max float64
 }
 
-var budgetUsagePercentSpec = alertMetricSpec{
-	event: string(configstoreTables.WebhookEventAlertBudgetThreshold),
+// alertMetricSpec is the single source of truth for how one metric is
+// messaged and turned into a webhook event.
+type alertMetricSpec struct {
+	event   string
+	message func(rule *configstoreTables.TableAlertRule, value float64, mctx alertMetricContext) string
+}
+
+// alertBudgetMetricSpec is the inline-path spec: it additionally knows how to
+// observe the metric from a live budget row.
+type alertBudgetMetricSpec struct {
+	alertMetricSpec
+	value func(budget *configstoreTables.TableBudget, max float64) (float64, bool)
+}
+
+var budgetUsagePercentSpec = alertBudgetMetricSpec{
+	alertMetricSpec: alertMetricSpec{
+		event: string(configstoreTables.WebhookEventAlertBudgetThreshold),
+		message: func(rule *configstoreTables.TableAlertRule, value float64, mctx alertMetricContext) string {
+			return fmt.Sprintf("%s fired: %.2f%% of $%.4f (threshold %.2f%%)", rule.Name, value, mctx.max, rule.Threshold)
+		},
+	},
 	value: func(budget *configstoreTables.TableBudget, max float64) (float64, bool) {
 		if max <= 0 {
 			return 0, false
 		}
 		return budget.CurrentUsage / max * 100, true
 	},
-	message: func(rule *configstoreTables.TableAlertRule, max, value float64) string {
-		return fmt.Sprintf("%s fired: %.2f%% of $%.4f (threshold %.2f%%)", rule.Name, value, max, rule.Threshold)
-	},
 }
 
-var budgetUsageAmountSpec = alertMetricSpec{
-	event: string(configstoreTables.WebhookEventAlertBudgetThreshold),
+var budgetUsageAmountSpec = alertBudgetMetricSpec{
+	alertMetricSpec: alertMetricSpec{
+		event: string(configstoreTables.WebhookEventAlertBudgetThreshold),
+		message: func(rule *configstoreTables.TableAlertRule, value float64, mctx alertMetricContext) string {
+			return fmt.Sprintf("%s fired: $%.2f used of $%.2f (threshold $%.2f)", rule.Name, value, mctx.max, rule.Threshold)
+		},
+	},
 	value: func(budget *configstoreTables.TableBudget, _ float64) (float64, bool) {
 		return budget.CurrentUsage, true
 	},
-	message: func(rule *configstoreTables.TableAlertRule, max, value float64) string {
-		return fmt.Sprintf("%s fired: $%.2f used of $%.2f (threshold $%.2f)", rule.Name, value, max, rule.Threshold)
+}
+
+// spendRateSpec observes dollars per hour (actual spend口径, derived from
+// budget_snapshots by the background alert_metric job).
+var spendRateSpec = alertMetricSpec{
+	event: string(configstoreTables.WebhookEventAlertSpendRate),
+	message: func(rule *configstoreTables.TableAlertRule, value float64, _ alertMetricContext) string {
+		return fmt.Sprintf("%s fired: spend rate $%.2f/h (threshold $%.2f/h)", rule.Name, value, rule.Threshold)
 	},
 }
 
-// alertMetricSpecFor returns the evaluator spec for metrics the inline path
-// can compute without an extra store round-trip. spend_rate / error_rate /
-// cache_miss_rate are rejected at write time and have no inline spec yet.
+// errorRateSpec observes error percentage (error requests / completed
+// requests over AlertErrorRateWindow, computed by the background job).
+var errorRateSpec = alertMetricSpec{
+	event: string(configstoreTables.WebhookEventAlertErrorRate),
+	message: func(rule *configstoreTables.TableAlertRule, value float64, _ alertMetricContext) string {
+		return fmt.Sprintf("%s fired: error rate %.2f%% over the last %.0f minutes (threshold %.2f%%)",
+			rule.Name, value, configstoreTables.AlertErrorRateWindow.Minutes(), rule.Threshold)
+	},
+}
+
+// alertMetricSpecFor returns the spec for every metric with an evaluator.
+// spend_rate / error_rate have specs here (for messages/events) but are NOT
+// observed on the inline path — metricObservationFor only handles the budget
+// metrics.
 func alertMetricSpecFor(metric string) (alertMetricSpec, bool) {
 	switch metric {
 	case configstoreTables.AlertMetricBudgetUsagePercent:
-		return budgetUsagePercentSpec, true
+		return budgetUsagePercentSpec.alertMetricSpec, true
 	case configstoreTables.AlertMetricBudgetUsageAmount:
-		return budgetUsageAmountSpec, true
+		return budgetUsageAmountSpec.alertMetricSpec, true
+	case configstoreTables.AlertMetricSpendRate:
+		return spendRateSpec, true
+	case configstoreTables.AlertMetricErrorRate:
+		return errorRateSpec, true
 	default:
 		return alertMetricSpec{}, false
 	}
 }
 
-// metricObservationFor resolves the metric's spec, observed value and unit
-// from a budget. Both ruleMetricMatches and evaluateOne go through here so
-// availability and semantics cannot diverge.
+// metricObservationFor resolves the inline budget metric's spec, observed
+// value and unit from a budget. Both ruleMetricMatches and evaluateOne go
+// through here so availability and semantics cannot diverge.
 func metricObservationFor(rule *configstoreTables.TableAlertRule, budget *configstoreTables.TableBudget) (alertMetricSpec, float64, bool) {
-	spec, ok := alertMetricSpecFor(rule.Metric)
-	if !ok {
+	var spec alertBudgetMetricSpec
+	switch rule.Metric {
+	case configstoreTables.AlertMetricBudgetUsagePercent:
+		spec = budgetUsagePercentSpec
+	case configstoreTables.AlertMetricBudgetUsageAmount:
+		spec = budgetUsageAmountSpec
+	default:
 		return alertMetricSpec{}, 0, false
 	}
 	value, ok := spec.value(budget, budget.EffectiveMaxLimit())
 	if !ok {
 		return alertMetricSpec{}, 0, false
 	}
-	return spec, value, true
+	return spec.alertMetricSpec, value, true
 }
 
 // ruleMetricMatches limits evaluation to the metrics the inline path can
@@ -436,14 +537,7 @@ func eventForMetric(metric string) string {
 	if spec, ok := alertMetricSpecFor(metric); ok {
 		return spec.event
 	}
-	switch metric {
-	case configstoreTables.AlertMetricSpendRate:
-		return string(configstoreTables.WebhookEventAlertSpendRate)
-	case configstoreTables.AlertMetricErrorRate:
-		return string(configstoreTables.WebhookEventAlertErrorRate)
-	default:
-		return string(configstoreTables.WebhookEventAlertBudgetThreshold)
-	}
+	return string(configstoreTables.WebhookEventAlertBudgetThreshold)
 }
 
 // scopeTypeForBudget / scopeIDForBudget reduce a budget to the (type, id)
@@ -474,4 +568,109 @@ func scopeIDForBudget(b *configstoreTables.TableBudget) string {
 	default:
 		return ""
 	}
+}
+
+// lookupModelConfig resolves a budget's owning model config through the
+// in-process TTL cache. Failures (including not-found) are cached as nil for
+// one TTL window so hot-path evaluations degrade to model-scope-only without
+// hammering the store.
+func (e *AlertEvaluator) lookupModelConfig(ctx context.Context, id string) *configstoreTables.TableModelConfig {
+	if e == nil || e.store == nil || id == "" {
+		return nil
+	}
+	now := e.now()
+	e.modelConfigMu.Lock()
+	if entry, ok := e.modelConfigs[id]; ok && now.Before(entry.expires) {
+		mc := entry.mc
+		e.modelConfigMu.Unlock()
+		return mc
+	}
+	e.modelConfigMu.Unlock()
+
+	mc, err := e.store.GetModelConfigByID(ctx, id)
+	if err != nil {
+		e.logger.Debug("alert: model config %s lookup failed: %v", id, err)
+		mc = nil
+	}
+
+	e.modelConfigMu.Lock()
+	if e.modelConfigs == nil {
+		e.modelConfigs = make(map[string]cachedModelConfig)
+	}
+	e.modelConfigs[id] = cachedModelConfig{mc: mc, expires: now.Add(alertModelConfigCacheTTL)}
+	e.modelConfigMu.Unlock()
+	return mc
+}
+
+func (e *AlertEvaluator) alertScopesForBudget(ctx context.Context, budget *configstoreTables.TableBudget) []alertScope {
+	var mc *configstoreTables.TableModelConfig
+	if budget != nil && budget.ModelConfigID != nil && *budget.ModelConfigID != "" {
+		mc = e.lookupModelConfig(ctx, *budget.ModelConfigID)
+	}
+	return budgetsToAlertScopes(budget, mc)
+}
+
+// EvaluateSpendRate is the background metric entry point for spend_rate rules.
+// It evaluates every enabled spend_rate rule matching the budget's scopes
+// against the observed $/hour rate, reusing the unified
+// trigger/cooldown/delivery/recovery chain. Returns the number of rules whose
+// threshold matched.
+func (e *AlertEvaluator) EvaluateSpendRate(ctx context.Context, budget *configstoreTables.TableBudget, ratePerHour float64) int {
+	if e == nil || budget == nil {
+		return 0
+	}
+	matched := 0
+	mctx := alertMetricContext{max: budget.EffectiveMaxLimit()}
+	for _, scope := range e.alertScopesForBudget(ctx, budget) {
+		rules, err := e.rules.Get(ctx, e.store, scope.ScopeType, scope.ScopeID)
+		if err != nil {
+			e.logger.Warn("alert: list rules for %s/%s failed: %v", scope.ScopeType, scope.ScopeID, err)
+			continue
+		}
+		for i := range rules {
+			rule := &rules[i]
+			if rule.Metric != configstoreTables.AlertMetricSpendRate {
+				continue
+			}
+			if e.evaluateRuleValue(ctx, rule, scope.ScopeType, scope.ScopeID, ratePerHour, spendRateSpec, mctx) {
+				matched++
+			}
+		}
+	}
+	return matched
+}
+
+// EvaluateErrorRate is the background metric entry point for error_rate rules.
+// It enumerates enabled error_rate rules across all scopes and asks observe
+// for each rule's window error rate (percent). A nil/error/unavailable
+// observation is skipped without creating or resolving events; an observed
+// value goes through the unified trigger/cooldown/delivery/recovery chain.
+func (e *AlertEvaluator) EvaluateErrorRate(ctx context.Context, observe func(ctx context.Context, rule *configstoreTables.TableAlertRule) (float64, bool, error)) int {
+	if e == nil || observe == nil {
+		return 0
+	}
+	rules, err := e.store.ListEnabledAlertRulesByMetric(ctx, configstoreTables.AlertMetricErrorRate)
+	if err != nil {
+		e.logger.Warn("alert: list error_rate rules failed: %v", err)
+		return 0
+	}
+	matched := 0
+	for i := range rules {
+		rule := &rules[i]
+		if rule.Status != configstoreTables.AlertStatusEnabled {
+			continue
+		}
+		value, available, err := observe(ctx, rule)
+		if err != nil {
+			e.logger.Warn("alert: error_rate observation for rule %s failed: %v", rule.ID, err)
+			continue
+		}
+		if !available {
+			continue
+		}
+		if e.evaluateRuleValue(ctx, rule, rule.ScopeType, rule.ScopeID, value, errorRateSpec, alertMetricContext{}) {
+			matched++
+		}
+	}
+	return matched
 }

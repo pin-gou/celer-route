@@ -2,6 +2,7 @@ package governance
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -20,7 +21,8 @@ type fakeAlertStore struct {
 
 	rules []tables.TableAlertRule
 	// events keyed by id, with the latest triggered_at per (rule, scope).
-	events map[string]*tables.TableAlertEvent
+	events       map[string]*tables.TableAlertEvent
+	modelConfigs map[string]*tables.TableModelConfig
 
 	createCalls  int
 	updateCalls  int
@@ -54,6 +56,29 @@ func (f *fakeAlertStore) ListAlertRulesForScope(_ context.Context, scopeType, sc
 		if r.ScopeType == scopeType && r.ScopeID == scopeID {
 			out = append(out, r)
 		}
+	}
+	return out, nil
+}
+
+func (f *fakeAlertStore) GetModelConfigByID(_ context.Context, id string) (*tables.TableModelConfig, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if mc, ok := f.modelConfigs[id]; ok {
+		cp := *mc
+		return &cp, nil
+	}
+	return nil, errors.New("model config not found")
+}
+
+func (f *fakeAlertStore) ListEnabledAlertRulesByMetric(_ context.Context, metric string) ([]tables.TableAlertRule, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []tables.TableAlertRule
+	for _, r := range f.rules {
+		if r.Status != tables.AlertStatusEnabled || r.Metric != metric {
+			continue
+		}
+		out = append(out, r)
 	}
 	return out, nil
 }
@@ -340,8 +365,9 @@ func TestAlertEvaluatorDisabledRuleSkipped(t *testing.T) {
 }
 
 // TestAlertEvaluatorIgnoresErrorRateAndCacheMissRules locks in the
-// inline-path whitelist: only budget_usage_* metrics are evaluated
-// inline; error_rate / cache_miss_rate are P1 and should never match.
+// inline-path whitelist: only budget_usage_* metrics are evaluated inline;
+// spend_rate / error_rate are evaluated by the background alert_metric job
+// and cache_miss_rate stays disabled, so none should match inline.
 func TestAlertEvaluatorIgnoresErrorRateAndCacheMissRules(t *testing.T) {
 	store := newFakeAlertStore()
 	store.rules = []tables.TableAlertRule{
@@ -620,4 +646,185 @@ func TestAlertEvaluatorResolvePreservesExistingResolvedAt(t *testing.T) {
 	assert.Equal(t, oldResolved, *store.events["already-resolved"].ResolvedAt)
 	assert.Equal(t, int64(0), store.resolveRows, "already-resolved rows must not be updated")
 	assert.Equal(t, 0, store.createCalls)
+}
+
+// TestBudgetsToAlertScopesUserAndModel pins R7 scope mapping:
+//   - model scope uses scope_id = model_config_id (consistent with
+//     TableBudget.ModelConfigID and the existing model-scope alert analytics);
+//   - a budget owned by a user-scope model config additionally fans out to
+//     AlertScopeUser with scope_id = the model config's scope_id (the user_id).
+func TestBudgetsToAlertScopesUserAndModel(t *testing.T) {
+	mcID := "mc-1"
+	budget := &tables.TableBudget{ID: "b-1", ModelConfigID: &mcID}
+	scopeID := "user-1"
+	mc := &tables.TableModelConfig{
+		ID:        mcID,
+		Scope:     tables.ModelConfigScopeUser,
+		ScopeID:   &scopeID,
+		ModelName: tables.ModelConfigAllModels,
+	}
+	scopes := budgetsToAlertScopes(budget, mc)
+	assert.Contains(t, scopes, alertScope{tables.AlertScopeModel, mcID})
+	assert.Contains(t, scopes, alertScope{tables.AlertScopeUser, "user-1"})
+
+	// Without the model config the model scope still uses the model_config_id
+	// and no user scope is emitted.
+	onlyModel := budgetsToAlertScopes(budget, nil)
+	assert.Contains(t, onlyModel, alertScope{tables.AlertScopeModel, mcID})
+	for _, s := range onlyModel {
+		assert.NotEqual(t, tables.AlertScopeUser, s.ScopeType)
+	}
+}
+
+// TestAlertEvaluatorUserAndModelScopeRulesFire pins the end-to-end R7 path:
+// a user-scoped model-config budget drives both a user-scoped rule (scope_id
+// = user_id) and a model-scoped rule (scope_id = model_config_id) on the
+// inline soft-threshold path.
+func TestAlertEvaluatorUserAndModelScopeRulesFire(t *testing.T) {
+	store := newFakeAlertStore()
+	mcID := "mc-1"
+	userID := "user-1"
+	store.modelConfigs = map[string]*tables.TableModelConfig{
+		mcID: {ID: mcID, Scope: tables.ModelConfigScopeUser, ScopeID: &userID, ModelName: tables.ModelConfigAllModels},
+	}
+	store.rules = []tables.TableAlertRule{
+		{
+			ID: "rule-user", Name: "user 80%",
+			ScopeType: tables.AlertScopeUser, ScopeID: userID,
+			Metric: tables.AlertMetricBudgetUsagePercent, Comparison: tables.AlertComparisonGTE,
+			Threshold: 80, CooldownMinutes: 60, Status: tables.AlertStatusEnabled,
+		},
+		{
+			ID: "rule-model", Name: "model $50",
+			ScopeType: tables.AlertScopeModel, ScopeID: mcID,
+			Metric: tables.AlertMetricBudgetUsageAmount, Comparison: tables.AlertComparisonGTE,
+			Threshold: 50, CooldownMinutes: 60, Status: tables.AlertStatusEnabled,
+		},
+	}
+	eval := NewAlertEvaluator(store, noopLogger{}, nil)
+	eval.EvaluateSoftThresholds(context.Background(), &EvaluationResult{
+		Decision: DecisionAllow,
+		BudgetInfo: []*tables.TableBudget{
+			{ID: "budget-1", ModelConfigID: &mcID, MaxLimit: 100, CurrentUsage: 85},
+		},
+	})
+	require.Equal(t, 2, store.createCalls, "both user-scope and model-scope rules should fire")
+	gotScopes := map[string]bool{}
+	for _, ev := range store.events {
+		gotScopes[ev.ScopeType+"/"+ev.ScopeID] = true
+	}
+	assert.True(t, gotScopes[tables.AlertScopeUser+"/"+userID], "user-scope rule must fire with user_id")
+	assert.True(t, gotScopes[tables.AlertScopeModel+"/"+mcID], "model-scope rule must fire with model_config_id")
+}
+
+// TestAlertEvaluatorSpendRateFiresCooldownAndResolves pins the spend_rate
+// background metric path: it fires with the $/hour observed value, honours
+// cooldown with zero writes, and resolves when the observed rate falls back
+// below threshold.
+func TestAlertEvaluatorSpendRateFiresCooldownAndResolves(t *testing.T) {
+	store := newFakeAlertStore()
+	store.rules = []tables.TableAlertRule{
+		{
+			ID: "rule-spend", Name: "spend fast",
+			ScopeType: tables.AlertScopeGlobal,
+			Metric:    tables.AlertMetricSpendRate, Comparison: tables.AlertComparisonGTE,
+			Threshold: 10, CooldownMinutes: 60, Status: tables.AlertStatusEnabled,
+		},
+	}
+	teamID := "t1"
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	eval := NewAlertEvaluator(store, noopLogger{}, nil)
+	eval.now = func() time.Time { return now }
+	budget := &tables.TableBudget{ID: "budget-1", TeamID: &teamID, MaxLimit: 100, CurrentUsage: 60}
+
+	// $12/hour > $10/hour threshold -> fires once.
+	eval.EvaluateSpendRate(context.Background(), budget, 12)
+	require.Equal(t, 1, store.createCalls)
+	var first *tables.TableAlertEvent
+	for _, ev := range store.events {
+		first = ev
+	}
+	require.NotNil(t, first)
+	assert.Equal(t, string(tables.WebhookEventAlertSpendRate), first.Event)
+	assert.InDelta(t, 12.0, first.MetricValue, 0.0001)
+	assert.Contains(t, first.Message, "$")
+	assert.Contains(t, first.Message, "/h")
+
+	// Inside cooldown -> suppressed with zero extra writes.
+	now = now.Add(30 * time.Minute)
+	eval.EvaluateSpendRate(context.Background(), budget, 15)
+	assert.Equal(t, 1, store.createCalls, "cooldown suppression must not write")
+
+	// Rate falls below threshold -> unresolved firing event is resolved.
+	now = now.Add(10 * time.Minute)
+	eval.EvaluateSpendRate(context.Background(), budget, 4)
+	assert.Equal(t, int64(1), store.resolveRows, "falling back below threshold must resolve the firing event")
+	require.NotNil(t, first.ResolvedAt)
+
+	// Past cooldown, breach again creates a fresh unresolved event.
+	now = now.Add(2 * time.Hour)
+	eval.EvaluateSpendRate(context.Background(), budget, 11)
+	assert.Equal(t, 2, store.createCalls)
+}
+
+// TestAlertEvaluatorErrorRateFiresResolvesAndSkipsUnavailable pins the
+// error_rate background metric path: threshold breach fires with a percent
+// value, recovery resolves, and an unavailable data source is skipped
+// without creating or resolving anything.
+func TestAlertEvaluatorErrorRateFiresResolvesAndSkipsUnavailable(t *testing.T) {
+	store := newFakeAlertStore()
+	store.rules = []tables.TableAlertRule{
+		{
+			ID: "rule-err", Name: "error spike",
+			ScopeType: tables.AlertScopeGlobal,
+			Metric:    tables.AlertMetricErrorRate, Comparison: tables.AlertComparisonGTE,
+			Threshold: 5, CooldownMinutes: 60, Status: tables.AlertStatusEnabled,
+		},
+	}
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	eval := NewAlertEvaluator(store, noopLogger{}, nil)
+	eval.now = func() time.Time { return now }
+
+	// 8% > 5% -> fires.
+	matched := eval.EvaluateErrorRate(context.Background(), func(_ context.Context, _ *tables.TableAlertRule) (float64, bool, error) {
+		return 8, true, nil
+	})
+	require.Equal(t, 1, matched)
+	require.Equal(t, 1, store.createCalls)
+	var first *tables.TableAlertEvent
+	for _, ev := range store.events {
+		first = ev
+	}
+	require.NotNil(t, first)
+	assert.Equal(t, string(tables.WebhookEventAlertErrorRate), first.Event)
+	assert.InDelta(t, 8.0, first.MetricValue, 0.0001)
+	assert.Contains(t, first.Message, "%")
+
+	// Same window inside cooldown -> no new event.
+	now = now.Add(30 * time.Second)
+	eval.EvaluateErrorRate(context.Background(), func(_ context.Context, _ *tables.TableAlertRule) (float64, bool, error) {
+		return 9, true, nil
+	})
+	assert.Equal(t, 1, store.createCalls)
+
+	// Data source missing (available=false) -> skip, do not resolve.
+	now = now.Add(10 * time.Minute)
+	eval.EvaluateErrorRate(context.Background(), func(_ context.Context, _ *tables.TableAlertRule) (float64, bool, error) {
+		return 0, false, nil
+	})
+	assert.Equal(t, int64(0), store.resolveRows, "unavailable data source must not resolve firing events")
+
+	// Observer error -> skip safely, still unresolved.
+	eval.EvaluateErrorRate(context.Background(), func(_ context.Context, _ *tables.TableAlertRule) (float64, bool, error) {
+		return 0, false, errors.New("logstore down")
+	})
+	assert.Equal(t, int64(0), store.resolveRows)
+
+	// Error rate falls below threshold -> resolves.
+	now = now.Add(10 * time.Minute)
+	eval.EvaluateErrorRate(context.Background(), func(_ context.Context, _ *tables.TableAlertRule) (float64, bool, error) {
+		return 1, true, nil
+	})
+	assert.Equal(t, int64(1), store.resolveRows)
+	require.NotNil(t, first.ResolvedAt)
 }
