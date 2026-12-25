@@ -84,6 +84,63 @@ func TestStandardCostWithFallback(t *testing.T) {
 	}
 }
 
+func TestEffectiveMargin(t *testing.T) {
+	if got := EffectiveMargin(nil); got != 1.0 {
+		t.Errorf("nil profile margin = %v, want 1.0", got)
+	}
+	standard := &tables.TableTeamPricingProfile{Mode: tables.TeamPricingModeStandard, MarginMultiplier: 1.5}
+	if got := EffectiveMargin(standard); got != 1.5 {
+		t.Errorf("standard profile margin = %v, want 1.5", got)
+	}
+	actual := &tables.TableTeamPricingProfile{Mode: tables.TeamPricingModeActual, MarginMultiplier: 1.8}
+	if got := EffectiveMargin(actual); got != 1.0 {
+		t.Errorf("actual profile margin = %v, want 1.0", got)
+	}
+	belowOne := &tables.TableTeamPricingProfile{Mode: tables.TeamPricingModeStandard, MarginMultiplier: 0.5}
+	if got := EffectiveMargin(belowOne); got != 1.0 {
+		t.Errorf("sub-1 margin = %v, want clamped 1.0", got)
+	}
+}
+
+func TestTeamCharge(t *testing.T) {
+	price := &tables.TableStandardPrice{InputCostPerMillion: 2.50, OutputCostPerMillion: 10.00}
+	usage := &schemas.BifrostLLMUsage{PromptTokens: 1000, CompletionTokens: 500}
+	base := 0.0075
+
+	if got := TeamCharge(price, usage, nil, 99); diffFloat(got, base) > 1e-9 {
+		t.Errorf("nil profile TeamCharge = %v, want %v", got, base)
+	}
+
+	margin := &tables.TableTeamPricingProfile{Mode: tables.TeamPricingModeStandard, MarginMultiplier: 1.5}
+	if got := TeamCharge(price, usage, margin, 99); diffFloat(got, base*1.5) > 1e-9 {
+		t.Errorf("standard margin TeamCharge = %v, want %v", got, base*1.5)
+	}
+
+	actual := &tables.TableTeamPricingProfile{Mode: tables.TeamPricingModeActual, MarginMultiplier: 1.5}
+	if got := TeamCharge(price, usage, actual, 0.99); diffFloat(got, 0.99) > 1e-9 {
+		t.Errorf("actual mode TeamCharge = %v, want fallback 0.99", got)
+	}
+
+	// No standard price row → fallback actual cost; margin still applies on
+	// the standard side, while actual mode returns the fallback directly.
+	if got := TeamCharge(nil, usage, nil, 0.99); diffFloat(got, 0.99) > 1e-9 {
+		t.Errorf("no-price nil profile TeamCharge = %v, want 0.99", got)
+	}
+	if got := TeamCharge(nil, usage, margin, 0.99); diffFloat(got, 0.99*1.5) > 1e-9 {
+		t.Errorf("no-price margin TeamCharge = %v, want %v", got, 0.99*1.5)
+	}
+	if got := TeamCharge(nil, usage, actual, 0.99); diffFloat(got, 0.99) > 1e-9 {
+		t.Errorf("no-price actual TeamCharge = %v, want 0.99", got)
+	}
+}
+
+func diffFloat(a, b float64) float64 {
+	if a > b {
+		return a - b
+	}
+	return b - a
+}
+
 func TestApplyFXUSD(t *testing.T) {
 	if got := ApplyFXUSD(0, 1.5); got != 0 {
 		t.Errorf("zero rate returns 0, got %v", got)

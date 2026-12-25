@@ -37,22 +37,23 @@ type teamScopeRankingRow struct {
 	cost     float64
 }
 
-func (s *teamScopeRankingStore) GetDimensionRankings(_ context.Context, filters logstore.SearchFilters, dimension logstore.RankingDimension) (*logstore.DimensionRankingResult, error) {
-	s.gotFilters = filters
-	teamAllowed := func(teamID string) bool {
-		if len(filters.TeamIDs) == 0 {
+func (s *teamScopeRankingStore) teamAllowed(filters logstore.SearchFilters, teamID string) bool {
+	if len(filters.TeamIDs) == 0 {
+		return true
+	}
+	for _, id := range filters.TeamIDs {
+		if id == teamID {
 			return true
 		}
-		for _, id := range filters.TeamIDs {
-			if id == teamID {
-				return true
-			}
-		}
-		return false
 	}
+	return false
+}
+
+func (s *teamScopeRankingStore) GetDimensionRankings(_ context.Context, filters logstore.SearchFilters, dimension logstore.RankingDimension) (*logstore.DimensionRankingResult, error) {
+	s.gotFilters = filters
 	result := &logstore.DimensionRankingResult{Dimension: dimension}
 	for _, row := range s.rows {
-		if !teamAllowed(row.teamID) {
+		if !s.teamAllowed(filters, row.teamID) {
 			continue
 		}
 		result.Rankings = append(result.Rankings, logstore.DimensionRankingWithTrend{
@@ -65,6 +66,36 @@ func (s *teamScopeRankingStore) GetDimensionRankings(_ context.Context, filters 
 		})
 	}
 	return result, nil
+}
+
+func (s *teamScopeRankingStore) GetCostAllocationBuckets(_ context.Context, filters logstore.SearchFilters, dimension logstore.RankingDimension) (*logstore.CostAllocationResult, error) {
+	s.gotFilters = filters
+	result := &logstore.CostAllocationResult{Dimension: dimension}
+	for _, row := range s.rows {
+		if !s.teamAllowed(filters, row.teamID) {
+			continue
+		}
+		id := row.userID
+		name := row.userName
+		if dimension == logstore.RankingDimensionTeam {
+			id = row.teamID
+			name = row.teamID
+		}
+		result.Buckets = append(result.Buckets, logstore.CostAllocationBucket{
+			DimensionID:   id,
+			DimensionName: name,
+			Provider:      "openai",
+			Model:         "gpt-4o",
+			Requests:      row.requests,
+			TotalTokens:   row.requests * 10,
+			ActualCost:    row.cost,
+		})
+	}
+	return result, nil
+}
+
+func (s *teamScopeRankingStore) GetCostAllocationBucketsByTime(ctx context.Context, filters logstore.SearchFilters, dimension logstore.RankingDimension, _ int64) (*logstore.CostAllocationResult, error) {
+	return s.GetCostAllocationBuckets(ctx, filters, dimension)
 }
 
 // newTeamScopeStore returns a store with one user in team-A, one in team-B and

@@ -96,6 +96,15 @@ type LogStore interface {
 	GetProviderRankings(ctx context.Context, filters SearchFilters) (*ProviderRankingResult, error)
 	GetUserRankings(ctx context.Context, filters SearchFilters) (*UserRankingResult, error)
 	GetDimensionRankings(ctx context.Context, filters SearchFilters, dimension RankingDimension) (*DimensionRankingResult, error)
+	// GetCostAllocationBuckets returns usage and actual cost aggregated by
+	// (dimension id, provider, model) for the cost-allocation reports. It is
+	// additive to GetDimensionRankings and carries the token breakdown and
+	// provider/model split the standard-book pricer needs.
+	GetCostAllocationBuckets(ctx context.Context, filters SearchFilters, dimension RankingDimension) (*CostAllocationResult, error)
+	// GetCostAllocationBucketsByTime is GetCostAllocationBuckets with each
+	// bucket further split by bucketSizeSeconds-wide time buckets (the trend
+	// report). BucketTimestamp is populated for every row.
+	GetCostAllocationBucketsByTime(ctx context.Context, filters SearchFilters, dimension RankingDimension, bucketSizeSeconds int64) (*CostAllocationResult, error)
 	// GetDimensionCostHistogram returns time-bucketed cost data grouped by the specified dimension (e.g., team_id, customer_id).
 	GetDimensionCostHistogram(ctx context.Context, filters SearchFilters, bucketSizeSeconds int64, dimension HistogramDimension) (*DimensionCostHistogramResult, error)
 	// GetDimensionTokenHistogram returns time-bucketed token usage grouped by the specified dimension.

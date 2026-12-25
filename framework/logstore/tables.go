@@ -2208,6 +2208,10 @@ const (
 	RankingDimensionVirtualKey   RankingDimension = "virtual_key"
 	RankingDimensionApp          RankingDimension = "app"
 	RankingDimensionUserAgent    RankingDimension = "user_agent"
+	// RankingDimensionProvider groups by the provider column. It is deliberately
+	// absent from ValidRankingDimensions so the public ranking endpoint does not
+	// expose it yet; the cost-allocation report reader uses it directly.
+	RankingDimensionProvider RankingDimension = "provider"
 )
 
 var ValidRankingDimensions = map[RankingDimension]bool{
@@ -2233,6 +2237,7 @@ var dimensionColumns = map[RankingDimension]dimensionColumnDef{
 	RankingDimensionVirtualKey:   {IDCol: "virtual_key_id", NameCol: "virtual_key_name"},
 	RankingDimensionApp:          {IDCol: "app", NameCol: "app"},
 	RankingDimensionUserAgent:    {IDCol: "user_agent", NameCol: "user_agent"},
+	RankingDimensionProvider:     {IDCol: "provider", NameCol: "provider"},
 }
 
 func DimensionColumnDef(d RankingDimension) (idCol, nameCol string, ok bool) {
@@ -2258,6 +2263,31 @@ type DimensionRankingTrend struct {
 type DimensionRankingWithTrend struct {
 	DimensionRankingEntry
 	Trend DimensionRankingTrend `json:"trend"`
+}
+
+// CostAllocationBucket is one (dimension, provider, model) aggregate used by
+// the cost-allocation reports to re-price usage off the standard price book.
+// ActualCost is the gateway's actual cost (SUM(logs.cost)); the token fields
+// let the handler recompute the standard-book charge without a per-row query.
+type CostAllocationBucket struct {
+	BucketTimestamp  *time.Time `json:"bucket_timestamp,omitempty"`
+	DimensionID      string     `json:"dimension_id"`
+	DimensionName    string     `json:"dimension_name,omitempty"`
+	Provider         string     `json:"provider"`
+	Model            string     `json:"model"`
+	Requests         int64      `json:"requests"`
+	PromptTokens     int64      `json:"prompt_tokens"`
+	CompletionTokens int64      `json:"completion_tokens"`
+	CachedReadTokens int64      `json:"cached_read_tokens"`
+	TotalTokens      int64      `json:"total_tokens"`
+	ActualCost       float64    `json:"actual_cost"`
+}
+
+// CostAllocationResult is the response of GetCostAllocationBuckets /
+// GetCostAllocationBucketsByTime.
+type CostAllocationResult struct {
+	Buckets   []CostAllocationBucket `json:"buckets"`
+	Dimension RankingDimension       `json:"dimension"`
 }
 
 type DimensionRankingResult struct {

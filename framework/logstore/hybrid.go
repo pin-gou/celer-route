@@ -1035,6 +1035,18 @@ func (h *HybridLogStore) GetDimensionRankings(ctx context.Context, filters Searc
 	return h.inner.GetDimensionRankings(ctx, filters, dimension)
 }
 
+// GetCostAllocationBuckets delegates to the inner store and returns usage and
+// actual cost aggregated by (dimension id, provider, model).
+func (h *HybridLogStore) GetCostAllocationBuckets(ctx context.Context, filters SearchFilters, dimension RankingDimension) (*CostAllocationResult, error) {
+	return h.inner.GetCostAllocationBuckets(ctx, filters, dimension)
+}
+
+// GetCostAllocationBucketsByTime delegates to the inner store and returns the
+// time-bucketed version of the cost-allocation aggregates.
+func (h *HybridLogStore) GetCostAllocationBucketsByTime(ctx context.Context, filters SearchFilters, dimension RankingDimension, bucketSizeSeconds int64) (*CostAllocationResult, error) {
+	return h.inner.GetCostAllocationBucketsByTime(ctx, filters, dimension, bucketSizeSeconds)
+}
+
 // GetDimensionCostHistogram delegates to the inner store and returns a cost
 // histogram bucketed by bucketSizeSeconds and grouped by the given dimension.
 func (h *HybridLogStore) GetDimensionCostHistogram(ctx context.Context, filters SearchFilters, bucketSizeSeconds int64, dimension HistogramDimension) (*DimensionCostHistogramResult, error) {
