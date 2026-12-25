@@ -622,22 +622,22 @@
 
 ### Phase 9：P2 安全基线打磨——Cookie Secure、结构化 actor 日志与 MCP SSRF 说明（P2 · K5 + S5 + R5 + V4 收口）
 
-- [ ] 9.1 **red before green（cookies `Secure`）**：先补/改失败测试：
+- [x] 9.1 **red before green（cookies `Secure`）**：先补/改失败测试：
   - `transports/celer-route-http/handlers/session_test.go`（无则新增/扩展）、`member_auth_test.go`：设置 `X-Forwarded-Proto: https` 时 Set-Cookie 含 `Secure`；**直连 TLS（`ctx.IsTLS()` 为真、无转发头）** 时 admin 登录/登出与 member 登录/清除 cookie 均含 `Secure`；纯 HTTP 时不带 `Secure`；先确认直连 TLS 用例失败。
-- [ ] 9.2 统一 HTTPS 判定：抽取共享 helper（放在既有 handlers 文件如 `middlewares.go` 或新 `httpshelpers.go`——Go 文件名不带下划线，遵循 AGENTS.md 命名规则），判断 `X-Forwarded-Proto == "https" || ctx.IsTLS()`，供 `session.go`（login/logout cookie）与 `member_auth.go`（`MemberLoginCookie`/`MemberClearCookie`）复用，与 `SecurityHeadersMiddleware` 一致；保留 cookie 其他属性（HttpOnly/SameSite/Path/Expire）不变；补 helper 与 handler Set-Cookie 测试。
-- [ ] 9.3 **结构化 actor 审计日志（S5，不新增表/API）**：
+- [x] 9.2 统一 HTTPS 判定：抽取共享 helper（放在既有 handlers 文件如 `middlewares.go` 或新 `httpshelpers.go`——Go 文件名不带下划线，遵循 AGENTS.md 命名规则），判断 `X-Forwarded-Proto == "https" || ctx.IsTLS()`，供 `session.go`（login/logout cookie）与 `member_auth.go`（`MemberLoginCookie`/`MemberClearCookie`）复用，与 `SecurityHeadersMiddleware` 一致；保留 cookie 其他属性（HttpOnly/SameSite/Path/Expire）不变；补 helper 与 handler Set-Cookie 测试。
+- [x] 9.3 **结构化 actor 审计日志（S5，不新增表/API）**：
   - 新增/复用统一操作日志 helper（如 handlers `audithelpers.go`，handler 侧 + 需要时 configstore/agent 可复用；日志字段建议 `event=<action>`、`actor_type=admin|member`、`actor_id`、目标标识（`vk_id`/`key_id`/`provider`/`team_id`/`user_id`/`invitation_id`/`role`）、UTC 时间；绝不包含密钥/明文/邀请 token/密码）；
   - 覆盖关键安全写操作：provider key rotate（现有 operator 日志对齐 helper）、成员自助 VK rotate/disable（成功与失败都记录 actor=member user id）、管理员重置密码令牌、停用用户（disable/disable-vks）、重新启用/角色变更/移除成员、邀请吊销/重发/拒绝等（复用 `adminUserIDFromContext`/现有 operator 解析；在对应 handlers 中记录）；若 handler/日志测试基础设施支持捕获 logger，补最小日志字段测试；否则至少为 helper 写单元测试并保证编译/调用点覆盖审计清单（不新增表、不新增端点）。
-- [ ] 9.4 **MCP SSRF 错误提示与运营路径（R5，不新增字段）**：
+- [x] 9.4 **MCP SSRF 错误提示与运营路径（R5，不新增字段）**：
   - `core/mcp/clientmanager.go`（及必要时 `core/network/ssrf.go` 错误文本仅扩展上下文，不改变阻断策略）：当拨号因 SSRF 策略被拒绝（loopback/私有/CGNAT/link-local/元数据）时，连接错误包含可读指导：目标被严格 SSRF 策略阻断，内网/本机 MCP server 需通过部署层受控代理/allowlist/公开入口运维路径接入，当前版本不提供放开开关；不泄露敏感信息/不新增配置；
   - 抽取可单测的错误格式化 helper 并补 `core/mcp` 测试（拒绝内网主机时的错误包含指导文案，正常目标行为不变）；检查 MCP 相关公开错误/日志不暴露内部 IP 列表策略细节以外的新信息（保持可诊断）；
   - UI 说明与文案：在 `ui/app/workspace/mcp-registry/views/mcpClientForm.tsx`（网络连接类型/URL 字段附近或帮助文案）及 MCP 相关 i18n（`ui/locales/{en,zh-CN}/mcp.json`，若存在）补充「严格 SSRF 阻断，内网/本地服务请走代理/allowlist/公开入口」提示，不新增开关字段；补/更新 vitest（如有表单测试）；官网详细说明在 Phase 10 文档中落地；
   - **provider-harness 豁免说明**：仅 MCP 连接错误提示与 UI/文档，不改变 provider 推理 wire 与拨号策略。
-- [ ] 9.5 **文案/错误本地化收口（V4）**：
+- [x] 9.5 **文案/错误本地化收口（V4）**：
   - 检索并清理内部阶段代号/技术文案残留：`grep -rn "Phase [0-9]\|D9\|G7" transports/config.schema.json core/schemas framework/encrypt framework/configstore transports/celer-route-http/handlers transports/celer-route-http/lib cmd/admin ui/locales`，确保目标 5 相关文案无内部代号；
   - 对新增/调整的安全端点错误（provider rotate、成员密码/邀请、启动守卫/CLI、MCP SSRF、encryption salt）确保后端消息有可读原因/下一步，UI 对已知消息做 i18n 映射（复用 Phase 5/8 已补映射；补齐遗留项，如成员密码/邀请/unsafe/VK 更新/用户停用等），未知错误 fallback `getErrorMessage`；不吞真实错误；
   - 补/更新受影响 vitest 错误展示断言（本地化后不回退英文技术句裸奔）；不删改既有 testid。
-- [ ] 9.6 回归检查：确认 cookie helper 不改 auth 中间件 401 分流与 kind 隔离逻辑；确认审计日志不泄露新值/旧值/token；确认 MCP SSRF 拨号仍拒绝所有私网/元数据目标（既有 SSRF 测试不回归）。
+- [x] 9.6 回归检查：确认 cookie helper 不改 auth 中间件 401 分流与 kind 隔离逻辑；确认审计日志不泄露新值/旧值/token；确认 MCP SSRF 拨号仍拒绝所有私网/元数据目标（既有 SSRF 测试不回归）。
 
 **涉及文件**：
 - `transports/celer-route-http/handlers/session.go`、`member_auth.go`、`middlewares.go`（或共享 helper 文件 `httpshelpers.go`）

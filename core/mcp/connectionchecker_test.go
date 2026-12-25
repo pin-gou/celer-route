@@ -138,6 +138,7 @@ func TestPerformCheck_NilConn_SharedAuthType_Sticky_NeverAttemptsAdminDiscovery(
 // the periodic checker, exactly like a per_user_oauth client already does
 // (TestPerformCheck_NilConn_PerUserOAuth_SuccessUpdatesToolMap).
 func TestPerformCheck_NilConn_SharedAuthType_PerCall_SuccessUpdatesToolMap(t *testing.T) {
+	allowLoopbackMCPDialerForTest(t)
 	for _, authType := range []schemas.MCPAuthType{schemas.MCPAuthTypeHeaders, schemas.MCPAuthTypeOauth} {
 		t.Run(string(authType), func(t *testing.T) {
 			ts, _ := buildAdminDiscoveryHTTPServer(t)
@@ -212,6 +213,7 @@ func TestPerformCheck_NilConn_SharedAuthType_TriggersReconnect(t *testing.T) {
 // admin_tool_discovery_test.go) rather than mocking the connect/discover
 // cycle away.
 func TestPerformCheck_NilConn_PerUserOAuth_SuccessUpdatesToolMap(t *testing.T) {
+	allowLoopbackMCPDialerForTest(t)
 	ts, _ := buildAdminDiscoveryHTTPServer(t)
 
 	cred := &fakeAdminCredStore{headers: http.Header{"Authorization": []string{"Bearer admin-token"}}}

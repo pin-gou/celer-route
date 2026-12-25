@@ -6,6 +6,7 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { getErrorMessage, useUpdateUserMutation } from "@/lib/store";
 import type { AdminUserView } from "@/lib/store/apis/usersApi";
 import { AdminEditUserFormSchema, adminEditUserFormSchema } from "@/lib/types/schemas";
+import { localizeSecurityErrorMessage } from "@/lib/utils/securityErrorMessages";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useEffect, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
@@ -58,7 +59,7 @@ export default function EditUserSheet({
 			toast.success(t("users.edit.success", { email: user.email }));
 			onOpenChange(false);
 		} catch (e) {
-			setSubmitError(getErrorMessage(e));
+			setSubmitError(localizeSecurityErrorMessage(getErrorMessage(e), t));
 		}
 	};
 

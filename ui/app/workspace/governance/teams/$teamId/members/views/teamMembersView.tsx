@@ -37,6 +37,7 @@ import {
 } from "@/lib/store";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import type { TeamMember, TeamRole } from "@/lib/store/apis/teamsApi";
+import { localizeSecurityErrorMessage } from "@/lib/utils/securityErrorMessages";
 import { Link, useParams } from "@tanstack/react-router";
 import {
 	AlertTriangle,
@@ -100,7 +101,7 @@ export default function TeamMembersView() {
 			toast.success(t("teams.inviteSuccess", { email }));
 			setInviteSheetOpen(false);
 		} catch (e) {
-			toast.error(getErrorMessage(e));
+			toast.error(localizeSecurityErrorMessage(getErrorMessage(e), t));
 		}
 	};
 
@@ -110,7 +111,7 @@ export default function TeamMembersView() {
 			toast.success(t("teams.inviteRevoked"));
 			setPendingRevoke(null);
 		} catch (e) {
-			toast.error(getErrorMessage(e));
+			toast.error(localizeSecurityErrorMessage(getErrorMessage(e), t));
 		}
 	};
 
@@ -126,7 +127,7 @@ export default function TeamMembersView() {
 			await resendTeamInvitation({ teamID: teamId, invitationID }).unwrap();
 			toast.success(t("teams.inviteResent"));
 		} catch (e) {
-			toast.error(getErrorMessage(e));
+			toast.error(localizeSecurityErrorMessage(getErrorMessage(e), t));
 		} finally {
 			setResendingID(null);
 		}
@@ -440,7 +441,7 @@ function MemberRow({ teamID, member, onConfigureQuota }: { teamID: string; membe
 			toast.success(t("teams.memberAction.roleUpdated"));
 			setRolePickerOpen(false);
 		} catch (e) {
-			toast.error(errorStatus(e) === 409 ? t("teams.memberAction.lastOwnerError") : getErrorMessage(e));
+			toast.error(errorStatus(e) === 409 ? t("teams.memberAction.lastOwnerError") : localizeSecurityErrorMessage(getErrorMessage(e), t));
 		}
 	};
 
@@ -453,7 +454,7 @@ function MemberRow({ teamID, member, onConfigureQuota }: { teamID: string; membe
 			);
 			setConfirmRemoveOpen(false);
 		} catch (e) {
-			toast.error(errorStatus(e) === 409 ? t("teams.memberAction.lastOwnerError") : getErrorMessage(e));
+			toast.error(errorStatus(e) === 409 ? t("teams.memberAction.lastOwnerError") : localizeSecurityErrorMessage(getErrorMessage(e), t));
 		}
 	};
 

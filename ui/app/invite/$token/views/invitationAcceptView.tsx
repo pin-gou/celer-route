@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { useBranding } from "@/lib/hooks/useBranding";
 import { getErrorMessage, useAcceptInvitationMutation, useDeclineInvitationMutation, useGetInvitationByTokenQuery } from "@/lib/store/apis";
 import { InviteAcceptFormSchema, inviteAcceptFormSchema } from "@/lib/types/schemas";
+import { localizeSecurityErrorMessage } from "@/lib/utils/securityErrorMessages";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Eye, EyeOff } from "lucide-react";
 import { useTheme } from "next-themes";
@@ -120,7 +121,7 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 			setAcceptedEmail(result.user?.email ?? null);
 			setHasAccepted(true);
 		} catch (err) {
-			setSubmitError(getErrorMessage(err));
+			setSubmitError(localizeSecurityErrorMessage(getErrorMessage(err), t));
 		}
 	};
 
@@ -134,10 +135,10 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 				// Terminal already (accepted/revoked/expired/declined): mirror the
 				// existing 410 semantics by reloading the invitation so the page
 				// renders the precise terminal state instead of a stale form.
-				setDeclineError(getErrorMessage(err));
+				setDeclineError(localizeSecurityErrorMessage(getErrorMessage(err), t));
 				refetch();
 			} else {
-				setDeclineError(getErrorMessage(err));
+				setDeclineError(localizeSecurityErrorMessage(getErrorMessage(err), t));
 			}
 		}
 	};

@@ -351,3 +351,14 @@ func TestSSRFSafeDialContextWithAllowlist_NilAllowlistMatchesPlainDialContext(t 
 		t.Fatalf("expected blocked-connection error, got %v", err)
 	}
 }
+
+func TestSSRFSafeDialContextReturnedErrorWrapsSentinel(t *testing.T) {
+	dial := SSRFSafeDialContext(time.Second)
+	_, err := dial(context.Background(), "tcp", "127.0.0.1:80")
+	if !errors.Is(err, ErrNonPublicAddress) {
+		t.Fatalf("expected errors.Is(err, ErrNonPublicAddress), got %v", err)
+	}
+	if !strings.Contains(err.Error(), "blocked connection to non-public address") {
+		t.Fatalf("error text must remain stable, got %v", err)
+	}
+}

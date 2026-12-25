@@ -133,9 +133,13 @@ func (h *InvitationHandler) createInvitation(ctx *fasthttp.RequestCtx) {
 		UpdatedAt:       now,
 	}
 	if err := h.store.CreateInvitation(ctx, inv); err != nil {
+		logAudit("invitation.create", auditActorAdmin, creatorID, auditOutcomeFail,
+			"team_id", teamID, "reason", "create_failed")
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to create invitation: %v", err))
 		return
 	}
+	logAudit("invitation.create", auditActorAdmin, creatorID, auditOutcomeOK,
+		"team_id", teamID, "invitation_id", inv.ID, "role", inv.RoleInTeam)
 	SendJSONWithStatus(ctx, map[string]any{
 		"invitation": invitationView(inv),
 		"link":       "/invite/" + inv.Token,
@@ -205,10 +209,15 @@ func (h *InvitationHandler) revokeInvitation(ctx *fasthttp.RequestCtx) {
 	}
 	inv.MarkRevoked()
 	inv.UpdatedAt = time.Now().UTC()
+	actor := h.adminUserIDFromContext(ctx)
 	if err := h.store.UpdateInvitation(ctx, inv); err != nil {
+		logAudit("invitation.revoke", auditActorAdmin, actor, auditOutcomeFail,
+			"team_id", inv.TeamID, "invitation_id", inv.ID, "reason", "update_failed")
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to revoke invitation: %v", err))
 		return
 	}
+	logAudit("invitation.revoke", auditActorAdmin, actor, auditOutcomeOK,
+		"team_id", inv.TeamID, "invitation_id", inv.ID)
 	SendJSON(ctx, map[string]any{"invitation": invitationView(inv)})
 }
 
@@ -238,7 +247,8 @@ func (h *InvitationHandler) resendInvitation(ctx *fasthttp.RequestCtx) {
 		}
 		return
 	}
-	logger.Info("Invitation resent: team=%s invitation=%s (operator=%s)", teamID, invID, h.adminUserIDFromContext(ctx))
+	logAudit("invitation.resend", auditActorAdmin, h.adminUserIDFromContext(ctx), auditOutcomeOK,
+		"team_id", teamID, "invitation_id", inv.ID)
 	SendJSON(ctx, map[string]any{
 		"token":      inv.Token,
 		"link":       "/invite/" + inv.Token,
@@ -371,8 +381,8 @@ func (h *InvitationHandler) updateTeamMemberRole(ctx *fasthttp.RequestCtx) {
 			}
 			return
 		}
-		logger.Info("Team member role changed: team=%s user=%s %s -> %s (operator=%s)",
-			teamID, userID, oldRole, role, h.adminUserIDFromContext(ctx))
+		logAudit("team_member.role_change", auditActorAdmin, h.adminUserIDFromContext(ctx), auditOutcomeOK,
+			"team_id", teamID, "user_id", userID, "role", role, "previous_role", oldRole)
 		member.RoleInTeam = role
 	}
 
@@ -470,8 +480,8 @@ func (h *InvitationHandler) removeTeamMember(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	logger.Info("Team member removed: team=%s user=%s disabled_virtual_keys=%d (operator=%s)",
-		teamID, userID, len(disabled), h.adminUserIDFromContext(ctx))
+	logAudit("team_member.remove", auditActorAdmin, h.adminUserIDFromContext(ctx), auditOutcomeOK,
+		"team_id", teamID, "user_id", userID, "disabled_virtual_keys", fmt.Sprintf("%d", len(disabled)))
 
 	// The DB flags are authoritative, but the governance plugin evaluates
 	// against an in-memory snapshot. Evict the deactivated keys now so a removed
@@ -624,18 +634,30 @@ func (h *InvitationHandler) acceptInvitation(ctx *fasthttp.RequestCtx) {
 		Now:          now,
 	})
 	if err != nil {
+		invID := ""
+		if inv != nil {
+			invID = inv.ID
+		}
 		switch {
 		case errors.Is(err, configstore.ErrInvitationNotFound),
 			errors.Is(err, configstore.ErrInvitationNotUsable):
+			logAudit("invitation.accept", auditActorMember, "", auditOutcomeFail,
+				"invitation_id", invID, "reason", "not_usable")
 			SendError(ctx, fasthttp.StatusGone, "Invitation is no longer valid")
 		case errors.Is(err, configstore.ErrUserDisabled):
+			logAudit("invitation.accept", auditActorMember, "", auditOutcomeFail,
+				"invitation_id", invID, "reason", "user_disabled")
 			SendError(ctx, fasthttp.StatusConflict, "User account is disabled; ask an administrator to re-enable the account before accepting a password reset")
 		default:
+			logAudit("invitation.accept", auditActorMember, "", auditOutcomeFail,
+				"invitation_id", invID, "reason", "accept_failed")
 			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to accept invitation: %v", err))
 		}
 		return
 	}
 
+	logAudit("invitation.accept", auditActorMember, result.User.ID, auditOutcomeOK,
+		"invitation_id", result.Invitation.ID, "team_id", result.Invitation.TeamID, "role", result.Invitation.RoleInTeam)
 	SendJSONWithStatus(ctx, map[string]any{
 		"message": "Invitation accepted",
 		"user":    memberUserView(result.User),
@@ -654,16 +676,25 @@ func (h *InvitationHandler) declineInvitation(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "token is required")
 		return
 	}
-	if _, err := h.store.DeclineInvitation(ctx, token, time.Now().UTC()); err != nil {
+	inv, err := h.store.DeclineInvitation(ctx, token, time.Now().UTC())
+	if err != nil {
 		switch {
 		case errors.Is(err, configstore.ErrInvitationNotFound),
 			errors.Is(err, configstore.ErrInvitationNotUsable):
+			logAudit("invitation.decline", auditActorMember, "", auditOutcomeFail, "reason", "not_usable")
 			SendError(ctx, fasthttp.StatusGone, "Invitation is no longer valid")
 		default:
+			logAudit("invitation.decline", auditActorMember, "", auditOutcomeFail, "reason", "decline_failed")
 			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to decline invitation: %v", err))
 		}
 		return
 	}
+	invID, teamID := "", ""
+	if inv != nil {
+		invID, teamID = inv.ID, inv.TeamID
+	}
+	logAudit("invitation.decline", auditActorMember, "", auditOutcomeOK,
+		"invitation_id", invID, "team_id", teamID)
 	SendJSON(ctx, map[string]any{"message": "Invitation declined"})
 }
 

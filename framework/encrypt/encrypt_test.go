@@ -245,12 +245,12 @@ func TestKDFDeterministic(t *testing.T) {
 	}
 }
 
-// TestPlaintextPolicy_D9 verifies the D9 fail-closed behaviour: when no
+// TestPlaintextPolicy_FailClosed verifies the fail-closed behaviour: when no
 // encryption key is initialised and the operator has not opted in to plaintext
 // storage, Encrypt must refuse to write the secret rather than silently
 // returning the plaintext. Decrypt must return ErrEncryptionKeyNotInitialized
 // so callers can detect a misconfigured boot.
-func TestPlaintextPolicy_D9(t *testing.T) {
+func TestPlaintextPolicy_FailClosed(t *testing.T) {
 	// Reset to "no key, no opt-in" — this mirrors a fresh process with an
 	// empty config.json. The package-level state persists across tests in
 	// this binary, so we have to defend against leakage from earlier tests.

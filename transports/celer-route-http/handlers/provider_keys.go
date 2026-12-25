@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/bytedance/sonic"
 	"github.com/google/uuid"
@@ -524,6 +523,8 @@ func (h *ProviderHandler) rotateProviderKey(ctx *fasthttp.RequestCtx) {
 	rotatedKey.Value = schemas.SecretVar{Val: payload.Value, SecretType: schemas.SecretTypePlainText}
 
 	if err := h.inMemoryStore.UpdateProviderKey(ctx, provider, keyID, rotatedKey); err != nil {
+		logAudit("provider_key.rotate", auditActorAdmin, h.rotateOperator(ctx), auditOutcomeFail,
+			"provider", string(provider), "key_id", keyID, "error", err.Error())
 		logger.Warn("Failed to rotate key %s for provider %s: %v", keyID, provider, err)
 		if errors.Is(err, lib.ErrNotFound) {
 			SendError(ctx, fasthttp.StatusNotFound, "Provider key not found; refresh the key list and try again")
@@ -562,10 +563,11 @@ func (h *ProviderHandler) rotateProviderKey(ctx *fasthttp.RequestCtx) {
 	// succeeded. The credential itself never enters the log — only identifiers
 	// and the refresh error reason.
 	operator := h.rotateOperator(ctx)
-	rotatedAt := time.Now().UTC().Format(time.RFC3339)
-	logger.Info("event=provider_key.rotate actor=%s provider=%s key_id=%s refresh_status=%s at=%s", operator, provider, keyID, refreshStatus, rotatedAt)
+	logAudit("provider_key.rotate", auditActorAdmin, operator, auditOutcomeOK,
+		"provider", string(provider), "key_id", keyID, "refresh_status", refreshStatus)
 	if refreshErr != nil {
-		logger.Warn("event=provider_key.rotate.refresh_failed actor=%s provider=%s key_id=%s at=%s error=%q", operator, provider, keyID, rotatedAt, refreshErr.Error())
+		logAuditWarn("provider_key.rotate.refresh_failed", auditActorAdmin, operator, auditOutcomeFail,
+			"provider", string(provider), "key_id", keyID, "error", refreshErr.Error())
 	}
 
 	SendJSON(ctx, RotateProviderKeyResponse{

@@ -159,8 +159,8 @@ func (h *SessionHandler) login(ctx *fasthttp.RequestCtx) {
 	cookie.SetPath("/")
 	cookie.SetHTTPOnly(true)
 	cookie.SetSameSite(fasthttp.CookieSameSiteLaxMode)
-	// Check if source is https then set secure
-	if string(ctx.Request.Header.Peek("X-Forwarded-Proto")) == "https" {
+	// Set Secure for both proxied HTTPS and direct TLS connections.
+	if isHTTPSRequest(ctx) {
 		cookie.SetSecure(true)
 	}
 	ctx.Response.Header.SetCookie(cookie)
@@ -194,8 +194,8 @@ func (h *SessionHandler) logout(ctx *fasthttp.RequestCtx) {
 	cookie.SetPath("/")
 	cookie.SetHTTPOnly(true)
 	cookie.SetSameSite(fasthttp.CookieSameSiteLaxMode)
-	// Check if source is https then set secure
-	if string(ctx.Request.Header.Peek("X-Forwarded-Proto")) == "https" {
+	// Set Secure for both proxied HTTPS and direct TLS connections.
+	if isHTTPSRequest(ctx) {
 		cookie.SetSecure(true)
 	}
 	ctx.Response.Header.SetCookie(cookie)

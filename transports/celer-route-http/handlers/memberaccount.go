@@ -155,6 +155,7 @@ func (h *MemberAccountHandler) changePassword(ctx *fasthttp.RequestCtx) {
 		// 400 rather than 401: the session is still valid, only the supplied
 		// current password is wrong, and the SPA's global 401 handler would
 		// otherwise bounce the member back to the login screen.
+		logAudit("member.password_change", auditActorMember, user.ID, auditOutcomeFail, "reason", "current_password_incorrect")
 		SendError(ctx, fasthttp.StatusBadRequest, "Current password is incorrect")
 		return
 	}
@@ -178,6 +179,7 @@ func (h *MemberAccountHandler) changePassword(ctx *fasthttp.RequestCtx) {
 	}
 
 	MemberClearCookie(ctx)
+	logAudit("member.password_change", auditActorMember, user.ID, auditOutcomeOK)
 	SendJSON(ctx, map[string]any{"message": "Password changed successfully"})
 }
 
@@ -198,5 +200,6 @@ func (h *MemberAccountHandler) logoutAll(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	MemberClearCookie(ctx)
+	logAudit("member.logout_all", auditActorMember, userID, auditOutcomeOK)
 	SendJSON(ctx, map[string]any{"message": "Signed out of all devices"})
 }

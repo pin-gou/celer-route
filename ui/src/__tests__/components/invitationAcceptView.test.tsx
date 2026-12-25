@@ -24,7 +24,11 @@ vi.mock("@/lib/store/apis", () => ({
 	useGetInvitationByTokenQuery: () => mocks.queryState,
 	useAcceptInvitationMutation: () => [mocks.accept, { isLoading: false }],
 	useDeclineInvitationMutation: () => [mocks.decline, { isLoading: false }],
-	getErrorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
+	getErrorMessage: (error: unknown) => {
+		if (error instanceof Error) return error.message;
+		const e = error as { data?: { error?: { message?: string } }; message?: string };
+		return e?.data?.error?.message ?? e?.message ?? String(error);
+	},
 }));
 
 vi.mock("@/lib/hooks/useBranding", () => ({
@@ -165,7 +169,34 @@ describe("InvitationAcceptView", () => {
 		await waitFor(() => {
 			expect(mocks.queryState.refetch).toHaveBeenCalledTimes(1);
 		});
-		expect(screen.getByTestId("invite-accept-decline-error")).toBeTruthy();
+		const declineError = screen.getByTestId("invite-accept-decline-error");
+		expect(declineError).toBeTruthy();
+		expect(declineError.textContent).toBe("securityErrors.invitationInvalid");
+	});
+
+	it.each([
+		[
+			"password policy rejection",
+			"password must include: at least one uppercase letter, at least one special character",
+			"securityErrors.passwordPolicy",
+		],
+		[
+			"disabled account reset acceptance",
+			"User account is disabled; ask an administrator to re-enable the account before accepting a password reset",
+			"securityErrors.userDisabledAcceptReset",
+		],
+	])("localizes a backend %s instead of showing raw English", async (_label, rawMessage, expectedKey) => {
+		mocks.queryState.data = pendingInvitation;
+		mocks.accept.mockReturnValue({
+			unwrap: () => Promise.reject({ status: 400, data: { error: { message: rawMessage } } }),
+		});
+		render(<InvitationAcceptView token="tok-1" />);
+		fireEvent.change(screen.getByTestId("invite-accept-password"), { target: { value: "StrongPassword1!" } });
+		fireEvent.change(screen.getByTestId("invite-accept-confirm-password"), { target: { value: "StrongPassword1!" } });
+		fireEvent.click(screen.getByTestId("invite-accept-submit"));
+		await waitFor(() => {
+			expect(screen.getByTestId("invite-accept-submit-error").textContent).toBe(expectedKey);
+		});
 	});
 
 	it("accepts a valid submission and guides the user to /member", async () => {

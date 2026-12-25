@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { getErrorMessage, useDisableUserMutation, useDisableUserVksMutation, useGetUserQuery, useUpdateUserMutation } from "@/lib/store";
+import { localizeSecurityErrorMessage } from "@/lib/utils/securityErrorMessages";
 import { Link, useParams } from "@tanstack/react-router";
 import { ArrowLeft, KeyRound, Loader2, Pencil, ShieldOff, UserCheck } from "lucide-react";
 import { useState } from "react";
@@ -93,7 +94,7 @@ export default function UserDetailView() {
 			toast.success(t("users.disableSuccess", { email: user.email }));
 			setPendingDisable(false);
 		} catch (e) {
-			toast.error(getErrorMessage(e));
+			toast.error(localizeSecurityErrorMessage(getErrorMessage(e), t));
 		}
 	};
 
@@ -103,7 +104,7 @@ export default function UserDetailView() {
 			toast.success(t("users.disableVksSuccess", { count: res.count, email: user.email }));
 			setPendingDisableVks(false);
 		} catch (e) {
-			toast.error(getErrorMessage(e));
+			toast.error(localizeSecurityErrorMessage(getErrorMessage(e), t));
 		}
 	};
 
@@ -113,7 +114,7 @@ export default function UserDetailView() {
 			toast.success(t("users.reEnable.success", { email: user.email }));
 			setPendingReEnable(false);
 		} catch (e) {
-			toast.error(getErrorMessage(e));
+			toast.error(localizeSecurityErrorMessage(getErrorMessage(e), t));
 		}
 	};
 

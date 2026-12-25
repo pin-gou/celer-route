@@ -1096,5 +1096,25 @@
 		"teamFilterActive": "仅显示团队 {{team}} 的申请",
 		"clearTeamFilter": "清除团队筛选",
 		"openTeam": "打开团队"
+	},
+	"securityErrors": {
+		"passwordPolicy": "密码不符合安全策略：至少 12 位，并包含大写字母、小写字母、数字和特殊字符。",
+		"passwordRequired": "请输入密码。",
+		"currentPasswordRequired": "请输入当前密码。",
+		"newPasswordRequired": "请输入新密码。",
+		"currentPasswordIncorrect": "当前密码不正确。",
+		"invitationInvalid": "该邀请链接已失效，请联系管理员重新获取。",
+		"invitationNotFound": "未找到邀请。",
+		"userDisabledAcceptReset": "账号已停用，请先联系管理员重新启用后再接受密码重置。",
+		"userDisabledResetToken": "账号已停用，请先重新启用该用户后再签发重置密码令牌。",
+		"lastTeamOwner": "无法降级或移除团队最后一名活跃所有者，请先将其他成员设为所有者。",
+		"teamMemberNotFound": "未找到团队成员。",
+		"userNotFound": "未找到用户。",
+		"teamNotFound": "未找到团队。",
+		"virtualKeyNotFound": "未找到虚拟密钥。",
+		"virtualKeyInactive": "该虚拟密钥已停用或已过期，请创建新密钥。",
+		"virtualKeyNameExists": "已存在同名的虚拟密钥。",
+		"allowAllKeysTeamForbidden": "团队归属的虚拟密钥不能允许使用全部提供商密钥，请显式列出团队密钥。",
+		"ssrfBlocked": "目标被严格 SSRF 策略阻断。内网或本机服务请通过部署层受控反向代理、allowlist 或公网入口接入；当前版本不提供放开该策略的设置。"
 	}
 }

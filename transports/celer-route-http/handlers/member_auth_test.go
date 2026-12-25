@@ -806,3 +806,56 @@ func TestValidateSessionRejectsMemberSessionKind(t *testing.T) {
 		t.Fatal("admin session token should still validate")
 	}
 }
+
+func TestMemberCookiesSetSecureForProxyHTTPSAndDirectTLS(t *testing.T) {
+	cases := []struct {
+		name       string
+		directTLS  bool
+		xfp        string
+		wantSecure bool
+	}{
+		{name: "plain http", wantSecure: false},
+		{name: "forwarded https", xfp: "https", wantSecure: true},
+		{name: "direct tls", directTLS: true, wantSecure: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newFakeMemberConfigStore()
+			u := &tables.TableUser{
+				ID:     "user-1",
+				Email:  "alice@example.com",
+				Status: tables.UserStatusActive,
+			}
+			if err := u.SetPassword("hunter2"); err != nil {
+				t.Fatalf("SetPassword: %v", err)
+			}
+			store.seedUser(t, u)
+			h := NewMemberSessionHandler(store)
+
+			loginCtx := newHTTPSCookieTestCtx(t, fasthttp.MethodPost, "/api/member/login", []byte(`{"email":"alice@example.com","password":"hunter2"}`), tc.directTLS, tc.xfp)
+			h.login(loginCtx)
+			if loginCtx.Response.StatusCode() != fasthttp.StatusOK {
+				t.Fatalf("member login: want 200, got %d body=%s", loginCtx.Response.StatusCode(), loginCtx.Response.Body())
+			}
+			loginCookie := setCookieHeader(t, loginCtx, MemberSessionCookieName)
+			if got := strings.Contains(loginCookie, "; secure"); got != tc.wantSecure {
+				t.Fatalf("member login Set-Cookie secure=%v want %v: %s", got, tc.wantSecure, loginCookie)
+			}
+			if !strings.Contains(loginCookie, "httponly") || !strings.Contains(loginCookie, "path=/") || !strings.Contains(loginCookie, "samesite=lax") {
+				t.Fatalf("member login cookie attributes changed unexpectedly: %s", loginCookie)
+			}
+
+			logoutCtx := newHTTPSCookieTestCtx(t, fasthttp.MethodPost, "/api/member/logout", nil, tc.directTLS, tc.xfp)
+			logoutCtx.Request.Header.SetCookie(MemberSessionCookieName, responseCookieValue(t, loginCtx, MemberSessionCookieName))
+			h.logout(logoutCtx)
+			if logoutCtx.Response.StatusCode() != fasthttp.StatusOK {
+				t.Fatalf("member logout: want 200, got %d body=%s", logoutCtx.Response.StatusCode(), logoutCtx.Response.Body())
+			}
+			logoutCookie := setCookieHeader(t, logoutCtx, MemberSessionCookieName)
+			if got := strings.Contains(logoutCookie, "; secure"); got != tc.wantSecure {
+				t.Fatalf("member logout Set-Cookie secure=%v want %v: %s", got, tc.wantSecure, logoutCookie)
+			}
+		})
+	}
+}

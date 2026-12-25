@@ -142,6 +142,7 @@ func buildAdminDiscoveryHTTPServer(t *testing.T) (*httptest.Server, *adminDiscov
 // verified at the wire (the fake upstream sees the exact same bearer token),
 // not just by dispatch happening.
 func TestPerformAdminToolDiscovery_PerUserOAuth_ExtractsBearerTokenAndDispatches(t *testing.T) {
+	allowLoopbackMCPDialerForTest(t)
 	ts, rec := buildAdminDiscoveryHTTPServer(t)
 
 	cred := &fakeAdminCredStore{headers: http.Header{"Authorization": []string{"Bearer admin-secret-token"}}}
@@ -198,6 +199,7 @@ func TestPerformAdminToolDiscovery_PerUserOAuth_EmptyBearerToken_ErrorsWithoutDi
 // dropped or duplicated) and reaches VerifyHeadersConnection — verified at
 // the wire.
 func TestPerformAdminToolDiscovery_PerUserHeaders_ConvertsHeadersAndDispatches(t *testing.T) {
+	allowLoopbackMCPDialerForTest(t)
 	ts, rec := buildAdminDiscoveryHTTPServer(t)
 
 	cred := &fakeAdminCredStore{headers: http.Header{
@@ -261,6 +263,7 @@ func TestPerformAdminToolDiscovery_UnsupportedAuthType_ReturnsError(t *testing.T
 // delegates to ConnectionHeaders for a per-call client (see credstore's
 // shared_oauth.go) instead of erroring.
 func TestPerformAdminToolDiscovery_SharedOAuth_PerCall_ExtractsBearerTokenAndDispatches(t *testing.T) {
+	allowLoopbackMCPDialerForTest(t)
 	ts, rec := buildAdminDiscoveryHTTPServer(t)
 
 	cred := &fakeAdminCredStore{headers: http.Header{"Authorization": []string{"Bearer shared-secret-token"}}}
@@ -292,6 +295,7 @@ func TestPerformAdminToolDiscovery_SharedOAuth_PerCall_ExtractsBearerTokenAndDis
 // is the shared headers/none counterpart, table-driven since both route
 // through the same headers-map dispatch branch as per_user_headers.
 func TestPerformAdminToolDiscovery_SharedHeadersAndNone_PerCall_ConvertsHeadersAndDispatches(t *testing.T) {
+	allowLoopbackMCPDialerForTest(t)
 	for _, authType := range []schemas.MCPAuthType{schemas.MCPAuthTypeHeaders, schemas.MCPAuthTypeNone} {
 		t.Run(string(authType), func(t *testing.T) {
 			ts, rec := buildAdminDiscoveryHTTPServer(t)
@@ -329,6 +333,7 @@ func TestPerformAdminToolDiscovery_SharedHeadersAndNone_PerCall_ConvertsHeadersA
 // erroring on "user headers are required" — that guard is per_user_headers
 // specific.
 func TestPerformAdminToolDiscovery_SharedHeaders_PerCall_EmptyHeadersStillDispatches(t *testing.T) {
+	allowLoopbackMCPDialerForTest(t)
 	ts, _ := buildAdminDiscoveryHTTPServer(t)
 
 	cred := &fakeAdminCredStore{headers: http.Header{}} // resolves to nothing

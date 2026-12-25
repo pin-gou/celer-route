@@ -2,12 +2,19 @@ package network
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"strings"
 	"time"
 )
+
+// ErrNonPublicAddress is wrapped by SSRFSafeDialContext when a dial is refused
+// because a resolved address is loopback, private, CGNAT, link-local,
+// multicast, unspecified, or a metadata endpoint. Callers can detect it with
+// errors.Is to add context-specific guidance without parsing error strings.
+var ErrNonPublicAddress = errors.New("blocked connection to non-public address")
 
 // cgnat is the RFC 6598 Carrier-Grade NAT shared address space (100.64.0.0/10).
 // It is reserved for provider-internal networks and is used for pod IPs on some
@@ -145,7 +152,7 @@ func ssrfSafeDialContext(resolver ipLookuper, dial func(ctx context.Context, net
 		}
 		for _, ip := range ips {
 			if !IsPublicIP(ip) && !allow.Permits(host, ip) {
-				return nil, fmt.Errorf("blocked connection to non-public address %s (host %s)", ip, host)
+				return nil, fmt.Errorf("%w %s (host %s)", ErrNonPublicAddress, ip, host)
 			}
 		}
 		return dial(ctx, netw, net.JoinHostPort(ips[0].String(), port))

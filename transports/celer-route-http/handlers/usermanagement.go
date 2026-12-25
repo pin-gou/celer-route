@@ -181,6 +181,8 @@ func (h *UserManagementHandler) updateUser(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusNotFound, "User not found")
 		return
 	}
+	oldRole := user.Role
+	oldStatus := user.Status
 	payload := struct {
 		DisplayName *string `json:"display_name,omitempty"`
 		Role        *string `json:"role,omitempty"`
@@ -240,6 +242,15 @@ func (h *UserManagementHandler) updateUser(ctx *fasthttp.RequestCtx) {
 			}
 		}
 	}
+	actor := h.adminUserIDFromContext(ctx)
+	if oldRole != user.Role {
+		logAudit("user.role_change", auditActorAdmin, actor, auditOutcomeOK,
+			"user_id", user.ID, "role", user.Role, "previous_role", oldRole)
+	}
+	if payload.Status != nil && oldStatus != user.Status {
+		logAudit("user.status_change", auditActorAdmin, actor, auditOutcomeOK,
+			"user_id", user.ID, "status", user.Status, "previous_status", oldStatus)
+	}
 	SendJSON(ctx, map[string]any{"user": memberUserView(user)})
 }
 
@@ -266,17 +277,21 @@ func (h *UserManagementHandler) disableUser(ctx *fasthttp.RequestCtx) {
 	}
 	user.Status = tables.UserStatusDisabled
 	user.UpdatedAt = time.Now().UTC()
+	actor := h.adminUserIDFromContext(ctx)
 	// Status flip and member-session revocation are one atomic transaction:
 	// disabling must invalidate existing member cookies immediately, and
 	// re-enabling later must not resurrect them (the rows are already gone).
 	if err := h.store.DisableUserAndRevokeSessions(ctx, user); err != nil {
 		if errors.Is(err, configstore.ErrNotFound) {
+			logAudit("user.disable", auditActorAdmin, actor, auditOutcomeFail, "user_id", userID, "reason", "not_found")
 			SendError(ctx, fasthttp.StatusNotFound, "User not found")
 			return
 		}
+		logAudit("user.disable", auditActorAdmin, actor, auditOutcomeFail, "user_id", userID, "reason", "update_failed")
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to disable user: %v", err))
 		return
 	}
+	logAudit("user.disable", auditActorAdmin, actor, auditOutcomeOK, "user_id", user.ID)
 	SendJSON(ctx, map[string]any{"user": memberUserView(user)})
 }
 
@@ -292,9 +307,13 @@ func (h *UserManagementHandler) disableVks(ctx *fasthttp.RequestCtx) {
 	}
 	ids, err := h.store.DisableUserVKeys(ctx, userID)
 	if err != nil {
+		logAudit("user.disable_vks", auditActorAdmin, h.adminUserIDFromContext(ctx), auditOutcomeFail,
+			"user_id", userID, "reason", "update_failed")
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to disable VKs: %v", err))
 		return
 	}
+	logAudit("user.disable_vks", auditActorAdmin, h.adminUserIDFromContext(ctx), auditOutcomeOK,
+		"user_id", userID, "disabled_count", fmt.Sprintf("%d", len(ids)))
 	SendJSON(ctx, map[string]any{
 		"disabled_virtual_key_ids": ids,
 		"count":                    len(ids),
@@ -322,7 +341,10 @@ func (h *UserManagementHandler) resetPasswordToken(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusNotFound, "User not found")
 		return
 	}
+	actor := h.adminUserIDFromContext(ctx)
 	if user.Status == tables.UserStatusDisabled {
+		logAudit("user.reset_password_token", auditActorAdmin, actor, auditOutcomeFail,
+			"user_id", userID, "reason", "user_disabled")
 		SendError(ctx, fasthttp.StatusConflict, "User account is disabled; re-enable the user before issuing a password reset token")
 		return
 	}
@@ -349,7 +371,7 @@ func (h *UserManagementHandler) resetPasswordToken(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	now := time.Now().UTC()
-	creator := h.adminUserIDFromContext(ctx)
+	creator := actor
 	inv := &tables.TableInvitation{
 		ID:              uuid.New().String(),
 		TeamID:          payload.TeamID,
@@ -363,9 +385,13 @@ func (h *UserManagementHandler) resetPasswordToken(ctx *fasthttp.RequestCtx) {
 		UpdatedAt:       now,
 	}
 	if err := h.store.CreateInvitation(ctx, inv); err != nil {
+		logAudit("user.reset_password_token", auditActorAdmin, actor, auditOutcomeFail,
+			"user_id", userID, "reason", "create_failed")
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to create reset token: %v", err))
 		return
 	}
+	logAudit("user.reset_password_token", auditActorAdmin, actor, auditOutcomeOK,
+		"user_id", userID, "invitation_id", inv.ID, "team_id", inv.TeamID, "role", inv.RoleInTeam)
 	SendJSONWithStatus(ctx, map[string]any{
 		"token":      inv.Token,
 		"link":       "/invite/" + inv.Token,
@@ -391,9 +417,12 @@ func (h *UserManagementHandler) deleteUser(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	if err := h.store.DeleteUser(ctx, userID); err != nil {
+		logAudit("user.delete", auditActorAdmin, h.adminUserIDFromContext(ctx), auditOutcomeFail,
+			"user_id", userID, "reason", "delete_failed")
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to delete user: %v", err))
 		return
 	}
+	logAudit("user.delete", auditActorAdmin, h.adminUserIDFromContext(ctx), auditOutcomeOK, "user_id", userID)
 	SendJSON(ctx, map[string]any{"deleted": userID})
 }
 

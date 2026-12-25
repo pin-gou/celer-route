@@ -13,7 +13,8 @@
 		"status": "状态",
 		"lastActive": "最后活跃",
 		"noClients": "未配置客户端",
-		"noClientsDesc": "添加您的第一个 MCP 客户端以开始使用"
+		"noClientsDesc": "添加您的第一个 MCP 客户端以开始使用",
+		"ssrfHint": "出站连接执行严格 SSRF 策略：环回地址、私网、CGNAT、链路本地及元数据地址均会被阻断。内网或本机 MCP 服务请通过受控反向代理、allowlist 或公网入口接入。"
 	},
 	"servers": {
 		"title": "MCP 服务器",

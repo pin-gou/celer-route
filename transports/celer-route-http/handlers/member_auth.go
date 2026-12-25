@@ -192,7 +192,7 @@ func MemberLoginCookie(ctx *fasthttp.RequestCtx, token string) {
 	cookie.SetPath("/")
 	cookie.SetHTTPOnly(true)
 	cookie.SetSameSite(fasthttp.CookieSameSiteLaxMode)
-	if string(ctx.Request.Header.Peek("X-Forwarded-Proto")) == "https" {
+	if isHTTPSRequest(ctx) {
 		cookie.SetSecure(true)
 	}
 	ctx.Response.Header.SetCookie(cookie)
@@ -210,7 +210,7 @@ func MemberClearCookie(ctx *fasthttp.RequestCtx) {
 	cookie.SetPath("/")
 	cookie.SetHTTPOnly(true)
 	cookie.SetSameSite(fasthttp.CookieSameSiteLaxMode)
-	if string(ctx.Request.Header.Peek("X-Forwarded-Proto")) == "https" {
+	if isHTTPSRequest(ctx) {
 		cookie.SetSecure(true)
 	}
 	ctx.Response.Header.SetCookie(cookie)

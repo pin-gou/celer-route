@@ -33,6 +33,7 @@ import {
 	useUpdateUserMutation,
 } from "@/lib/store";
 import type { AdminUserView } from "@/lib/store/apis/usersApi";
+import { localizeSecurityErrorMessage } from "@/lib/utils/securityErrorMessages";
 import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
 import { useDebouncedValue } from "@/hooks/useDebounce";
 import { Link } from "@tanstack/react-router";
@@ -106,7 +107,7 @@ export default function UsersTable() {
 			toast.success(t("users.disableSuccess", { email: user.email }));
 			setPendingDisable(null);
 		} catch (e) {
-			toast.error(getErrorMessage(e));
+			toast.error(localizeSecurityErrorMessage(getErrorMessage(e), t));
 		}
 	};
 
@@ -116,7 +117,7 @@ export default function UsersTable() {
 			toast.success(t("users.reEnable.success", { email: user.email }));
 			setPendingReEnable(null);
 		} catch (e) {
-			toast.error(getErrorMessage(e));
+			toast.error(localizeSecurityErrorMessage(getErrorMessage(e), t));
 		}
 	};
 
@@ -126,7 +127,7 @@ export default function UsersTable() {
 			toast.success(t("users.disableVksSuccess", { count: res.count, email: user.email }));
 			setPendingDisableVks(null);
 		} catch (e) {
-			toast.error(getErrorMessage(e));
+			toast.error(localizeSecurityErrorMessage(getErrorMessage(e), t));
 		}
 	};
 
@@ -136,7 +137,7 @@ export default function UsersTable() {
 			toast.success(t("users.deleteSuccess", { email: user.email }));
 			setPendingDelete(null);
 		} catch (e) {
-			toast.error(getErrorMessage(e));
+			toast.error(localizeSecurityErrorMessage(getErrorMessage(e), t));
 		}
 	};
 
@@ -147,7 +148,7 @@ export default function UsersTable() {
 			setPendingReset(user);
 			toast.success(t("users.resetTokenIssued"));
 		} catch (e) {
-			toast.error(getErrorMessage(e));
+			toast.error(localizeSecurityErrorMessage(getErrorMessage(e), t));
 		}
 	};
 

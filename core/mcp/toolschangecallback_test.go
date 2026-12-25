@@ -69,6 +69,7 @@ func TestSetClientTools_UnknownClient_DoesNotFireCallback(t *testing.T) {
 // sticky clients have the identical "freshly discovered tools never reach
 // the DB" gap per-call ones do, so both must go through the same seam.
 func TestConnectToMCPClient_SuccessfulDial_FiresToolsChangeCallback(t *testing.T) {
+	allowLoopbackMCPDialerForTest(t)
 	ts := buildGatedMCPServer(t, nil)
 
 	m := NewMCPManager(context.Background(), schemas.MCPConfig{}, nil, &MockLogger{}, nil)
@@ -93,6 +94,7 @@ func TestConnectToMCPClient_SuccessfulDial_FiresToolsChangeCallback(t *testing.T
 // tools could silently drift out of sync with the DB indefinitely, since
 // nothing else revisits a per-call client after its first discovery.
 func TestPerformCheck_PerCall_SuccessfulDiscovery_FiresToolsChangeCallback(t *testing.T) {
+	allowLoopbackMCPDialerForTest(t)
 	ts, _ := buildAdminDiscoveryHTTPServer(t)
 
 	cred := &fakeAdminCredStore{headers: http.Header{"Authorization": []string{"Bearer shared-token"}}}

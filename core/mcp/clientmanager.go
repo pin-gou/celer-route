@@ -18,7 +18,6 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/pin-gou/celer-route/core/mcp/utils"
-	"github.com/pin-gou/celer-route/core/network"
 	"github.com/pin-gou/celer-route/core/schemas"
 )
 
@@ -2417,7 +2416,8 @@ func (m *MCPManager) buildTLSHTTPClient(tlsCfg *schemas.MCPTLSConfig) (*http.Cli
 	// check re-runs per dial, so it also holds across redirects and re-dials
 	// (DNS-rebinding protection). Internal-only MCP servers must be reachable
 	// via an operator-approved path (proxy/allowlist), not by relaxing this.
-	cloned.DialContext = network.SSRFSafeDialContext(10 * time.Second)
+	// The MCP wrapper adds actionable guidance to blocked-address errors.
+	cloned.DialContext = mcpDialContextFactory(10 * time.Second)
 
 	if tlsCfg == nil {
 		return &http.Client{Transport: cloned}, nil

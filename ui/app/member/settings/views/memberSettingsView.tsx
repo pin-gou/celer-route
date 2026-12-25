@@ -20,6 +20,7 @@ import {
 	useUpdateMemberProfileMutation,
 } from "@/lib/store";
 import { MemberPasswordFormSchema, MemberProfileFormSchema, memberPasswordFormSchema, memberProfileFormSchema } from "@/lib/types/schemas";
+import { localizeSecurityErrorMessage } from "@/lib/utils/securityErrorMessages";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useNavigate } from "@tanstack/react-router";
 import { AlertTriangle, Eye, EyeOff, KeyRound, LogOut, RefreshCw, User } from "lucide-react";
@@ -94,7 +95,7 @@ export default function MemberSettingsView() {
 			toast.success(t("memberSettings.password.changed"));
 			navigate({ to: "/member" });
 		} catch (e) {
-			setPasswordError(getErrorMessage(e));
+			setPasswordError(localizeSecurityErrorMessage(getErrorMessage(e), t));
 		}
 	};
 

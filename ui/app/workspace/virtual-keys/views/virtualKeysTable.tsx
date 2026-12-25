@@ -35,6 +35,7 @@ import {
 import { VirtualKey } from "@/lib/types/governance";
 import { cn } from "@/lib/utils";
 import { formatCurrency, getEffectiveBudgetLimit } from "@/lib/utils/governance";
+import { localizeSecurityErrorMessage } from "@/lib/utils/securityErrorMessages";
 import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
 import { Link } from "@tanstack/react-router";
 import {
@@ -444,7 +445,7 @@ export default function VirtualKeysTable({
 			await deleteVirtualKey(vkId).unwrap();
 			toast.success(t("toast.vkDeleted"));
 		} catch (error) {
-			toast.error(getErrorMessage(error));
+			toast.error(localizeSecurityErrorMessage(getErrorMessage(error), t));
 		}
 	};
 
@@ -456,7 +457,7 @@ export default function VirtualKeysTable({
 			}).unwrap();
 			toast.success(t(checked ? "toast.vkEnabled" : "toast.vkDisabled"));
 		} catch (error) {
-			toast.error(getErrorMessage(error));
+			toast.error(localizeSecurityErrorMessage(getErrorMessage(error), t));
 			throw error;
 		}
 	};
@@ -491,7 +492,7 @@ export default function VirtualKeysTable({
 				toast.success(t("toast.rotateSuccess", { count: result.virtual_keys.length }));
 			}
 		} catch (error) {
-			toast.error(getErrorMessage(error));
+			toast.error(localizeSecurityErrorMessage(getErrorMessage(error), t));
 		}
 	};
 

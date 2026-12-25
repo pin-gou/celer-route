@@ -376,6 +376,7 @@ func TestUpdateClientCredentials_PerCallSharedOAuth_PendingVerification_Transiti
 // would sit at Healthy/0-tools for up to healthyInterval before its first
 // real check ever ran.
 func TestUpdateClientCredentials_PerCallSharedType_PendingVerification_DiscoversToolsSynchronously(t *testing.T) {
+	allowLoopbackMCPDialerForTest(t)
 	ts, _ := buildAdminDiscoveryHTTPServer(t)
 
 	m := NewMCPManager(context.Background(), schemas.MCPConfig{}, nil, nil, nil)

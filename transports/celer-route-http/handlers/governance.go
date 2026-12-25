@@ -2696,6 +2696,7 @@ func (h *GovernanceHandler) updateVirtualKey(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
+	logAudit("virtual_key.update", auditActorAdmin, adminActorFromStore(ctx, h.configStore), auditOutcomeOK, "vk_id", vk.ID)
 	SendJSON(ctx, map[string]interface{}{
 		"message":     "Virtual key updated successfully",
 		"virtual_key": preloadedVk,
@@ -2726,16 +2727,20 @@ func (h *GovernanceHandler) rotateVirtualKeyByID(ctx context.Context, vkID strin
 // rotateVirtualKey handles POST /api/governance/virtual-keys/{vk_id}/rotate - Rotate only the virtual key value
 func (h *GovernanceHandler) rotateVirtualKey(ctx *fasthttp.RequestCtx) {
 	vkID := ctx.UserValue("vk_id").(string)
+	actor := adminActorFromStore(ctx, h.configStore)
 	preloadedVk, err := h.rotateVirtualKeyByID(ctx, vkID)
 	if err != nil {
 		if errors.Is(err, configstore.ErrNotFound) {
+			logAudit("virtual_key.rotate", auditActorAdmin, actor, auditOutcomeFail, "vk_id", vkID, "reason", "not_found")
 			SendError(ctx, 404, "Virtual key not found")
 			return
 		}
+		logAudit("virtual_key.rotate", auditActorAdmin, actor, auditOutcomeFail, "vk_id", vkID, "reason", "rotate_failed")
 		logger.Error("failed to rotate virtual key: %v", err)
 		SendError(ctx, 500, fmt.Sprintf("Failed to rotate virtual key: %v", err))
 		return
 	}
+	logAudit("virtual_key.rotate", auditActorAdmin, actor, auditOutcomeOK, "vk_id", vkID)
 	SendJSON(ctx, map[string]interface{}{
 		"message":     "Virtual key rotated successfully",
 		"virtual_key": preloadedVk,
@@ -2771,6 +2776,7 @@ func (h *GovernanceHandler) rotateVirtualKeys(ctx *fasthttp.RequestCtx) {
 
 	rotated := make([]*configstoreTables.TableVirtualKey, 0, len(ids))
 	failures := make(map[string]string)
+	actor := adminActorFromStore(ctx, h.configStore)
 	for _, id := range ids {
 		vk, err := h.rotateVirtualKeyByID(ctx, id)
 		if err != nil {
@@ -2779,9 +2785,11 @@ func (h *GovernanceHandler) rotateVirtualKeys(ctx *fasthttp.RequestCtx) {
 			} else {
 				failures[id] = err.Error()
 			}
+			logAudit("virtual_key.rotate", auditActorAdmin, actor, auditOutcomeFail, "vk_id", id, "reason", "rotate_failed")
 			logger.Error("failed to rotate virtual key %s: %v", id, err)
 			continue
 		}
+		logAudit("virtual_key.rotate", auditActorAdmin, actor, auditOutcomeOK, "vk_id", id)
 		rotated = append(rotated, vk)
 	}
 
@@ -2819,6 +2827,8 @@ func (h *GovernanceHandler) deleteVirtualKey(ctx *fasthttp.RequestCtx) {
 			SendError(ctx, 404, "Virtual key not found")
 			return
 		}
+		logAudit("virtual_key.delete", auditActorAdmin, adminActorFromStore(ctx, h.configStore), auditOutcomeFail,
+			"vk_id", vkID, "reason", "delete_failed")
 		logger.Error("failed to delete virtual key: %v", err)
 		SendError(ctx, 500, "Failed to delete virtual key")
 		return
@@ -2831,6 +2841,7 @@ func (h *GovernanceHandler) deleteVirtualKey(ctx *fasthttp.RequestCtx) {
 		// But we ignore this error because its not
 		logger.Error("failed to remove virtual key: %v", err)
 	}
+	logAudit("virtual_key.delete", auditActorAdmin, adminActorFromStore(ctx, h.configStore), auditOutcomeOK, "vk_id", vk.ID)
 	SendJSON(ctx, map[string]interface{}{
 		"message": "Virtual key deleted successfully",
 	})

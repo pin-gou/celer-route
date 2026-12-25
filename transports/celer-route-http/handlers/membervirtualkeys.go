@@ -287,16 +287,21 @@ func (h *MemberVirtualKeyHandler) rotateVirtualKey(ctx *fasthttp.RequestCtx) {
 	}
 	vkID, _ := ctx.UserValue("vk_id").(string)
 	if strings.TrimSpace(vkID) == "" {
+		logAudit("member_vk.rotate", auditActorMember, userID, auditOutcomeFail, "reason", "vk_id_required")
 		SendError(ctx, fasthttp.StatusBadRequest, "vk_id is required")
 		return
 	}
 
 	vk, status, msg := h.loadOwnedMemberVirtualKey(ctx, userID, vkID)
 	if status != 0 {
+		logAudit("member_vk.rotate", auditActorMember, userID, auditOutcomeFail,
+			"vk_id", vkID, "reason", "not_found_or_forbidden")
 		SendError(ctx, status, msg)
 		return
 	}
 	if !vk.IsActiveValue() || vk.IsExpiredAt(time.Now().UTC()) {
+		logAudit("member_vk.rotate", auditActorMember, userID, auditOutcomeFail,
+			"vk_id", vkID, "reason", "inactive_or_expired")
 		SendError(ctx, fasthttp.StatusConflict, "virtual key is inactive or expired; create a new key instead")
 		return
 	}
@@ -308,6 +313,8 @@ func (h *MemberVirtualKeyHandler) rotateVirtualKey(ctx *fasthttp.RequestCtx) {
 	}
 	vk.Value = *schemas.NewSecretVar(newValue)
 	if err := h.store.UpdateVirtualKey(ctx, vk); err != nil {
+		logAudit("member_vk.rotate", auditActorMember, userID, auditOutcomeFail,
+			"vk_id", vkID, "reason", "update_failed")
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to rotate virtual key: %v", err))
 		return
 	}
@@ -322,6 +329,7 @@ func (h *MemberVirtualKeyHandler) rotateVirtualKey(ctx *fasthttp.RequestCtx) {
 		}
 	}
 
+	logAudit("member_vk.rotate", auditActorMember, userID, auditOutcomeOK, "vk_id", vk.ID)
 	SendJSON(ctx, map[string]any{
 		"message":     "Virtual key rotated successfully",
 		"virtual_key": memberVirtualKeySecretView(vk, memberVKTeamName(vk, nil)),
@@ -339,18 +347,23 @@ func (h *MemberVirtualKeyHandler) disableVirtualKey(ctx *fasthttp.RequestCtx) {
 	}
 	vkID, _ := ctx.UserValue("vk_id").(string)
 	if strings.TrimSpace(vkID) == "" {
+		logAudit("member_vk.disable", auditActorMember, userID, auditOutcomeFail, "reason", "vk_id_required")
 		SendError(ctx, fasthttp.StatusBadRequest, "vk_id is required")
 		return
 	}
 
 	vk, status, msg := h.loadOwnedMemberVirtualKey(ctx, userID, vkID)
 	if status != 0 {
+		logAudit("member_vk.disable", auditActorMember, userID, auditOutcomeFail,
+			"vk_id", vkID, "reason", "not_found_or_forbidden")
 		SendError(ctx, status, msg)
 		return
 	}
 
 	teamName := memberVKTeamName(vk, nil)
 	if !vk.IsActiveValue() {
+		logAudit("member_vk.disable", auditActorMember, userID, auditOutcomeOK,
+			"vk_id", vk.ID, "state", "already_disabled")
 		SendJSON(ctx, map[string]any{
 			"message":     "Virtual key is already disabled",
 			"virtual_key": memberVirtualKeyPublicView(vk, teamName),
@@ -360,6 +373,8 @@ func (h *MemberVirtualKeyHandler) disableVirtualKey(ctx *fasthttp.RequestCtx) {
 
 	vk.IsActive = schemas.Ptr(false)
 	if err := h.store.UpdateVirtualKey(ctx, vk); err != nil {
+		logAudit("member_vk.disable", auditActorMember, userID, auditOutcomeFail,
+			"vk_id", vk.ID, "reason", "update_failed")
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to disable virtual key: %v", err))
 		return
 	}
@@ -372,6 +387,7 @@ func (h *MemberVirtualKeyHandler) disableVirtualKey(ctx *fasthttp.RequestCtx) {
 		}
 	}
 
+	logAudit("member_vk.disable", auditActorMember, userID, auditOutcomeOK, "vk_id", vk.ID)
 	SendJSON(ctx, map[string]any{
 		"message":     "Virtual key disabled successfully",
 		"virtual_key": memberVirtualKeyPublicView(vk, teamName),

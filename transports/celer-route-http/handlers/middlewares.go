@@ -43,7 +43,7 @@ func SecurityHeadersMiddleware() schemas.BifrostHTTPMiddleware {
 			ctx.Response.Header.Set("Content-Security-Policy", "frame-ancestors 'none'")
 			ctx.Response.Header.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 			// Only set HSTS when serving over HTTPS (detected via reverse proxy header or direct TLS)
-			if string(ctx.Request.Header.Peek("X-Forwarded-Proto")) == "https" || ctx.IsTLS() {
+			if isHTTPSRequest(ctx) {
 				ctx.Response.Header.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 			}
 			next(ctx)

@@ -1096,5 +1096,25 @@
 		"teamFilterActive": "Showing requests for {{team}}",
 		"clearTeamFilter": "Clear team filter",
 		"openTeam": "Open team"
+	},
+	"securityErrors": {
+		"passwordPolicy": "Password does not meet the security policy: use at least 12 characters with uppercase, lowercase, number, and special character.",
+		"passwordRequired": "Password is required.",
+		"currentPasswordRequired": "Current password is required.",
+		"newPasswordRequired": "New password is required.",
+		"currentPasswordIncorrect": "Current password is incorrect.",
+		"invitationInvalid": "This invitation link is no longer valid. Ask an administrator for a new one.",
+		"invitationNotFound": "Invitation not found.",
+		"userDisabledAcceptReset": "This account is disabled. Ask an administrator to re-enable it before accepting a password reset.",
+		"userDisabledResetToken": "This account is disabled. Re-enable the user before issuing a password reset token.",
+		"lastTeamOwner": "Cannot demote or remove the last active team owner. Promote another member to owner first.",
+		"teamMemberNotFound": "Team member not found.",
+		"userNotFound": "User not found.",
+		"teamNotFound": "Team not found.",
+		"virtualKeyNotFound": "Virtual key not found.",
+		"virtualKeyInactive": "This virtual key is inactive or expired. Create a new key instead.",
+		"virtualKeyNameExists": "A virtual key with this name already exists.",
+		"allowAllKeysTeamForbidden": "A team-owned virtual key cannot allow all provider keys. List the team's keys explicitly.",
+		"ssrfBlocked": "The target is blocked by the strict SSRF policy. Internal or local services must be reached through an operator-managed reverse proxy, allowlist, or public entrypoint; this release does not provide a setting to relax the policy."
 	}
 }

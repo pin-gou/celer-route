@@ -164,6 +164,7 @@ func snapshotClientState(m *MCPManager, id string) (state schemas.MCPClientState
 // =============================================================================
 
 func TestConnectToMCPClient_MakeBeforeBreak_ServesDuringDialAndClosesOldConn(t *testing.T) {
+	allowLoopbackMCPDialerForTest(t)
 	gate := newDialGate()
 	ts := buildGatedMCPServer(t, gate)
 
@@ -225,6 +226,7 @@ func TestConnectToMCPClient_MakeBeforeBreak_ServesDuringDialAndClosesOldConn(t *
 }
 
 func TestConnectToMCPClient_MakeBeforeBreak_ConcurrentCallsAcrossSwap(t *testing.T) {
+	allowLoopbackMCPDialerForTest(t)
 	ts := buildGatedMCPServer(t, nil)
 
 	m := NewMCPManager(context.Background(), schemas.MCPConfig{}, nil, nil, nil)
@@ -319,6 +321,7 @@ func (f *flipCredStore) AdminConnectionHeaders(_ context.Context, _ *schemas.MCP
 }
 
 func TestConnectToMCPClient_MakeBeforeBreak_DialFailure_ResetsStateAndClosesOldConn(t *testing.T) {
+	allowLoopbackMCPDialerForTest(t)
 	tests := []struct {
 		name      string
 		failWith  error
@@ -399,6 +402,7 @@ func TestConnectToMCPClient_MakeBeforeBreak_DialFailure_ResetsStateAndClosesOldC
 // =============================================================================
 
 func TestConnectionChecker_PerformCheck_StaleGenerationWriteDropped(t *testing.T) {
+	allowLoopbackMCPDialerForTest(t)
 	// Server whose tools/list handling can be parked, so a connection swap can
 	// be interleaved between the check's snapshot and its write-back. The
 	// gate is armed only after the initial connect, so the connect's own

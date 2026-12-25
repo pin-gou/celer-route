@@ -922,13 +922,24 @@ func TestRotateProviderKey_StructuredAuditLogWithoutCredential(t *testing.T) {
 	}
 	infos, warns := capture.snapshot()
 	all := strings.Join(append(infos, warns...), "\n")
-	for _, want := range []string{"event=provider_key.rotate", "actor=local-admin", "provider=openai", "key_id=key-1", "at="} {
+	for _, want := range []string{
+		"event=provider_key.rotate",
+		"actor_type=admin",
+		`actor_id="local-admin"`,
+		"outcome=success",
+		`provider="openai"`,
+		`key_id="key-1"`,
+		"at=",
+	} {
 		if !strings.Contains(all, want) {
 			t.Fatalf("audit log missing %q:\n%s", want, all)
 		}
 	}
 	if len(warns) == 0 || !strings.Contains(warns[0], "catalog unavailable") {
 		t.Fatalf("refresh failure log should include the error reason, got %v", warns)
+	}
+	if !strings.Contains(warns[0], "event=provider_key.rotate.refresh_failed") || !strings.Contains(warns[0], "actor_type=admin") {
+		t.Fatalf("refresh failure warn must use the structured audit helper, got %v", warns)
 	}
 	if strings.Contains(all, oldSecret) || strings.Contains(all, newSecret) {
 		t.Fatalf("audit log leaked a plaintext credential:\n%s", all)

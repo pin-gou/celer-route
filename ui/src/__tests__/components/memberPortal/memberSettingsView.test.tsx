@@ -40,7 +40,11 @@ vi.mock("@/lib/store", () => ({
 	useUpdateMemberProfileMutation: () => [mocks.updateProfile, { isLoading: false }],
 	useChangeMemberPasswordMutation: () => [mocks.changePassword, { isLoading: false }],
 	useMemberLogoutAllMutation: () => [mocks.logoutAll, { isLoading: false }],
-	getErrorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
+	getErrorMessage: (error: unknown) => {
+		if (error instanceof Error) return error.message;
+		const e = error as { data?: { error?: { message?: string } }; message?: string };
+		return e?.data?.error?.message ?? e?.message ?? String(error);
+	},
 }));
 
 vi.mock("@tanstack/react-router", async () => {
@@ -131,6 +135,21 @@ describe("MemberSettingsView", () => {
 		});
 		await waitFor(() => {
 			expect(mocks.navigate).toHaveBeenCalledWith({ to: "/member" });
+		});
+	});
+
+	it("localizes a backend current-password error instead of showing raw English", async () => {
+		mocks.changePassword.mockReturnValue({
+			unwrap: () => Promise.reject({ status: 400, data: { error: { message: "Current password is incorrect" } } }),
+		});
+		render(<MemberSettingsView />);
+		fireEvent.change(screen.getByTestId("member-settings-current-password"), { target: { value: "OldPass123" } });
+		fireEvent.change(screen.getByTestId("member-settings-new-password"), { target: { value: "NewPass4567!" } });
+		fireEvent.change(screen.getByTestId("member-settings-confirm-password"), { target: { value: "NewPass4567!" } });
+		fireEvent.click(screen.getByTestId("member-settings-password-submit"));
+
+		await waitFor(() => {
+			expect(screen.getByTestId("member-settings-password-submit-error").textContent).toBe("securityErrors.currentPasswordIncorrect");
 		});
 	});
 

@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { getErrorMessage, useRotateMemberVirtualKeyMutation } from "@/lib/store";
 import type { MemberVirtualKey, MemberVirtualKeyCreated } from "@/lib/store/apis/sessionApi";
+import { localizeSecurityErrorMessage } from "@/lib/utils/securityErrorMessages";
 import { AlertTriangle, KeyRound, Loader2, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -43,7 +44,7 @@ export function RotateMemberKeySheet({ open, onOpenChange, vk, onRotated }: Rota
 			setRotated(res.virtual_key);
 			onRotated?.(res.virtual_key);
 		} catch (e) {
-			setError(getErrorMessage(e));
+			setError(localizeSecurityErrorMessage(getErrorMessage(e), t));
 		}
 	};
 

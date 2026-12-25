@@ -283,7 +283,7 @@ type ConfigStore interface {
 	ReencryptPlaintextRows(ctx context.Context, opts ReencryptOptions) (ReencryptResult, error)
 	// CountPlaintextRows returns how many sensitive rows are still stored
 	// in plaintext. Used by the CLI re-encrypt --dry-run path and by the
-	// D9 startup policy to size the migration. Cheap: SELECT COUNT(*) per table.
+	// startup encryption policy to size the migration. Cheap: SELECT COUNT(*) per table.
 	CountPlaintextRows(ctx context.Context) (PlaintextRowCounts, error)
 
 	// Client config CRUD

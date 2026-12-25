@@ -13,6 +13,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import { getErrorMessage, useDisableMemberVirtualKeyMutation, useMemberMeQuery, useMemberVirtualKeysQuery } from "@/lib/store";
 import type { MemberVirtualKey } from "@/lib/store/apis/sessionApi";
+import { localizeSecurityErrorMessage } from "@/lib/utils/securityErrorMessages";
 import { Link } from "@tanstack/react-router";
 import { Calendar, ExternalLink, KeyRound, Plus, RefreshCw, RefreshCcw, Settings2, Trash2, Users } from "lucide-react";
 import { useState } from "react";
@@ -65,7 +66,7 @@ export default function MyKeysView() {
 			toast.success(t("users.memberKeys.disable.success"));
 			setDisableTarget(null);
 		} catch (e) {
-			toast.error(getErrorMessage(e));
+			toast.error(localizeSecurityErrorMessage(getErrorMessage(e), t));
 		}
 	};
 

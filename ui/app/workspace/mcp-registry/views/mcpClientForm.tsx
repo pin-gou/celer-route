@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { SecretVarInput } from "@/components/ui/secretVarInput";
-import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
+import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { HeadersTable } from "@/components/ui/headersTable";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -14,11 +14,13 @@ import { useToast } from "@/hooks/use-toast";
 import { getErrorMessage, useCreateMCPClientMutation } from "@/lib/store";
 import { CreateMCPClientRequest, SecretVar, MCPAuthType, MCPConnectionType, MCPStdioConfig, MCPTLSConfig } from "@/lib/types/mcp";
 import { parseArrayFromText } from "@/lib/utils/array";
+import { localizeSecurityErrorMessage } from "@/lib/utils/securityErrorMessages";
 import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
 
 import { Info } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
+import { useTranslation } from "react-i18next";
 import { MCPHeadersAuthorizer } from "./mcpHeadersAuthorizer";
 import { OAuthAdvancedFields } from "./oauthAdvancedFields";
 import { OAuth2Authorizer } from "./oauth2Authorizer";
@@ -69,6 +71,8 @@ function isValidOAuthResourceURI(value: string): boolean {
 }
 
 const ClientForm: React.FC<ClientFormProps> = ({ open, onClose, onSaved }) => {
+	const { t } = useTranslation("mcp");
+	const { t: tGovernance } = useTranslation("governance-ui");
 	const hasCreateMCPClientAccess = useRbac(RbacResource.MCPGateway, RbacOperation.Create);
 	const { toast } = useToast();
 	const [createMCPClient] = useCreateMCPClientMutation();
@@ -365,11 +369,12 @@ const ClientForm: React.FC<ClientFormProps> = ({ open, onClose, onSaved }) => {
 			}
 		} catch (error) {
 			setIsLoading(false);
+			const localized = localizeSecurityErrorMessage(getErrorMessage(error), (key) => tGovernance(key));
 			if ((error as any)?.status === 409) {
-				setError("name", { message: getErrorMessage(error) });
+				setError("name", { message: localized });
 				return;
 			}
-			toast({ title: "Error", description: getErrorMessage(error), variant: "destructive" });
+			toast({ title: "Error", description: localized, variant: "destructive" });
 		}
 	};
 
@@ -583,6 +588,7 @@ const ClientForm: React.FC<ClientFormProps> = ({ open, onClose, onSaved }) => {
 															placeholder="http://your-mcp-server:3000 or env.MCP_SERVER_URL"
 															data-testid="connection-url-input"
 														/>
+														<FormDescription data-testid="connection-url-ssrf-hint">{t("clients.ssrfHint")}</FormDescription>
 														<FormMessage />
 													</FormItem>
 												)}

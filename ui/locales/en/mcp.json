@@ -13,7 +13,8 @@
 		"status": "Status",
 		"lastActive": "Last Active",
 		"noClients": "No clients configured",
-		"noClientsDesc": "Add your first MCP client to get started"
+		"noClientsDesc": "Add your first MCP client to get started",
+		"ssrfHint": "Connections use the strict SSRF policy: loopback, private, CGNAT, link-local and metadata addresses are blocked. For an internal or local MCP server, expose it through a reverse proxy, allowlist, or public entrypoint."
 	},
 	"servers": {
 		"title": "MCP Servers",

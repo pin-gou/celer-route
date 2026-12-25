@@ -57,6 +57,7 @@ import {
 	parseResetPeriod,
 	quarterStartOf,
 } from "@/lib/utils/governance";
+import { localizeSecurityErrorMessage } from "@/lib/utils/securityErrorMessages";
 import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useNavigate } from "@tanstack/react-router";
@@ -842,7 +843,7 @@ export default function VirtualKeySheet({ virtualKey, prefill, onSave, onCancel 
 			setShowRotateWarning(false);
 			onSave();
 		} catch (error) {
-			toast.error(getErrorMessage(error));
+			toast.error(localizeSecurityErrorMessage(getErrorMessage(error), t));
 		}
 	};
 
@@ -1004,11 +1005,12 @@ export default function VirtualKeySheet({ virtualKey, prefill, onSave, onCancel 
 
 			onSave();
 		} catch (error: any) {
+			const localized = localizeSecurityErrorMessage(getErrorMessage(error), t);
 			if (error?.status === 409) {
-				form.setError("name", { message: getErrorMessage(error) });
+				form.setError("name", { message: localized });
 				return;
 			}
-			toast.error(getErrorMessage(error));
+			toast.error(localized);
 		}
 	};
 

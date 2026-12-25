@@ -141,6 +141,7 @@ func TestAddClient_PerCallConnection_StartsConnectionChecker(t *testing.T) {
 // synchronously, mirroring what per_user_headers/token_exchange already get
 // from their own admin-verify-at-setup-time step.
 func TestAddClient_PerCallConnection_SharedType_DiscoversToolsSynchronously(t *testing.T) {
+	allowLoopbackMCPDialerForTest(t)
 	ts, _ := buildAdminDiscoveryHTTPServer(t)
 
 	m := NewMCPManager(context.Background(), schemas.MCPConfig{}, nil, &MockLogger{}, nil)
