@@ -317,15 +317,15 @@
 
 ### Phase 5：对账产品面闭环——页面、API client、导航与本地化（P1 · R1/R3/K5/T1/T5）
 
-- [ ] 5.1 `ui/lib/store/apis/reportsApi.ts`：补充对账类型与 RTK Query 端点——list（provider/status/source/period/limit/offset 参数）、capabilities、detail（含 items）、upload invoice（multipart）、manual create、run、preview、apply；提供细粒度 tags（`Reconciliation` LIST/ID），上传/manual/preview/apply 后精确 invalidate 相关列表/详情；保留已有端点
-- [ ] 5.2 新增路由目录 `ui/app/workspace/reports/reconciliation/{layout.tsx,page.tsx,views/}`：
+- [x] 5.1 `ui/lib/store/apis/reportsApi.ts`：补充对账类型与 RTK Query 端点——list（provider/status/source/period/limit/offset 参数）、capabilities、detail（含 items）、upload invoice（multipart）、manual create、run、preview、apply；提供细粒度 tags（`Reconciliation` LIST/ID），上传/manual/preview/apply 后精确 invalidate 相关列表/详情；保留已有端点
+- [x] 5.2 新增路由目录 `ui/app/workspace/reports/reconciliation/{layout.tsx,page.tsx,views/}`：
   - 列表页：批次列表（provider/period/source/status/gateway/provider/delta/created_at）+ 筛选（provider/status/source/日期窗口，nuqs 管理 query state）+ 分页；`data-testid` 覆盖列表/筛选项/分页
   - 创建区：按 capabilities 显示「上传发票 CSV」与「手工录入」入口；`run` 在 `usage_api_available=false` 时隐藏或禁用并展示明确说明；上传表单与手工表单用 `react-hook-form` + `zod v4`（schema 放 `ui/lib/types/schemas.ts`，行内错误），CSV 限制提示 10MB/50k 行，展示复用批次提示
   - 详情/操作页（如 `/workspace/reports/reconciliation/$reconciliationId`）：批次概览、gateway vs provider per-model 对比表、preview 差异表（before/after/ratio/blocked reason）、apply 确认弹窗（明确只校准 actual datasheet、不改 standard_prices、会刷新 pricing cache、历史日志需 cost-recalc）、apply 结果区（写入行、变更列表、`logs_affected_estimate`、`pricing_cache_reloaded`/错误、`sync_overwrite_protected`、`standard_prices_modified=false`、`requires_cost_recalc`）、notes/历史快照展示；保留 apply 防重复提示
   - 复用卡片/表格组件；不手写不必要 picker（如需 provider 筛选复用已有组件/输入；实体选择器走 `ui/components/entitySelectors/`）
-- [ ] 5.3 `ui/hooks/useNavItems.tsx` + `ui/app/workspace/reports/page.tsx`：侧栏 Reports 子树增加「对账 / Reconciliation」入口，reports landing 增加对账卡片与 `reports-go-reconciliation` testid；保留既有导航项与 testid
-- [ ] 5.4 i18n：`ui/locales/en/reports.json`、`ui/locales/zh-CN/reports.json`（及 `common.json` 导航）补齐对账列表/详情/上传/手工/preview/apply/能力降级/错误提示文案；中英一致，LLM token 用「词元」
-- [ ] 5.5 vitest：新增 `ui/src/__tests__/components/reports/reconciliationView.test.tsx`（列表加载与筛选、capabilities 降级隐藏 run、上传/manual 表单校验与行内错误、预览表、apply 确认与结果字段展示、复用批次提示）；更新受影响 mock/testid 断言
+- [x] 5.3 `ui/hooks/useNavItems.tsx` + `ui/app/workspace/reports/page.tsx`：侧栏 Reports 子树增加「对账 / Reconciliation」入口，reports landing 增加对账卡片与 `reports-go-reconciliation` testid；保留既有导航项与 testid
+- [x] 5.4 i18n：`ui/locales/en/reports.json`、`ui/locales/zh-CN/reports.json`（及 `common.json` 导航）补齐对账列表/详情/上传/手工/preview/apply/能力降级/错误提示文案；中英一致，LLM token 用「词元」
+- [x] 5.5 vitest：新增 `ui/src/__tests__/components/reports/reconciliationView.test.tsx`（列表加载与筛选、capabilities 降级隐藏 run、上传/manual 表单校验与行内错误、预览表、apply 确认与结果字段展示、复用批次提示）；更新受影响 mock/testid 断言
 
 **涉及文件**：
 - `ui/lib/store/apis/reportsApi.ts`、`ui/lib/types/schemas.ts`

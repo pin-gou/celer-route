@@ -262,6 +262,172 @@ export interface IdleKeysResponse {
 	offset: number;
 }
 
+// ── Reconciliation ────────────────────────────────────────────────
+// Wraps transports/celer-route-http/handlers/reports_reconciliation.go.
+// A batch pairs the gateway's Σactual (cost side) with the provider's
+// Σactual (usage API / uploaded invoice / manual entry). Applying a batch
+// only ever scales the actual-side datasheet; standard_prices is untouched.
+
+export type ReconciliationSource = "usage_api" | "invoice_upload" | "manual";
+export type ReconciliationStatus = "pending" | "matched" | "applied" | "error" | "unsupported";
+
+export interface ReconciliationBatch {
+	id: string;
+	provider: string;
+	period_start: string;
+	period_end: string;
+	source: ReconciliationSource;
+	gateway_cost: number;
+	provider_cost: number;
+	delta: number;
+	status: ReconciliationStatus;
+	notes?: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface ReconciliationItem {
+	id: number;
+	reconciliation_id: string;
+	model: string;
+	gateway_requests: number;
+	gateway_tokens: number;
+	gateway_cost: number;
+	provider_requests: number;
+	provider_tokens: number;
+	provider_cost: number;
+	token_delta_pct?: number | null;
+	price_delta_pct?: number | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface ReconciliationListParams {
+	provider?: string;
+	status?: string;
+	source?: string;
+	period_start?: string;
+	period_end?: string;
+	limit?: number;
+	offset?: number;
+}
+
+export interface ReconciliationListResponse {
+	reconciliations: ReconciliationBatch[];
+	total: number;
+	limit: number;
+	offset: number;
+	currency: string;
+}
+
+export interface ReconciliationCapabilities {
+	usage_api_available: boolean;
+	usage_api_providers: string[];
+	invoice_upload_supported: boolean;
+	manual_supported: boolean;
+	recommended_source: string;
+	recommended_sources: string[];
+	currency: string;
+	note?: string;
+}
+
+export interface ReconciliationDetailResponse {
+	reconciliation: ReconciliationBatch;
+	items: ReconciliationItem[];
+	currency: string;
+}
+
+export interface ReconciliationInvoiceUploadRequest {
+	provider: string;
+	period?: string;
+	file: File;
+}
+
+export interface ReconciliationManualItemRequest {
+	model: string;
+	provider_requests?: number;
+	provider_tokens?: number;
+	provider_cost: number;
+}
+
+export interface ReconciliationManualRequest {
+	provider: string;
+	period?: string;
+	period_start?: string;
+	period_end?: string;
+	items: ReconciliationManualItemRequest[];
+}
+
+export interface ReconciliationRunRequest {
+	provider: string;
+	period?: string;
+	period_start?: string;
+	period_end?: string;
+}
+
+export interface ReconciliationProviderBatchResponse {
+	reconciliation: ReconciliationBatch;
+	reconciliation_id: string;
+	reused: boolean;
+	items: ReconciliationItem[];
+	matched_models: number;
+	rows: number;
+	source?: string;
+	currency: string;
+}
+
+export interface ReconciliationRunResponse {
+	id: string;
+	provider: string;
+	period: { start: string; end: string };
+	status: string;
+	source: string;
+	result?: Record<string, unknown>;
+	currency: string;
+	reconciliation?: ReconciliationBatch | null;
+	usage_api_configured?: boolean;
+	requires_invoice_upload?: boolean;
+	message?: string;
+}
+
+export interface DatasheetCorrection {
+	provider: string;
+	model: string;
+	mode: string;
+	input_cost_per_token_before: number;
+	input_cost_per_token_after: number;
+	output_cost_per_token_before: number;
+	output_cost_per_token_after: number;
+	gateway_cost: number;
+	provider_cost: number;
+	price_delta_pct: number;
+}
+
+export interface ReconciliationPreviewResponse {
+	reconciliation_id: string;
+	dry_run: boolean;
+	can_apply: boolean;
+	blocked_reason?: string;
+	correction_ratio: number;
+	datasheet_changes: DatasheetCorrection[];
+	logs_affected: number;
+	note?: string;
+}
+
+export interface ReconciliationApplyResponse {
+	reconciliation: ReconciliationBatch;
+	datasheet_rows_written: number;
+	changed_rows: DatasheetCorrection[];
+	logs_affected_estimate: number;
+	requires_cost_recalc: boolean;
+	pricing_cache_reloaded: boolean;
+	pricing_cache_reload_error?: string;
+	sync_overwrite_protected: boolean;
+	standard_prices_modified: boolean;
+	note?: string;
+	result: ReconciliationPreviewResponse;
+}
+
 export const reportsApi = baseApi.injectEndpoints({
 	overrideExisting: false,
 	endpoints: (builder) => ({
@@ -407,6 +573,87 @@ export const reportsApi = baseApi.injectEndpoints({
 			},
 			providesTags: ["GatewayDelta"],
 		}),
+
+		// ── Reconciliation ────────────────────────────────────────
+		listReconciliations: builder.query<ReconciliationListResponse, ReconciliationListParams | void>({
+			query: (params) => {
+				const out: Record<string, string | number> = {};
+				if (params?.provider) out.provider = params.provider;
+				if (params?.status) out.status = params.status;
+				if (params?.source) out.source = params.source;
+				if (params?.period_start) out.period_start = params.period_start;
+				if (params?.period_end) out.period_end = params.period_end;
+				if (params?.limit !== undefined) out.limit = params.limit;
+				if (params?.offset !== undefined) out.offset = params.offset;
+				return { url: "/reports/reconciliations", params: out };
+			},
+			providesTags: (result) =>
+				result
+					? [
+							...result.reconciliations.map((r) => ({ type: "Reconciliation" as const, id: r.id })),
+							{ type: "Reconciliation" as const, id: "LIST" },
+						]
+					: [{ type: "Reconciliation" as const, id: "LIST" }],
+		}),
+
+		getReconciliationCapabilities: builder.query<ReconciliationCapabilities, void>({
+			query: () => ({ url: "/reports/reconciliations/capabilities" }),
+			providesTags: [{ type: "Reconciliation", id: "CAPABILITIES" }],
+		}),
+
+		getReconciliation: builder.query<ReconciliationDetailResponse, string>({
+			query: (id) => ({ url: `/reports/reconciliations/${encodeURIComponent(id)}` }),
+			providesTags: (_result, _error, id) => [
+				{ type: "Reconciliation", id },
+				{ type: "Reconciliation", id: "LIST" },
+			],
+		}),
+
+		uploadReconciliationInvoice: builder.mutation<ReconciliationProviderBatchResponse, ReconciliationInvoiceUploadRequest>({
+			query: ({ provider, period, file }) => {
+				const formData = new FormData();
+				formData.append("provider", provider);
+				if (period) formData.append("period", period);
+				formData.append("file", file);
+				return { url: "/reports/reconciliations", method: "POST", body: formData };
+			},
+			invalidatesTags: (result) => [
+				{ type: "Reconciliation", id: "LIST" },
+				...(result?.reconciliation_id ? [{ type: "Reconciliation" as const, id: result.reconciliation_id }] : []),
+			],
+		}),
+
+		createManualReconciliation: builder.mutation<ReconciliationProviderBatchResponse, ReconciliationManualRequest>({
+			query: (body) => ({ url: "/reports/reconciliations/manual", method: "POST", body }),
+			invalidatesTags: (result) => [
+				{ type: "Reconciliation", id: "LIST" },
+				...(result?.reconciliation_id ? [{ type: "Reconciliation" as const, id: result.reconciliation_id }] : []),
+			],
+		}),
+
+		runReconciliation: builder.mutation<ReconciliationRunResponse, ReconciliationRunRequest>({
+			query: (body) => ({ url: "/reports/reconciliations/run", method: "POST", body }),
+			invalidatesTags: (result) => [
+				{ type: "Reconciliation", id: "LIST" },
+				...(result?.id ? [{ type: "Reconciliation" as const, id: result.id }] : []),
+			],
+		}),
+
+		previewReconciliation: builder.mutation<ReconciliationPreviewResponse, string>({
+			query: (id) => ({ url: `/reports/reconciliations/${encodeURIComponent(id)}/preview`, method: "POST" }),
+			invalidatesTags: (_result, _error, id) => [
+				{ type: "Reconciliation", id },
+				{ type: "Reconciliation", id: "LIST" },
+			],
+		}),
+
+		applyReconciliation: builder.mutation<ReconciliationApplyResponse, string>({
+			query: (id) => ({ url: `/reports/reconciliations/${encodeURIComponent(id)}/apply`, method: "POST" }),
+			invalidatesTags: (_result, _error, id) => [
+				{ type: "Reconciliation", id },
+				{ type: "Reconciliation", id: "LIST" },
+			],
+		}),
 	}),
 });
 
@@ -439,4 +686,12 @@ export const {
 	useGetCacheSavingsQuery,
 	useGetBudgetProjectionQuery,
 	useListIdleKeysQuery,
+	useListReconciliationsQuery,
+	useGetReconciliationCapabilitiesQuery,
+	useGetReconciliationQuery,
+	useUploadReconciliationInvoiceMutation,
+	useCreateManualReconciliationMutation,
+	useRunReconciliationMutation,
+	usePreviewReconciliationMutation,
+	useApplyReconciliationMutation,
 } = reportsApi;

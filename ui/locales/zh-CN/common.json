@@ -69,6 +69,7 @@
 		"reports": "报表",
 		"reportsStandardPrices": "标准价格",
 		"reportsGatewayDelta": "网关偏差",
+		"reportsReconciliation": "对账",
 		"extensions": "扩展",
 		"keyRequests": "成员申请"
 	},

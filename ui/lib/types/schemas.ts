@@ -1846,6 +1846,55 @@ export const rejectKeyRequestSchema = z.object({
 
 export type RejectKeyRequestFormSchema = z.infer<typeof rejectKeyRequestSchema>;
 
+// ── Reconciliation forms (Phase 5) ────────────────────────────────
+// Invoice upload caps mirror the backend handler limits
+// (maxInvoiceUploadBytes = 10 MB, maxInvoiceUploadRows = 50k).
+export const RECONCILIATION_INVOICE_MAX_BYTES = 10 * 1024 * 1024;
+
+const reconciliationPeriodField = z
+	.string()
+	.trim()
+	.refine((v) => v === "" || /^\d{4}-\d{2}$/.test(v), { message: t("reports:reconciliation.errors.periodInvalid") });
+
+const reconciliationNonNegativeIntField = (messageKey: string) =>
+	z
+		.string()
+		.trim()
+		.refine((v) => v === "" || /^\d+$/.test(v), { message: t(messageKey) });
+
+export const reconciliationInvoiceUploadSchema = z.object({
+	provider: z.string().trim().min(1, t("reports:reconciliation.errors.providerRequired")),
+	period: reconciliationPeriodField,
+	file: z
+		.custom<File | null>((v) => typeof File !== "undefined" && v instanceof File, {
+			message: t("reports:reconciliation.errors.fileRequired"),
+		})
+		.refine((f) => !f || f.size <= RECONCILIATION_INVOICE_MAX_BYTES, {
+			message: t("reports:reconciliation.errors.fileTooLarge"),
+		}),
+});
+
+export type ReconciliationInvoiceUploadFormValues = z.infer<typeof reconciliationInvoiceUploadSchema>;
+
+export const reconciliationManualItemSchema = z.object({
+	model: z.string().trim().min(1, t("reports:reconciliation.errors.modelRequired")),
+	provider_requests: reconciliationNonNegativeIntField("reports:reconciliation.errors.requestsInvalid"),
+	provider_tokens: reconciliationNonNegativeIntField("reports:reconciliation.errors.tokensInvalid"),
+	provider_cost: z
+		.string()
+		.trim()
+		.refine((v) => /^\d+(\.\d+)?$/.test(v), { message: t("reports:reconciliation.errors.costInvalid") }),
+});
+
+export const reconciliationManualSchema = z.object({
+	provider: z.string().trim().min(1, t("reports:reconciliation.errors.providerRequired")),
+	period: reconciliationPeriodField,
+	items: z.array(reconciliationManualItemSchema).min(1, t("reports:reconciliation.errors.itemsRequired")),
+});
+
+export type ReconciliationManualFormValues = z.infer<typeof reconciliationManualSchema>;
+export type ReconciliationManualItemFormValues = z.infer<typeof reconciliationManualItemSchema>;
+
 // Export type inference helpers
 export type SecretVar = z.infer<typeof secretVarSchema>;
 export type MCPClientUpdateSchema = z.infer<typeof mcpClientUpdateSchema>;

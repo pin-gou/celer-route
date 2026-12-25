@@ -69,6 +69,7 @@
 		"reports": "Reports",
 		"reportsStandardPrices": "Standard Prices",
 		"reportsGatewayDelta": "Gateway Delta",
+		"reportsReconciliation": "Reconciliation",
 		"extensions": "Extensions",
 		"keyRequests": "Key Requests"
 	},

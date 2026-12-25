@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, ChartColumn, Coins, Database, FileBarChart, KeyRound, Scale, TrendingDown } from "lucide-react";
+import { ArrowRight, ChartColumn, ClipboardCheck, Coins, Database, FileBarChart, KeyRound, Scale, TrendingDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 const SECTIONS = [
@@ -40,6 +40,12 @@ const SECTIONS = [
 		icon: KeyRound,
 		titleKey: "idleKeysTitle" as const,
 		descKey: "idleKeysDesc" as const,
+	},
+	{
+		to: "/workspace/reports/reconciliation" as const,
+		icon: ClipboardCheck,
+		titleKey: "reconciliationTitle" as const,
+		descKey: "reconciliationDesc" as const,
 	},
 ];
 
