@@ -2681,6 +2681,12 @@ func (m *MockConfigStore) CreateReconciliation(ctx context.Context, row *tables.
 func (m *MockConfigStore) UpdateReconciliation(ctx context.Context, row *tables.TableBillingReconciliation) error {
 	return nil
 }
+func (m *MockConfigStore) FindReusableReconciliation(ctx context.Context, provider string, start, end time.Time) (*tables.TableBillingReconciliation, error) {
+	return nil, nil
+}
+func (m *MockConfigStore) ReplaceReconciliationItemsTx(ctx context.Context, batch *tables.TableBillingReconciliation, items []tables.TableBillingReconItem) error {
+	return nil
+}
 
 // Team model policies (Phase 6 / D6) — same minimal-stub rationale as the
 // reconciliation methods above; the real RDBConfigStore owns the actual

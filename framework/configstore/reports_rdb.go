@@ -524,6 +524,110 @@ func (s *RDBConfigStore) ApplyReconciliationTx(
 	})
 }
 
+// FindReusableReconciliation returns the newest degraded usage_api batch for
+// the exact (provider, period_start, period_end) window, so a later invoice
+// upload or manual entry can complete that batch in place instead of creating
+// a duplicate for the same period. Only pending / error / unsupported batches
+// are reusable: matched and applied already carry a provider side, and a
+// non-usage_api batch was not created by the gateway-capture run. Returns
+// (nil, nil) when no such batch exists.
+func (s *RDBConfigStore) FindReusableReconciliation(ctx context.Context, provider string, start, end time.Time) (*tables.TableBillingReconciliation, error) {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "" || start.IsZero() || end.IsZero() {
+		return nil, nil
+	}
+	var row tables.TableBillingReconciliation
+	err := s.DB().WithContext(ctx).
+		Where(
+			"provider = ? AND period_start = ? AND period_end = ? AND source = ? AND status IN ?",
+			provider,
+			start.UTC(),
+			end.UTC(),
+			tables.ReconciliationSourceUsageAPI,
+			[]string{
+				tables.ReconciliationStatusPending,
+				tables.ReconciliationStatusError,
+				tables.ReconciliationStatusUnsupported,
+			},
+		).
+		Order("created_at DESC, id DESC").
+		First(&row).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, s.parseGormError(err)
+	}
+	return &row, nil
+}
+
+// ReplaceReconciliationItemsTx completes a reused reconciliation batch in one
+// transaction: the old per-model breakdown is replaced with items, and the
+// parent row's operator-facing fields (source / status / notes / gateway &
+// provider cost / delta) are updated. Provider and period stay immutable so
+// the original gateway-captured window remains traceable, and the batch id is
+// preserved.
+//
+// The batch is re-read under a row lock and refuses to touch an `applied`
+// batch (ErrReconciliationAlreadyApplied): letting a post-apply upload mutate
+// an applied batch would erase the calibration evidence and invite a second
+// multiplicative apply. Any failure in the item delete/create or parent update
+// rolls back the whole completion.
+func (s *RDBConfigStore) ReplaceReconciliationItemsTx(ctx context.Context, batch *tables.TableBillingReconciliation, items []tables.TableBillingReconItem) error {
+	if batch == nil {
+		return errors.New("reconciliation row is required")
+	}
+	if strings.TrimSpace(batch.ID) == "" {
+		return errors.New("reconciliation id is required")
+	}
+	now := time.Now().UTC()
+	batch.UpdatedAt = now
+	for i := range items {
+		items[i].ReconciliationID = batch.ID
+		items[i].CreatedAt = now
+		items[i].UpdatedAt = now
+	}
+
+	return s.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current tables.TableBillingReconciliation
+		if err := dbForUpdate(tx).First(&current, "id = ?", batch.ID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return s.parseGormError(err)
+		}
+		if current.Status == tables.ReconciliationStatusApplied {
+			return ErrReconciliationAlreadyApplied
+		}
+		if err := batch.BeforeSave(tx); err != nil {
+			return err
+		}
+
+		if err := tx.WithContext(ctx).
+			Where("reconciliation_id = ?", batch.ID).
+			Delete(&tables.TableBillingReconItem{}).Error; err != nil {
+			return s.parseGormError(err)
+		}
+		if len(items) > 0 {
+			if err := tx.WithContext(ctx).Create(&items).Error; err != nil {
+				return s.parseGormError(err)
+			}
+		}
+
+		res := tx.Exec(
+			`UPDATE billing_reconciliations SET source = ?, status = ?, notes = ?, gateway_cost = ?, provider_cost = ?, delta = ?, updated_at = ? WHERE id = ?`,
+			batch.Source, batch.Status, batch.Notes, batch.GatewayCost, batch.ProviderCost, batch.Delta, now, batch.ID,
+		)
+		if res.Error != nil {
+			return s.parseGormError(res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
 // ListTeamModelPolicies returns every ACL row for a team. The admin UI
 // renders this as the "model policies" tab on the team detail page. Sorted
 // by provider so the rendering order is stable across requests.

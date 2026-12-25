@@ -10,6 +10,11 @@
 // a hard error — the UI surfaces this as the "please upload invoice"
 // affordance, the same handler endpoint that handles invoice_upload takes
 // the user from there.
+//
+// Execution model: this job runs on-demand inline via RunReconciliationNow
+// (the HTTP POST …/reconciliations/run path) or can be registered/enqueued
+// explicitly through EnqueueReconciliationNow. There is no background
+// reconciliation ticker; nothing pulls provider bills on a schedule.
 package jobs
 
 import (
@@ -51,10 +56,11 @@ type ReconciliationLogStore interface {
 }
 
 // UsageAPIClient pulls the provider's ground-truth usage for one
-// (provider, period). In Phase 5 we expose only the interface so test
-// fakes can simulate the first-wave providers; the production wiring is
-// left for the transport layer in a follow-up — keeping the job here
-// focused on the data path.
+// (provider, period). Production currently wires nil (no provider usage
+// credentials yet), so first-wave runs capture the gateway side as a pending
+// batch that can be completed by invoice upload or manual entry. The
+// transport layer owns credential-based injection; this interface keeps the
+// job focused on the data path and testable with fakes.
 type UsageAPIClient interface {
 	FetchUsage(ctx context.Context, provider string, periodStart, periodEnd time.Time) ([]UsageRecord, error)
 }
@@ -70,7 +76,9 @@ type UsageRecord struct {
 }
 
 // ReconciliationJob is the sidekiq handler for one calibration batch.
-// UsageClient is the optional network seam (nil => unsupported-mode stub).
+// UsageClient is the optional network seam: nil yields an unsupported batch for
+// non-first-wave providers and a pending gateway-only batch for first-wave
+// providers.
 type ReconciliationJob struct {
 	store       ReconciliationStore
 	logStore    ReconciliationLogStore
@@ -133,7 +141,7 @@ func (j *ReconciliationJob) Handle(ctx context.Context, job tables.TableSidekiqJ
 		// side.
 		return j.persistDegraded(ctx, meta.Provider, meta.PeriodStart, meta.PeriodEnd,
 			tables.ReconciliationStatusPending,
-			"usage API client not configured in this build; gateway side captured — upload an invoice CSV or configure provider usage credentials to complete the calibration",
+			"usage API client not configured in this build; gateway side captured — upload an invoice CSV, enter provider costs manually, or configure provider usage credentials to complete the calibration",
 			gatewayBuckets)
 	}
 	usage, err := j.usageClient.FetchUsage(ctx, meta.Provider, meta.PeriodStart, meta.PeriodEnd)
@@ -270,8 +278,9 @@ type gatewayModelTotal struct {
 	Cost   float64
 }
 
-// EnqueueReconciliationNow schedules a calibration tick. The handler returns
-// immediately; the runner takes the job on its next slot.
+// EnqueueReconciliationNow optionally registers and enqueues the job on a
+// sidekiq runner. It is not wired to a ticker; the default operator path is
+// the synchronous RunReconciliationNow call behind POST …/reconciliations/run.
 func EnqueueReconciliationNow(r *sidekiq.Runner, store ReconciliationStore, logStore ReconciliationLogStore, usageClient UsageAPIClient, provider string, start, end time.Time) error {
 	if r == nil {
 		return fmt.Errorf("sidekiq runner is required")
@@ -344,8 +353,9 @@ func (j *ReconciliationJob) persistDegraded(
 // job's metadata JSON. The HTTP handler uses this instead of Enqueue so the
 // POST …/reconciliations/run response can carry the freshly written batch
 // (id, status, delta, note) — an operator triggering a calibration by hand
-// needs the result, not a queue receipt. The sidekiq path above stays for
-// scheduled runs.
+// needs the result, not a queue receipt. The Enqueue helper above stays for
+// callers that explicitly register the job with a sidekiq runner; there is no
+// implicit scheduler.
 func RunReconciliationNow(ctx context.Context, store ReconciliationStore, logStore ReconciliationLogStore, usageClient UsageAPIClient, provider string, start, end time.Time) (string, error) {
 	if store == nil || logStore == nil {
 		return "", fmt.Errorf("reconciliation requires a config store and a log store")

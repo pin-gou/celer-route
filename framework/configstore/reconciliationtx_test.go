@@ -448,3 +448,192 @@ func injectCreateFailureOnNth(t *testing.T, store *RDBConfigStore, table, callba
 	}))
 	return func() { _ = cb.Remove(callbackName) }
 }
+
+// seedReusableReconBatch creates a degraded usage_api batch with gateway-side
+// items and the exact period later invoice/manual uploads must find.
+func seedReusableReconBatch(t *testing.T, store *RDBConfigStore, id, provider, status string, start, end time.Time, gatewayCost float64, items []tables.TableBillingReconItem) *tables.TableBillingReconciliation {
+	t.Helper()
+	ctx := context.Background()
+	note := "usage API client not configured"
+	batch := &tables.TableBillingReconciliation{
+		ID:          id,
+		Provider:    provider,
+		PeriodStart: start,
+		PeriodEnd:   end,
+		Source:      tables.ReconciliationSourceUsageAPI,
+		Status:      status,
+		GatewayCost: gatewayCost,
+		Delta:       -gatewayCost,
+		Notes:       &note,
+	}
+	require.NoError(t, store.CreateReconciliation(ctx, batch, items))
+	return batch
+}
+
+func TestFindReusableReconciliationMatchesExactPeriodAndDegradedStatuses(t *testing.T) {
+	store := setupReportsTestStore(t)
+	ctx := context.Background()
+	start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+
+	pending := seedReusableReconBatch(t, store, "recon-find-pending", "openai", tables.ReconciliationStatusPending, start, end, 10, nil)
+	got, err := store.FindReusableReconciliation(ctx, "OpenAI", start, end)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, pending.ID, got.ID, "provider lookup must normalize case")
+
+	// error and unsupported batches are also completable by invoice/manual.
+	errorBatch := seedReusableReconBatch(t, store, "recon-find-error", "anthropic", tables.ReconciliationStatusError, start, end, 20, nil)
+	got, err = store.FindReusableReconciliation(ctx, "anthropic", start, end)
+	require.NoError(t, err)
+	if assert.NotNil(t, got) {
+		assert.Equal(t, errorBatch.ID, got.ID)
+	}
+	unsupported := seedReusableReconBatch(t, store, "recon-find-unsupported", "azure", tables.ReconciliationStatusUnsupported, start, end, 30, nil)
+	got, err = store.FindReusableReconciliation(ctx, "azure", start, end)
+	require.NoError(t, err)
+	if assert.NotNil(t, got) {
+		assert.Equal(t, unsupported.ID, got.ID)
+	}
+
+	// Non-exact periods, terminal statuses, and other sources must not match.
+	got, err = store.FindReusableReconciliation(ctx, "openai", start.Add(time.Hour), end)
+	require.NoError(t, err)
+	assert.Nil(t, got, "period_start must match exactly")
+
+	matched := seedReusableReconBatch(t, store, "recon-find-matched", "openai", tables.ReconciliationStatusMatched, start.Add(24*time.Hour), end, 40, nil)
+	got, err = store.FindReusableReconciliation(ctx, "openai", start.Add(24*time.Hour), end)
+	require.NoError(t, err)
+	assert.Nil(t, got, "matched batch %s must not be reused", matched.ID)
+
+	applied := seedReusableReconBatch(t, store, "recon-find-applied", "openai", tables.ReconciliationStatusApplied, start.Add(48*time.Hour), end, 50, nil)
+	got, err = store.FindReusableReconciliation(ctx, "openai", start.Add(48*time.Hour), end)
+	require.NoError(t, err)
+	assert.Nil(t, got, "applied batch %s must not be reused", applied.ID)
+
+	manual := &tables.TableBillingReconciliation{
+		ID:          "recon-find-manual",
+		Provider:    "openai",
+		PeriodStart: start.Add(72 * time.Hour),
+		PeriodEnd:   end,
+		Source:      tables.ReconciliationSourceManual,
+		Status:      tables.ReconciliationStatusError,
+		GatewayCost: 60,
+	}
+	require.NoError(t, store.CreateReconciliation(ctx, manual, nil))
+	got, err = store.FindReusableReconciliation(ctx, "openai", start.Add(72*time.Hour), end)
+	require.NoError(t, err)
+	assert.Nil(t, got, "manual-source batch must not be treated as a usage_api degraded batch")
+}
+
+func TestReplaceReconciliationItemsTxUpdatesBatchAndReplacesItems(t *testing.T) {
+	store := setupReportsTestStore(t)
+	ctx := context.Background()
+	start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	seed := gatewayReconItems("gpt-4o", 10, 1000, 100)
+	batch := seedReusableReconBatch(t, store, "recon-replace", "openai", tables.ReconciliationStatusPending, start, end, 100, seed)
+
+	newNote := "provider side supplied via invoice_upload"
+	batch.Source = tables.ReconciliationSourceInvoice
+	batch.Status = tables.ReconciliationStatusMatched
+	batch.ProviderCost = 110
+	batch.GatewayCost = 100
+	batch.Delta = 10
+	batch.Notes = &newNote
+	items := []tables.TableBillingReconItem{
+		{
+			Model:            "gpt-4o",
+			GatewayRequests:  10,
+			GatewayTokens:    1000,
+			GatewayCost:      100,
+			ProviderRequests: 12,
+			ProviderTokens:   1100,
+			ProviderCost:     110,
+		},
+	}
+	require.NoError(t, store.ReplaceReconciliationItemsTx(ctx, batch, items))
+
+	got, err := store.GetReconciliationByID(ctx, "recon-replace")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "recon-replace", got.ID, "batch id must be preserved on reuse")
+	assert.Equal(t, tables.ReconciliationSourceInvoice, got.Source)
+	assert.Equal(t, tables.ReconciliationStatusMatched, got.Status)
+	assert.Equal(t, 100.0, got.GatewayCost)
+	assert.Equal(t, 110.0, got.ProviderCost)
+	assert.Equal(t, 10.0, got.Delta)
+	require.NotNil(t, got.Notes)
+	assert.Equal(t, newNote, *got.Notes)
+
+	gotItems, err := store.ListReconciliationItems(ctx, "recon-replace")
+	require.NoError(t, err)
+	require.Len(t, gotItems, 1)
+	assert.Equal(t, "recon-replace", gotItems[0].ReconciliationID)
+	assert.Equal(t, "gpt-4o", gotItems[0].Model)
+	assert.EqualValues(t, 12, gotItems[0].ProviderRequests)
+	assert.Equal(t, 110.0, gotItems[0].ProviderCost)
+}
+
+func TestReplaceReconciliationItemsTxRefusesAppliedBatch(t *testing.T) {
+	store := setupReportsTestStore(t)
+	ctx := context.Background()
+	start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	batch := seedReusableReconBatch(t, store, "recon-replace-applied", "openai", tables.ReconciliationStatusApplied, start, end, 100, gatewayReconItems("gpt-4o", 10, 1000, 100))
+
+	batch.Status = tables.ReconciliationStatusMatched
+	err := store.ReplaceReconciliationItemsTx(ctx, batch, nil)
+	require.ErrorIs(t, err, ErrReconciliationAlreadyApplied)
+	assert.Equal(t, tables.ReconciliationStatusApplied, reconBatchStatus(t, store, batch.ID))
+
+	gotItems, err := store.ListReconciliationItems(ctx, batch.ID)
+	require.NoError(t, err)
+	assert.Len(t, gotItems, 1, "a refused replace must leave the applied batch items intact")
+}
+
+func TestReplaceReconciliationItemsTxRollsBackOnCreateFailure(t *testing.T) {
+	store := setupReportsTestStore(t)
+	ctx := context.Background()
+	start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	batch := seedReusableReconBatch(t, store, "recon-replace-fail", "openai", tables.ReconciliationStatusPending, start, end, 100, gatewayReconItems("gpt-4o", 10, 1000, 100))
+
+	var calls int
+	cleanup := injectCreateFailureOnNth(t, store, "billing_recon_items", "fail_recon_item_create", 1, &calls)
+	defer cleanup()
+
+	batch.Source = tables.ReconciliationSourceManual
+	batch.Status = tables.ReconciliationStatusMatched
+	batch.ProviderCost = 110
+	err := store.ReplaceReconciliationItemsTx(ctx, batch, []tables.TableBillingReconItem{{Model: "gpt-4o", ProviderCost: 110}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "injected failure on billing_recon_items")
+
+	got, err := store.GetReconciliationByID(ctx, batch.ID)
+	require.NoError(t, err)
+	assert.Equal(t, tables.ReconciliationSourceUsageAPI, got.Source, "batch header must roll back with the item failure")
+	assert.Equal(t, tables.ReconciliationStatusPending, got.Status)
+	gotItems, err := store.ListReconciliationItems(ctx, batch.ID)
+	require.NoError(t, err)
+	require.Len(t, gotItems, 1, "old items must survive a rollback")
+	assert.EqualValues(t, 0, gotItems[0].ProviderRequests)
+}
+
+func TestReplaceReconciliationItemsTxUnknownBatch(t *testing.T) {
+	store := setupReportsTestStore(t)
+	err := store.ReplaceReconciliationItemsTx(context.Background(), &tables.TableBillingReconciliation{
+		ID:     "recon-replace-missing",
+		Status: tables.ReconciliationStatusMatched,
+	}, nil)
+	require.ErrorIs(t, err, ErrNotFound)
+}
+
+func gatewayReconItems(model string, requests, tokens int64, cost float64) []tables.TableBillingReconItem {
+	return []tables.TableBillingReconItem{{
+		Model:           model,
+		GatewayRequests: requests,
+		GatewayTokens:   tokens,
+		GatewayCost:     cost,
+	}}
+}

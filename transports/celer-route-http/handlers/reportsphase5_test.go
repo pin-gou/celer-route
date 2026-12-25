@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fasthttp/router"
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/pin-gou/celer-route/framework/logstore"
+	"github.com/pin-gou/celer-route/framework/sidekiq/jobs"
 	"github.com/valyala/fasthttp"
 	"gorm.io/gorm"
 )
@@ -57,6 +59,12 @@ type fakeReconciliationStore struct {
 	// committed — reading `batch.Status` here would see the handler's own
 	// pending write (same pointer) and refuse every legitimate apply.
 	persistedStatus string
+	// Phase 4 reuse tracking: FindReusableReconciliation is consulted before a
+	// new batch is created; ReplaceReconciliationItemsTx updates a reused batch.
+	findReusableCalls int
+	findReusableErr   error
+	replaceCalls      []*tables.TableBillingReconciliation
+	replaceErr        error
 }
 
 func (f *fakeReconciliationStore) ListReconciliations(context.Context, configstore.ReconciliationQueryParams) ([]tables.TableBillingReconciliation, int64, error) {
@@ -101,6 +109,56 @@ func (f *fakeReconciliationStore) UpdateReconciliation(_ context.Context, row *t
 	f.updateCalls = append(f.updateCalls, row)
 	f.batch = row
 	f.persistedStatus = row.Status
+	return nil
+}
+
+func (f *fakeReconciliationStore) FindReusableReconciliation(_ context.Context, provider string, start, end time.Time) (*tables.TableBillingReconciliation, error) {
+	f.findReusableCalls++
+	if f.findReusableErr != nil {
+		return nil, f.findReusableErr
+	}
+	if f.batch == nil {
+		return nil, nil
+	}
+	b := f.batch
+	if strings.ToLower(strings.TrimSpace(b.Provider)) != strings.ToLower(strings.TrimSpace(provider)) {
+		return nil, nil
+	}
+	if !b.PeriodStart.Equal(start) || !b.PeriodEnd.Equal(end) {
+		return nil, nil
+	}
+	if b.Source != tables.ReconciliationSourceUsageAPI {
+		return nil, nil
+	}
+	switch b.Status {
+	case tables.ReconciliationStatusPending, tables.ReconciliationStatusError, tables.ReconciliationStatusUnsupported:
+		return b, nil
+	}
+	return nil, nil
+}
+
+func (f *fakeReconciliationStore) ReplaceReconciliationItemsTx(_ context.Context, row *tables.TableBillingReconciliation, items []tables.TableBillingReconItem) error {
+	if f.replaceErr != nil {
+		return f.replaceErr
+	}
+	if f.batch == nil {
+		return configstore.ErrNotFound
+	}
+	if f.persistedStatus == "" {
+		f.persistedStatus = f.batch.Status
+	}
+	if f.persistedStatus == tables.ReconciliationStatusApplied {
+		return configstore.ErrReconciliationAlreadyApplied
+	}
+	if row.ID != f.batch.ID {
+		return configstore.ErrNotFound
+	}
+	cp := *row
+	f.replaceCalls = append(f.replaceCalls, &cp)
+	f.updateCalls = append(f.updateCalls, &cp)
+	f.items = items
+	f.batch = &cp
+	f.persistedStatus = cp.Status
 	return nil
 }
 
@@ -798,5 +856,363 @@ func TestReconciliationUploadRejectsTooManyRows(t *testing.T) {
 	}
 	if !strings.Contains(string(ctx.Response.Body()), "row limit") {
 		t.Errorf("body = %s", ctx.Response.Body())
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4: reconciliation capabilities, manual entry and pending-batch reuse
+// ---------------------------------------------------------------------------
+
+// fakeReconLogStore implements just the log-store methods the reconciliation
+// handler uses in these tests.
+type fakeReconLogStore struct {
+	logstore.LogStore
+	rankings []logstore.ModelRankingWithTrend
+}
+
+func (f *fakeReconLogStore) GetModelRankings(_ context.Context, _ logstore.SearchFilters) (*logstore.ModelRankingResult, error) {
+	return &logstore.ModelRankingResult{Rankings: f.rankings}, nil
+}
+
+// fakeReconUsageClient is a non-nil UsageAPIClient toggle for capability tests.
+type fakeReconUsageClient struct{}
+
+func (fakeReconUsageClient) FetchUsage(context.Context, string, time.Time, time.Time) ([]jobs.UsageRecord, error) {
+	return nil, nil
+}
+
+func dispatchReconRoute(t *testing.T, h *ReportsReconciliationHandler, method, uri string, body []byte, contentType string) *fasthttp.RequestCtx {
+	t.Helper()
+	r := router.New()
+	h.RegisterRoutes(r)
+	ctx := &fasthttp.RequestCtx{}
+	ctx.Init(&fasthttp.Request{}, nil, nil)
+	ctx.Request.Header.SetMethod(method)
+	ctx.Request.SetRequestURI(uri)
+	if contentType != "" {
+		ctx.Request.Header.SetContentType(contentType)
+	}
+	if body != nil {
+		ctx.Request.SetBody(body)
+	}
+	r.Handler(ctx)
+	return ctx
+}
+
+func TestReconciliationCapabilitiesReportsDegradedMode(t *testing.T) {
+	h := NewReportsReconciliationHandler(&fakeReconciliationStore{}, nil, nil, nil, nil)
+	ctx := dispatchReconRoute(t, h, fasthttp.MethodGet, "/api/reports/reconciliations/capabilities", nil, "")
+	if ctx.Response.StatusCode() != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	body := decodeReportsJSON(t, ctx)
+	if got, ok := body["usage_api_available"].(bool); !ok || got {
+		t.Errorf("usage_api_available = %#v, want false", body["usage_api_available"])
+	}
+	if got, ok := body["invoice_upload_supported"].(bool); !ok || !got {
+		t.Errorf("invoice_upload_supported = %#v, want true", body["invoice_upload_supported"])
+	}
+	if got, ok := body["manual_supported"].(bool); !ok || !got {
+		t.Errorf("manual_supported = %#v, want true", body["manual_supported"])
+	}
+	if got, _ := body["recommended_source"].(string); got != tables.ReconciliationSourceInvoice {
+		t.Errorf("recommended_source = %q, want %q", got, tables.ReconciliationSourceInvoice)
+	}
+	providers, ok := body["usage_api_providers"].([]any)
+	if !ok || len(providers) != 3 {
+		t.Fatalf("usage_api_providers = %#v, want [openai anthropic deepseek]", body["usage_api_providers"])
+	}
+	note, _ := body["note"].(string)
+	if !strings.Contains(strings.ToLower(note), "invoice") || !strings.Contains(strings.ToLower(note), "manual") {
+		t.Errorf("note %q must steer the operator to invoice/manual entry", note)
+	}
+}
+
+func TestReconciliationCapabilitiesWithUsageClient(t *testing.T) {
+	h := NewReportsReconciliationHandler(&fakeReconciliationStore{}, nil, nil, fakeReconUsageClient{}, nil)
+	ctx := dispatchReconRoute(t, h, fasthttp.MethodGet, "/api/reports/reconciliations/capabilities", nil, "")
+	if ctx.Response.StatusCode() != http.StatusOK {
+		t.Fatalf("status = %d, want 200", ctx.Response.StatusCode())
+	}
+	body := decodeReportsJSON(t, ctx)
+	if got, ok := body["usage_api_available"].(bool); !ok || !got {
+		t.Errorf("usage_api_available = %#v, want true", body["usage_api_available"])
+	}
+	if got, _ := body["recommended_source"].(string); got != tables.ReconciliationSourceUsageAPI {
+		t.Errorf("recommended_source = %q, want %q", got, tables.ReconciliationSourceUsageAPI)
+	}
+}
+
+func TestReconciliationRunWithoutUsageClientFlagsInvoiceAndManualPath(t *testing.T) {
+	store := &fakeReconciliationStore{}
+	ls := &fakeReconLogStore{rankings: []logstore.ModelRankingWithTrend{
+		{ModelRankingEntry: logstore.ModelRankingEntry{Model: "gpt-4o", TotalRequests: 10, TotalTokens: 1000, TotalCost: 12.5}},
+	}}
+	h := NewReportsReconciliationHandler(store, ls, nil, nil, nil)
+	ctx := newReportsCtx()
+	ctx.Request.Header.SetMethod("POST")
+	ctx.Request.SetBody([]byte(`{"provider":"openai","period":"2026-09"}`))
+	h.run(ctx)
+	if ctx.Response.StatusCode() != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	body := decodeReportsJSON(t, ctx)
+	if got, ok := body["usage_api_configured"].(bool); !ok || got {
+		t.Errorf("usage_api_configured = %#v, want false", body["usage_api_configured"])
+	}
+	if got, ok := body["requires_invoice_upload"].(bool); !ok || !got {
+		t.Errorf("requires_invoice_upload = %#v, want true", body["requires_invoice_upload"])
+	}
+	msg, _ := body["message"].(string)
+	if !strings.Contains(strings.ToLower(msg), "invoice") || !strings.Contains(strings.ToLower(msg), "manual") {
+		t.Errorf("message %q must tell the operator to upload an invoice or enter manual costs", msg)
+	}
+	if status, _ := body["status"].(string); status != tables.ReconciliationStatusPending {
+		t.Errorf("status = %q, want pending", status)
+	}
+}
+
+func TestReconciliationUploadReusesPendingBatch(t *testing.T) {
+	start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	pendingNote := "usage API client not configured in this build"
+	store := &fakeReconciliationStore{
+		batch: &tables.TableBillingReconciliation{
+			ID:          "recon-pending-1",
+			Provider:    "openai",
+			PeriodStart: start,
+			PeriodEnd:   end,
+			Source:      tables.ReconciliationSourceUsageAPI,
+			Status:      tables.ReconciliationStatusPending,
+			GatewayCost: 120,
+			Delta:       -120,
+			Notes:       &pendingNote,
+		},
+		items: []tables.TableBillingReconItem{
+			{Model: "gpt-4o", GatewayRequests: 10, GatewayTokens: 1000, GatewayCost: 100},
+			{Model: "gpt-4o-mini", GatewayRequests: 20, GatewayTokens: 2000, GatewayCost: 20},
+		},
+	}
+	ctx := buildUploadCtx(t, "openai", "2026-09", "model,requests,tokens,cost\ngpt-4o,12,1100,110\n")
+	h := NewReportsReconciliationHandler(store, nil, nil, nil, nil)
+	h.upload(ctx)
+	if ctx.Response.StatusCode() != http.StatusCreated {
+		t.Fatalf("status = %d, want 201: %s", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	body := decodeReportsJSON(t, ctx)
+	if reused, ok := body["reused"].(bool); !ok || !reused {
+		t.Errorf("reused = %#v, want true", body["reused"])
+	}
+	if id, _ := body["reconciliation_id"].(string); id != "recon-pending-1" {
+		t.Errorf("reconciliation_id = %q, want recon-pending-1", id)
+	}
+	if len(store.createCalls) != 0 {
+		t.Errorf("createCalls = %d, want 0 (must reuse the pending batch)", len(store.createCalls))
+	}
+	if len(store.replaceCalls) != 1 {
+		t.Fatalf("replaceCalls = %d, want 1", len(store.replaceCalls))
+	}
+	got := store.replaceCalls[0]
+	if got.ID != "recon-pending-1" {
+		t.Errorf("reused batch id = %q, want recon-pending-1", got.ID)
+	}
+	if got.Source != tables.ReconciliationSourceInvoice {
+		t.Errorf("source = %q, want invoice_upload", got.Source)
+	}
+	if got.Status != tables.ReconciliationStatusMatched {
+		t.Errorf("status = %q, want matched", got.Status)
+	}
+	// The gateway side from the pending batch (both models) must survive; only
+	// the provider side comes from the invoice.
+	if got.GatewayCost != 120 {
+		t.Errorf("gateway_cost = %v, want 120 (preserved from pending batch)", got.GatewayCost)
+	}
+	if got.ProviderCost != 110 {
+		t.Errorf("provider_cost = %v, want 110", got.ProviderCost)
+	}
+	if got.Delta != -10 {
+		t.Errorf("delta = %v, want -10", got.Delta)
+	}
+	if got.Notes != nil && *got.Notes == pendingNote {
+		t.Errorf("stale pending note must be replaced, got %q", *got.Notes)
+	}
+	if len(store.items) != 2 {
+		t.Fatalf("items = %d, want 2 (matched gpt-4o + preserved gpt-4o-mini)", len(store.items))
+	}
+	byModel := map[string]tables.TableBillingReconItem{}
+	for _, it := range store.items {
+		byModel[it.Model] = it
+	}
+	if it := byModel["gpt-4o"]; it.GatewayCost != 100 || it.ProviderCost != 110 || it.ProviderRequests != 12 {
+		t.Errorf("gpt-4o item = %+v", it)
+	}
+	if it := byModel["gpt-4o-mini"]; it.GatewayCost != 20 || it.ProviderCost != 0 {
+		t.Errorf("gpt-4o-mini gateway side must be preserved, got %+v", it)
+	}
+}
+
+func TestReconciliationUploadUnmatchedModelStillError(t *testing.T) {
+	store := &fakeReconciliationStore{}
+	ctx := buildUploadCtx(t, "openai", "2026-09", "model,requests,tokens,cost\nnot-a-gateway-model,1,10,5\n")
+	h := NewReportsReconciliationHandler(store, nil, nil, nil, nil)
+	h.upload(ctx)
+	if ctx.Response.StatusCode() != http.StatusCreated {
+		t.Fatalf("status = %d, want 201: %s", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if len(store.createCalls) != 1 {
+		t.Fatalf("createCalls = %d, want 1", len(store.createCalls))
+	}
+	row := store.createCalls[0]
+	if row.Status != tables.ReconciliationStatusError {
+		t.Errorf("status = %q, want error", row.Status)
+	}
+	requireNote := ""
+	if row.Notes != nil {
+		requireNote = *row.Notes
+	}
+	if !strings.Contains(requireNote, "no invoice row matched") {
+		t.Errorf("notes = %q, want unmatched-model explanation", requireNote)
+	}
+}
+
+func TestReconciliationManualCreatesMatchedBatch(t *testing.T) {
+	store := &fakeReconciliationStore{}
+	ls := &fakeReconLogStore{rankings: []logstore.ModelRankingWithTrend{
+		{ModelRankingEntry: logstore.ModelRankingEntry{Model: "gpt-4o", TotalRequests: 10, TotalTokens: 1000, TotalCost: 80}},
+	}}
+	h := NewReportsReconciliationHandler(store, ls, nil, nil, nil)
+	body := []byte(`{"provider":"OpenAI","period":"2026-09","items":[{"model":"gpt-4o","provider_requests":12,"provider_tokens":1100,"provider_cost":90}]}`)
+	ctx := dispatchReconRoute(t, h, fasthttp.MethodPost, "/api/reports/reconciliations/manual", body, "application/json")
+	if ctx.Response.StatusCode() != http.StatusCreated {
+		t.Fatalf("status = %d, want 201: %s", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	resp := decodeReportsJSON(t, ctx)
+	if reused, ok := resp["reused"].(bool); !ok || reused {
+		t.Errorf("reused = %#v, want false", resp["reused"])
+	}
+	if id, _ := resp["reconciliation_id"].(string); id == "" {
+		t.Errorf("reconciliation_id missing from response: %#v", resp)
+	}
+	if len(store.createCalls) != 1 {
+		t.Fatalf("createCalls = %d, want 1", len(store.createCalls))
+	}
+	batch := store.createCalls[0]
+	if batch.Provider != "openai" {
+		t.Errorf("provider = %q, want normalized openai", batch.Provider)
+	}
+	if batch.Source != tables.ReconciliationSourceManual {
+		t.Errorf("source = %q, want manual", batch.Source)
+	}
+	if batch.Status != tables.ReconciliationStatusMatched {
+		t.Errorf("status = %q, want matched", batch.Status)
+	}
+	if batch.GatewayCost != 80 || batch.ProviderCost != 90 || batch.Delta != 10 {
+		t.Errorf("totals = gateway %v provider %v delta %v, want 80/90/10", batch.GatewayCost, batch.ProviderCost, batch.Delta)
+	}
+	if len(store.items) != 1 {
+		t.Fatalf("items = %d, want 1", len(store.items))
+	}
+	item := store.items[0]
+	if item.Model != "gpt-4o" || item.ProviderTokens != 1100 || item.ProviderRequests != 12 || item.ProviderCost != 90 {
+		t.Errorf("item = %+v", item)
+	}
+	if item.PriceDeltaPct == nil || *item.PriceDeltaPct != 12.5 {
+		t.Errorf("price_delta_pct = %v, want 12.5", item.PriceDeltaPct)
+	}
+	if item.TokenDeltaPct == nil || *item.TokenDeltaPct != 10 {
+		t.Errorf("token_delta_pct = %v, want 10", item.TokenDeltaPct)
+	}
+}
+
+func TestReconciliationManualReusesPendingBatchWithPeriodRange(t *testing.T) {
+	start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	store := &fakeReconciliationStore{
+		batch: &tables.TableBillingReconciliation{
+			ID:          "recon-pending-manual",
+			Provider:    "openai",
+			PeriodStart: start,
+			PeriodEnd:   end,
+			Source:      tables.ReconciliationSourceUsageAPI,
+			Status:      tables.ReconciliationStatusPending,
+			GatewayCost: 80,
+			Delta:       -80,
+		},
+		items: []tables.TableBillingReconItem{
+			{Model: "gpt-4o", GatewayRequests: 10, GatewayTokens: 1000, GatewayCost: 80},
+		},
+	}
+	h := NewReportsReconciliationHandler(store, nil, nil, nil, nil)
+	body := []byte(`{"provider":"openai","period_start":"2026-09-01","period_end":"2026-10-01","items":[{"model":"gpt-4o","provider_cost":90}]}`)
+	ctx := dispatchReconRoute(t, h, fasthttp.MethodPost, "/api/reports/reconciliations/manual", body, "application/json")
+	if ctx.Response.StatusCode() != http.StatusCreated {
+		t.Fatalf("status = %d, want 201: %s", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	resp := decodeReportsJSON(t, ctx)
+	if reused, ok := resp["reused"].(bool); !ok || !reused {
+		t.Errorf("reused = %#v, want true", resp["reused"])
+	}
+	if id, _ := resp["reconciliation_id"].(string); id != "recon-pending-manual" {
+		t.Errorf("reconciliation_id = %q, want recon-pending-manual", id)
+	}
+	if len(store.createCalls) != 0 {
+		t.Errorf("createCalls = %d, want 0", len(store.createCalls))
+	}
+	if len(store.replaceCalls) != 1 {
+		t.Fatalf("replaceCalls = %d, want 1", len(store.replaceCalls))
+	}
+	got := store.replaceCalls[0]
+	if got.ID != "recon-pending-manual" || got.Source != tables.ReconciliationSourceManual || got.Status != tables.ReconciliationStatusMatched {
+		t.Errorf("reused batch = %+v", got)
+	}
+	if got.GatewayCost != 80 || got.ProviderCost != 90 || got.Delta != 10 {
+		t.Errorf("totals = %v/%v/%v, want 80/90/10", got.GatewayCost, got.ProviderCost, got.Delta)
+	}
+}
+
+func TestReconciliationManualValidation(t *testing.T) {
+	h := NewReportsReconciliationHandler(&fakeReconciliationStore{}, nil, nil, nil, nil)
+	tooMany := strings.Builder{}
+	tooMany.WriteString(`{"provider":"openai","period":"2026-09","items":[`)
+	for i := 0; i < maxInvoiceUploadRows+1; i++ {
+		if i > 0 {
+			tooMany.WriteString(",")
+		}
+		tooMany.WriteString(`{"model":"gpt-4o","provider_cost":1}`)
+	}
+	tooMany.WriteString(`]}`)
+
+	cases := []struct {
+		name string
+		body string
+		want int
+	}{
+		{"invalid json", `{`, http.StatusBadRequest},
+		{"missing provider", `{"period":"2026-09","items":[{"model":"gpt-4o","provider_cost":1}]}`, http.StatusBadRequest},
+		{"bad period", `{"provider":"openai","period":"2026","items":[{"model":"gpt-4o","provider_cost":1}]}`, http.StatusBadRequest},
+		{"half period range", `{"provider":"openai","period_start":"2026-09-01","items":[{"model":"gpt-4o","provider_cost":1}]}`, http.StatusBadRequest},
+		{"missing items", `{"provider":"openai","period":"2026-09","items":[]}`, http.StatusBadRequest},
+		{"empty model", `{"provider":"openai","period":"2026-09","items":[{"model":"  ","provider_cost":1}]}`, http.StatusBadRequest},
+		{"negative cost", `{"provider":"openai","period":"2026-09","items":[{"model":"gpt-4o","provider_cost":-1}]}`, http.StatusBadRequest},
+		{"negative tokens", `{"provider":"openai","period":"2026-09","items":[{"model":"gpt-4o","provider_tokens":-1,"provider_cost":1}]}`, http.StatusBadRequest},
+		{"negative requests", `{"provider":"openai","period":"2026-09","items":[{"model":"gpt-4o","provider_requests":-1,"provider_cost":1}]}`, http.StatusBadRequest},
+		{"too many rows", tooMany.String(), http.StatusRequestEntityTooLarge},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := dispatchReconRoute(t, h, fasthttp.MethodPost, "/api/reports/reconciliations/manual", []byte(tc.body), "application/json")
+			if ctx.Response.StatusCode() != tc.want {
+				t.Fatalf("status = %d, want %d: %s", ctx.Response.StatusCode(), tc.want, ctx.Response.Body())
+			}
+		})
+	}
+}
+
+func TestReconciliationManualRejectsOversizeBody(t *testing.T) {
+	h := NewReportsReconciliationHandler(&fakeReconciliationStore{}, nil, nil, nil, nil)
+	body := []byte(strings.Repeat("x", maxInvoiceUploadBytes+1))
+	ctx := dispatchReconRoute(t, h, fasthttp.MethodPost, "/api/reports/reconciliations/manual", body, "application/json")
+	if ctx.Response.StatusCode() != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413", ctx.Response.StatusCode())
 	}
 }

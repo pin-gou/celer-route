@@ -271,15 +271,15 @@
 
 ### Phase 4：对账后端能力状态、manual 录入与 pending 批次复用（P1 · R1/R2/R3 后端）
 
-- [ ] 4.1 **red before green**：`framework/configstore` 测试覆盖按 `(provider, period_start, period_end)` 查找可复用 pending/error/unsupported 批次与替换 items 事务；`transports/celer-route-http/handlers` 测试覆盖 capabilities 响应（`usage_api_available=false`、`manual_supported=true`、推荐来源）、manual 端点校验与落库、发票/手工上传复用同期 pending 批次而非新建重复批次、无匹配模型仍标 error、旧批次 ID 保留且 gateway 侧不丢
-- [ ] 4.2 `framework/configstore/reports_rdb.go` / `store.go`：新增 additive store 方法（如 `FindReusableReconciliation(ctx, provider, start, end)` 匹配 exact period 且状态 pending/error/unsupported 且 source=usage_api；`ReplaceReconciliationItemsTx(ctx, batch, items)` 在事务内删旧 items + 建新 items + 更新 batch 字段），同步接口与 fake/mock；不新增迁移/唯一约束
-- [ ] 4.3 `transports/celer-route-http/handlers/reports_reconciliation.go`：
+- [x] 4.1 **red before green**：`framework/configstore` 测试覆盖按 `(provider, period_start, period_end)` 查找可复用 pending/error/unsupported 批次与替换 items 事务；`transports/celer-route-http/handlers` 测试覆盖 capabilities 响应（`usage_api_available=false`、`manual_supported=true`、推荐来源）、manual 端点校验与落库、发票/手工上传复用同期 pending 批次而非新建重复批次、无匹配模型仍标 error、旧批次 ID 保留且 gateway 侧不丢
+- [x] 4.2 `framework/configstore/reports_rdb.go` / `store.go`：新增 additive store 方法（如 `FindReusableReconciliation(ctx, provider, start, end)` 匹配 exact period 且状态 pending/error/unsupported 且 source=usage_api；`ReplaceReconciliationItemsTx(ctx, batch, items)` 在事务内删旧 items + 建新 items + 更新 batch 字段），同步接口与 fake/mock；不新增迁移/唯一约束
+- [x] 4.3 `transports/celer-route-http/handlers/reports_reconciliation.go`：
   - 新增 `GET /api/reports/reconciliations/capabilities`（additive）返回 `usage_api_available`（当前 server 未注入 usage client 时为 false）、`usage_api_providers`（openai/anthropic/deepseek）、`invoice_upload_supported: true`、`manual_supported: true`、`recommended_source` 与说明；
   - `run` 在 usage client 缺失时响应继续 additive 标注 `usage_api_configured: false`/`requires_invoice_upload: true` 与可读提示（不静默给出看似可用 pending）；
   - 新增 `POST /api/reports/reconciliations/manual`：接受 JSON `{provider, period?|period_start/period_end, items:[{model, provider_requests?, provider_tokens?, provider_cost}]}`，复用与上传相同的 gateway 侧计算/匹配/百分比/状态逻辑，source=manual；
   - `upload` 与 `manual` 优先查找并复用同期 pending/error/unsupported 批次（保留原 batch id 与已存 gateway 侧数据，更新 source/notes/provider 侧/items/status/delta；响应 additive `reused: true/false`、`reconciliation_id`）；无匹配才新建；
   - 输入校验（provider/period/items/model/cost 非负、大小与行数限制）与可读错误；保留既有 6 端点与响应字段
-- [ ] 4.4 更新 `framework/sidekiq/jobs/reconciliationjob.go` 相关注释/测试（如有必要）以准确表述 on-demand inline run + 可注册 job；不新增定时 ticker、不修改 usage client 注入机制；更新受影响的 handler/store fake
+- [x] 4.4 更新 `framework/sidekiq/jobs/reconciliationjob.go` 相关注释/测试（如有必要）以准确表述 on-demand inline run + 可注册 job；不新增定时 ticker、不修改 usage client 注入机制；更新受影响的 handler/store fake
 
 **涉及文件**：
 - `framework/configstore/reports_rdb.go`、`framework/configstore/store.go`、`framework/configstore/reconciliationtx_test.go`（或新增对账 store 测试）

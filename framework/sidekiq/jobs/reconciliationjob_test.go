@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,6 +142,13 @@ func TestReconciliationJobMissingUsageClientWritesPending(t *testing.T) {
 	}
 	if len(store.createCalls[0].items) != 1 {
 		t.Errorf("items = %d, want 1 gateway-side row", len(store.createCalls[0].items))
+	}
+	note := ""
+	if row.Notes != nil {
+		note = *row.Notes
+	}
+	if !strings.Contains(note, "manually") {
+		t.Errorf("pending note %q must mention the manual-entry path as an alternative to invoice upload", note)
 	}
 }
 

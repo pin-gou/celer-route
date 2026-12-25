@@ -693,6 +693,8 @@ type ConfigStore interface {
 	ListReconciliationItems(ctx context.Context, reconciliationID string) ([]tables.TableBillingReconItem, error)
 	CreateReconciliation(ctx context.Context, row *tables.TableBillingReconciliation, items []tables.TableBillingReconItem) error
 	UpdateReconciliation(ctx context.Context, row *tables.TableBillingReconciliation) error
+	FindReusableReconciliation(ctx context.Context, provider string, start, end time.Time) (*tables.TableBillingReconciliation, error)
+	ReplaceReconciliationItemsTx(ctx context.Context, batch *tables.TableBillingReconciliation, items []tables.TableBillingReconItem) error
 	// ApplyReconciliationTx commits a calibration batch atomically: the
 	// corrected datasheet rows and the batch's `applied` status flip land in
 	// one transaction, so a mid-flight failure can never leave the price book

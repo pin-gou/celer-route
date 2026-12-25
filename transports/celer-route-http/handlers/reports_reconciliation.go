@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -77,6 +78,8 @@ type ReconciliationStore interface {
 	ListReconciliationItems(ctx context.Context, reconciliationID string) ([]tables.TableBillingReconItem, error)
 	CreateReconciliation(ctx context.Context, row *tables.TableBillingReconciliation, items []tables.TableBillingReconItem) error
 	UpdateReconciliation(ctx context.Context, row *tables.TableBillingReconciliation) error
+	FindReusableReconciliation(ctx context.Context, provider string, start, end time.Time) (*tables.TableBillingReconciliation, error)
+	ReplaceReconciliationItemsTx(ctx context.Context, batch *tables.TableBillingReconciliation, items []tables.TableBillingReconItem) error
 	// ApplyReconciliationTx commits the corrected datasheet rows and the
 	// batch's `applied` flip in one transaction (H-2). correctedRows are the
 	// full, already-scaled datasheet rows; the store performs no pricing
@@ -136,11 +139,48 @@ func NewReportsReconciliationHandler(
 // router-level auth middleware.
 func (h *ReportsReconciliationHandler) RegisterRoutes(r *router.Router, middlewares ...schemas.BifrostHTTPMiddleware) {
 	r.GET("/api/reports/reconciliations", lib.ChainMiddlewares(h.list, middlewares...))
+	r.GET("/api/reports/reconciliations/capabilities", lib.ChainMiddlewares(h.capabilities, middlewares...))
 	r.POST("/api/reports/reconciliations", lib.ChainMiddlewares(h.upload, middlewares...))
 	r.POST("/api/reports/reconciliations/run", lib.ChainMiddlewares(h.run, middlewares...))
+	r.POST("/api/reports/reconciliations/manual", lib.ChainMiddlewares(h.manual, middlewares...))
 	r.GET("/api/reports/reconciliations/{id}", lib.ChainMiddlewares(h.detail, middlewares...))
 	r.POST("/api/reports/reconciliations/{id}/preview", lib.ChainMiddlewares(h.preview, middlewares...))
 	r.POST("/api/reports/reconciliations/{id}/apply", lib.ChainMiddlewares(h.apply, middlewares...))
+}
+
+// capabilities reports which provider-side ground-truth channels this build
+// can actually use. It is derived from runtime wiring (whether a usage API
+// client was injected), never from a config flag: with no usage client the UI
+// can hide the run affordance and steer the operator to invoice upload or
+// manual entry instead of handing them an empty pending batch.
+func (h *ReportsReconciliationHandler) capabilities(ctx *fasthttp.RequestCtx) {
+	usageAvailable := h.usage != nil
+	providers := []string{
+		tables.ReconciliationProviderOpenAI,
+		tables.ReconciliationProviderAnthropic,
+		tables.ReconciliationProviderDeepSeek,
+	}
+	recommendedSources := []string{
+		tables.ReconciliationSourceInvoice,
+		tables.ReconciliationSourceManual,
+	}
+	recommendedSource := tables.ReconciliationSourceInvoice
+	note := "usage API client is not configured in this build; upload an invoice CSV or enter provider costs manually (source=manual) to complete a reconciliation"
+	if usageAvailable {
+		recommendedSource = tables.ReconciliationSourceUsageAPI
+		recommendedSources = append([]string{tables.ReconciliationSourceUsageAPI}, recommendedSources...)
+		note = "usage API client is configured for the first-wave providers; invoice upload and manual entry remain available as fallbacks"
+	}
+	SendJSON(ctx, map[string]any{
+		"usage_api_available":      usageAvailable,
+		"usage_api_providers":      providers,
+		"invoice_upload_supported": true,
+		"manual_supported":         true,
+		"recommended_source":       recommendedSource,
+		"recommended_sources":      recommendedSources,
+		"currency":                 datasheet.PricingCurrency,
+		"note":                     note,
+	})
 }
 
 // reconciliationRunRequest is the POST …/run body. `period` is a calendar
@@ -223,24 +263,35 @@ func (h *ReportsReconciliationHandler) run(ctx *fasthttp.RequestCtx) {
 	batch, _ := h.store.GetReconciliationByID(ctx, batchID)
 
 	status, _ := meta["status"].(string)
+	usageConfigured := h.usage != nil
 	resp := map[string]any{
-		"id":             batchID,
-		"provider":       provider,
-		"period":         map[string]any{"start": start, "end": end},
-		"status":         status,
-		"source":         tables.ReconciliationSourceUsageAPI,
-		"result":         meta,
-		"currency":       datasheet.PricingCurrency,
-		"reconciliation": batch,
+		"id":                      batchID,
+		"provider":                provider,
+		"period":                  map[string]any{"start": start, "end": end},
+		"status":                  status,
+		"source":                  tables.ReconciliationSourceUsageAPI,
+		"result":                  meta,
+		"currency":                datasheet.PricingCurrency,
+		"reconciliation":          batch,
+		"usage_api_configured":    usageConfigured,
+		"requires_invoice_upload": false,
 	}
-	if status == tables.ReconciliationStatusUnsupported {
+	switch {
+	case status == tables.ReconciliationStatusUnsupported:
 		// The whole point of the first-wave list: an operator asking for a
 		// provider we can't pull from must be told to upload the invoice,
 		// not handed a silent empty batch.
 		resp["requires_invoice_upload"] = true
 		resp["message"] = fmt.Sprintf(
-			"provider %q has no usage API in the first wave; please upload an invoice CSV via POST /api/reports/reconciliations",
+			"provider %q has no usage API in the first wave; upload an invoice CSV via POST /api/reports/reconciliations or enter provider costs manually via POST /api/reports/reconciliations/manual",
 			provider)
+	case !usageConfigured:
+		// First-wave provider, but this build has no usage client wired: the
+		// gateway half is captured as a pending batch. Say so explicitly so
+		// the operator knows to complete it via invoice/manual instead of
+		// mistaking the pending row for a finished calibration.
+		resp["requires_invoice_upload"] = true
+		resp["message"] = "usage API client is not configured in this build; the gateway side was captured — upload an invoice CSV or enter provider costs manually to complete the calibration"
 	}
 	SendJSON(ctx, resp)
 }
@@ -370,21 +421,222 @@ func (h *ReportsReconciliationHandler) upload(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	row := &tables.TableBillingReconciliation{
-		Provider:    provider,
-		PeriodStart: start,
-		PeriodEnd:   end,
-		Source:      tables.ReconciliationSourceInvoice,
-	}
-	// The gateway side is recomputed here so the uploaded invoice is compared
-	// against the same window the usage-API path would have used.
-	gatewayByModel, err := h.gatewayByModel(ctx, provider, start, end)
+	row, items, matched, reused, err := h.persistProviderBatch(ctx, provider, tables.ReconciliationSourceInvoice, start, end, records)
 	if err != nil {
-		SendError(ctx, fasthttp.StatusInternalServerError, "read gateway side: "+err.Error())
+		SendError(ctx, fasthttp.StatusInternalServerError, "persist reconciliation: "+err.Error())
 		return
 	}
+	SendJSONWithStatus(ctx, map[string]any{
+		"reconciliation":    row,
+		"reconciliation_id": row.ID,
+		"reused":            reused,
+		"items":             items,
+		"matched_models":    matched,
+		"rows":              len(records),
+		"currency":          datasheet.PricingCurrency,
+	}, fasthttp.StatusCreated)
+}
 
-	items := make([]tables.TableBillingReconItem, 0, len(records))
+// reconciliationManualRequest is the JSON body for POST
+// /api/reports/reconciliations/manual. It accepts the same period forms as
+// run (YYYY-MM or period_start + period_end), with the period optional like
+// the invoice upload path (missing period = current UTC calendar month).
+type reconciliationManualRequest struct {
+	Provider    string                     `json:"provider"`
+	Period      string                     `json:"period,omitempty"`
+	PeriodStart string                     `json:"period_start,omitempty"`
+	PeriodEnd   string                     `json:"period_end,omitempty"`
+	Items       []reconciliationManualItem `json:"items"`
+}
+
+type reconciliationManualItem struct {
+	Model            string  `json:"model"`
+	ProviderRequests int64   `json:"provider_requests,omitempty"`
+	ProviderTokens   int64   `json:"provider_tokens,omitempty"`
+	ProviderCost     float64 `json:"provider_cost"`
+}
+
+// manual accepts operator-entered provider-side totals as an alternative to
+// an invoice CSV. It shares the upload path's gateway matching, percentage
+// deltas, period-reuse and status logic; only the source tag differs.
+func (h *ReportsReconciliationHandler) manual(ctx *fasthttp.RequestCtx) {
+	body := ctx.PostBody()
+	if len(body) > maxInvoiceUploadBytes {
+		SendError(ctx, fasthttp.StatusRequestEntityTooLarge,
+			fmt.Sprintf("manual reconciliation payload exceeds the %d MB size limit", maxInvoiceUploadBytes/(1<<20)))
+		return
+	}
+	var req reconciliationManualRequest
+	if err := sonic.Unmarshal(body, &req); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	if provider == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "provider is required")
+		return
+	}
+	start, end, ok := h.parseManualPeriod(ctx, req)
+	if !ok {
+		return
+	}
+	if len(req.Items) == 0 {
+		SendError(ctx, fasthttp.StatusBadRequest, "items is required and must contain at least one row")
+		return
+	}
+	if len(req.Items) > maxInvoiceUploadRows {
+		SendError(ctx, fasthttp.StatusRequestEntityTooLarge,
+			fmt.Sprintf("manual reconciliation exceeds the %d data-row limit", maxInvoiceUploadRows))
+		return
+	}
+	records := make([]invoiceRecord, 0, len(req.Items))
+	for i, item := range req.Items {
+		model := strings.TrimSpace(item.Model)
+		if model == "" {
+			SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("items[%d]: model is required", i))
+			return
+		}
+		if item.ProviderRequests < 0 {
+			SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("items[%d]: provider_requests must be non-negative", i))
+			return
+		}
+		if item.ProviderTokens < 0 {
+			SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("items[%d]: provider_tokens must be non-negative", i))
+			return
+		}
+		if item.ProviderCost < 0 || math.IsNaN(item.ProviderCost) || math.IsInf(item.ProviderCost, 0) {
+			SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("items[%d]: provider_cost must be a non-negative number", i))
+			return
+		}
+		records = append(records, invoiceRecord{
+			Model:    model,
+			Requests: item.ProviderRequests,
+			Tokens:   item.ProviderTokens,
+			Cost:     item.ProviderCost,
+		})
+	}
+	row, items, matched, reused, err := h.persistProviderBatch(ctx, provider, tables.ReconciliationSourceManual, start, end, records)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "persist reconciliation: "+err.Error())
+		return
+	}
+	SendJSONWithStatus(ctx, map[string]any{
+		"reconciliation":    row,
+		"reconciliation_id": row.ID,
+		"reused":            reused,
+		"items":             items,
+		"matched_models":    matched,
+		"rows":              len(records),
+		"source":            tables.ReconciliationSourceManual,
+		"currency":          datasheet.PricingCurrency,
+	}, fasthttp.StatusCreated)
+}
+
+// parseManualPeriod resolves the optional period for a manual submission.
+// Explicit period_start/period_end wins, then YYYY-MM, then the current UTC
+// calendar month (matching the invoice upload default).
+func (h *ReportsReconciliationHandler) parseManualPeriod(ctx *fasthttp.RequestCtx, req reconciliationManualRequest) (time.Time, time.Time, bool) {
+	if strings.TrimSpace(req.PeriodStart) != "" || strings.TrimSpace(req.PeriodEnd) != "" {
+		if strings.TrimSpace(req.PeriodStart) == "" || strings.TrimSpace(req.PeriodEnd) == "" {
+			SendError(ctx, fasthttp.StatusBadRequest, "period_start and period_end must be provided together")
+			return time.Time{}, time.Time{}, false
+		}
+		start, err := parseReportTime(req.PeriodStart)
+		if err != nil {
+			SendError(ctx, fasthttp.StatusBadRequest, "invalid period_start: "+err.Error())
+			return time.Time{}, time.Time{}, false
+		}
+		end, err := parseReportTime(req.PeriodEnd)
+		if err != nil {
+			SendError(ctx, fasthttp.StatusBadRequest, "invalid period_end: "+err.Error())
+			return time.Time{}, time.Time{}, false
+		}
+		if !start.Before(end) {
+			SendError(ctx, fasthttp.StatusBadRequest, "period_start must be before period_end")
+			return time.Time{}, time.Time{}, false
+		}
+		return start.UTC(), end.UTC(), true
+	}
+	period := strings.TrimSpace(req.Period)
+	if period == "" {
+		now := time.Now().UTC()
+		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+		return start, start.AddDate(0, 1, 0), true
+	}
+	month, err := time.Parse("2006-01", period)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, "invalid period "+strconv.Quote(period)+"; want YYYY-MM or period_start + period_end")
+		return time.Time{}, time.Time{}, false
+	}
+	start := time.Date(month.Year(), month.Month(), 1, 0, 0, 0, 0, time.UTC)
+	return start, start.AddDate(0, 1, 0), true
+}
+
+// persistProviderBatch is the shared write path for invoice upload and manual
+// entry. It prefers completing an existing degraded usage_api batch for the
+// exact (provider, period) window (preserving its id and stored gateway-side
+// data) rather than minting a duplicate batch; when none exists it creates a
+// new batch. The caller supplies the provider-side records; gateway fields,
+// percentage deltas, totals and status are derived here identically for both
+// sources.
+func (h *ReportsReconciliationHandler) persistProviderBatch(
+	ctx *fasthttp.RequestCtx,
+	provider, source string,
+	start, end time.Time,
+	records []invoiceRecord,
+) (*tables.TableBillingReconciliation, []tables.TableBillingReconItem, int, bool, error) {
+	if h.store == nil {
+		return nil, nil, 0, false, errors.New("reconciliation store not configured")
+	}
+	var existing *tables.TableBillingReconciliation
+	var existingItems []tables.TableBillingReconItem
+	reusable, err := h.store.FindReusableReconciliation(ctx, provider, start, end)
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	if reusable != nil {
+		existing = reusable
+		existingItems, err = h.store.ListReconciliationItems(ctx, reusable.ID)
+		if err != nil {
+			return nil, nil, 0, false, err
+		}
+	}
+
+	// Recompute the gateway side when a log store is available so a fresh
+	// batch and a reused batch compare against the same source of truth, then
+	// overlay the stored gateway data from the reusable batch: the pending
+	// batch's captured gateway side must never be lost or zeroed by a later
+	// upload.
+	gatewayByModel, err := h.gatewayByModel(ctx, provider, start, end)
+	if err != nil {
+		return nil, nil, 0, false, fmt.Errorf("read gateway side: %w", err)
+	}
+	for _, old := range existingItems {
+		if old.GatewayRequests != 0 || old.GatewayTokens != 0 || old.GatewayCost != 0 {
+			gatewayByModel[old.Model] = gatewayModel{
+				Count:  old.GatewayRequests,
+				Tokens: old.GatewayTokens,
+				Cost:   old.GatewayCost,
+			}
+		}
+	}
+
+	row := existing
+	if row == nil {
+		row = &tables.TableBillingReconciliation{
+			Provider:    provider,
+			PeriodStart: start,
+			PeriodEnd:   end,
+		}
+	}
+	row.Source = source
+	row.ProviderCost = 0
+	row.GatewayCost = 0
+	row.Delta = 0
+	row.Notes = nil
+
+	items := make([]tables.TableBillingReconItem, 0, len(records)+len(existingItems))
+	seen := make(map[string]bool, len(records))
 	var matched int
 	for _, rec := range records {
 		item := tables.TableBillingReconItem{
@@ -409,29 +661,59 @@ func (h *ReportsReconciliationHandler) upload(ctx *fasthttp.RequestCtx) {
 		}
 		row.ProviderCost += item.ProviderCost
 		row.GatewayCost += item.GatewayCost
+		seen[rec.Model] = true
+		items = append(items, item)
+	}
+	// Keep gateway-only models from the reusable pending batch so their
+	// gateway spend remains visible instead of vanishing when the invoice
+	// covers only a subset of models.
+	for _, old := range existingItems {
+		if seen[old.Model] {
+			continue
+		}
+		item := tables.TableBillingReconItem{
+			Model:           old.Model,
+			GatewayRequests: old.GatewayRequests,
+			GatewayTokens:   old.GatewayTokens,
+			GatewayCost:     old.GatewayCost,
+		}
+		row.GatewayCost += item.GatewayCost
+		seen[old.Model] = true
 		items = append(items, item)
 	}
 	row.Delta = row.ProviderCost - row.GatewayCost
 	if matched == 0 {
-		// Nothing on the invoice matched a gateway model: the batch is
+		// Nothing on the provider side matched a gateway model: the batch is
 		// recorded but flagged, because applying it would be meaningless.
 		row.Status = tables.ReconciliationStatusError
-		notes := "no invoice row matched a gateway model in this period; check the model column and the period"
+		notes := fmt.Sprintf("no %s row matched a gateway model in this period; check the model column and the period", providerSourceLabel(source))
 		row.Notes = &notes
 	} else {
 		row.Status = tables.ReconciliationStatusMatched
+		if existing != nil {
+			note := fmt.Sprintf("provider side supplied via %s; gateway side preserved from existing %s batch", source, tables.ReconciliationSourceUsageAPI)
+			row.Notes = &note
+		}
+	}
+
+	reused := existing != nil
+	if reused {
+		if err := h.store.ReplaceReconciliationItemsTx(ctx, row, items); err != nil {
+			return nil, nil, 0, false, err
+		}
+		return row, items, matched, true, nil
 	}
 	if err := h.store.CreateReconciliation(ctx, row, items); err != nil {
-		SendError(ctx, fasthttp.StatusInternalServerError, "persist reconciliation: "+err.Error())
-		return
+		return nil, nil, 0, false, err
 	}
-	SendJSONWithStatus(ctx, map[string]any{
-		"reconciliation": row,
-		"items":          items,
-		"matched_models": matched,
-		"rows":           len(records),
-		"currency":       datasheet.PricingCurrency,
-	}, fasthttp.StatusCreated)
+	return row, items, matched, false, nil
+}
+
+func providerSourceLabel(source string) string {
+	if source == tables.ReconciliationSourceManual {
+		return "manual"
+	}
+	return "invoice"
 }
 
 // previewCorrection is the dry-run answer: which datasheet rows would move,
