@@ -92,27 +92,44 @@ type ReconciliationDatasheetStore interface {
 	UpsertModelPrices(ctx context.Context, pricing *tables.TableModelPricing, tx ...*gorm.DB) error
 }
 
+// PricingReloader is the narrow slice of ModelCatalog apply needs so a
+// calibration lands in the hot-path pricing cache without re-reading it from
+// disk on every request. A nil reloader is tolerated: the response reports
+// that the cache was not reloaded instead of failing the committed apply.
+type PricingReloader interface {
+	ReloadPricing(ctx context.Context) error
+}
+
 // ReportsReconciliationHandler serves /api/reports/reconciliations*. The
-// store is required; the log store and the datasheet store are optional and
-// degrade to empty/annotated responses.
+// store is required; the log store, datasheet store and pricing reloader are
+// optional and degrade to empty/annotated responses.
 type ReportsReconciliationHandler struct {
 	store     ReconciliationStore
 	logStore  logstore.LogStore
 	datasheet ReconciliationDatasheetStore
 	usage     jobs.UsageAPIClient
+	reloader  PricingReloader
 }
 
 // NewReportsReconciliationHandler builds the handler. logStore supplies the
 // gateway-side Σactual; usage may be nil (Phase 5 ships the data path, the
 // per-provider usage clients land as they are credentialed) — the run
-// endpoint then records the gateway half as a pending batch.
+// endpoint then records the gateway half as a pending batch. pricingReloader
+// may be nil in deployments without a ModelCatalog.
 func NewReportsReconciliationHandler(
 	store ReconciliationStore,
 	logStore logstore.LogStore,
 	datasheetStore ReconciliationDatasheetStore,
 	usage jobs.UsageAPIClient,
+	pricingReloader PricingReloader,
 ) *ReportsReconciliationHandler {
-	return &ReportsReconciliationHandler{store: store, logStore: logStore, datasheet: datasheetStore, usage: usage}
+	return &ReportsReconciliationHandler{
+		store:     store,
+		logStore:  logStore,
+		datasheet: datasheetStore,
+		usage:     usage,
+		reloader:  pricingReloader,
+	}
 }
 
 // RegisterRoutes mounts the reconciliation surface. All admin-only via the
@@ -512,6 +529,7 @@ func (h *ReportsReconciliationHandler) apply(ctx *fasthttp.RequestCtx) {
 	}
 	index := indexDatasheet(rows)
 	corrected := make([]tables.TableModelPricing, 0, len(plan.Changes))
+	changedRows := make([]datasheetCorrection, 0, len(plan.Changes))
 	for _, change := range plan.Changes {
 		row, ok := index[datasheetKey{provider: change.Provider, model: change.Model, mode: change.Mode}]
 		if !ok {
@@ -522,6 +540,7 @@ func (h *ReportsReconciliationHandler) apply(ctx *fasthttp.RequestCtx) {
 		row.InputCostPerToken = &in
 		row.OutputCostPerToken = &out
 		corrected = append(corrected, row)
+		changedRows = append(changedRows, change)
 	}
 	changed := len(corrected)
 
@@ -549,14 +568,47 @@ func (h *ReportsReconciliationHandler) apply(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
+	// Refresh the runtime pricing cache so the corrected datasheet rows take
+	// effect on the next request/cost-recalc without waiting for a restart or
+	// the 24h sync. A reload failure must NOT be reported as an apply failure:
+	// the database commit already succeeded, and the response surfaces the
+	// exact reload status/error so the operator knows the cache is stale.
+	pricingCacheReloaded := false
+	pricingCacheReloadError := ""
+	switch {
+	case h.reloader == nil:
+		pricingCacheReloadError = "pricing cache reloader not configured"
+	default:
+		if reloadErr := h.reloader.ReloadPricing(ctx); reloadErr != nil {
+			pricingCacheReloadError = reloadErr.Error()
+		} else {
+			pricingCacheReloaded = true
+		}
+	}
+
+	applyNote := correctionNote() + fmt.Sprintf(" applied %d datasheet row(s).", changed)
+	if pricingCacheReloaded {
+		applyNote += " Runtime pricing cache reloaded."
+	} else if pricingCacheReloadError != "" {
+		applyNote += " Runtime pricing cache NOT reloaded: " + pricingCacheReloadError
+	}
+
 	plan.DryRun = false
 	plan.CanApply = false
 	plan.BlockedReason = ""
-	plan.Note = correctionNote() + fmt.Sprintf(" applied %d datasheet row(s).", changed)
+	plan.Note = applyNote
 	SendJSON(ctx, map[string]any{
-		"reconciliation":         batch,
-		"datasheet_rows_written": changed,
-		"result":                 plan,
+		"reconciliation":             batch,
+		"datasheet_rows_written":     changed,
+		"changed_rows":               changedRows,
+		"logs_affected_estimate":     plan.LogsAffected,
+		"requires_cost_recalc":       changed > 0,
+		"pricing_cache_reloaded":     pricingCacheReloaded,
+		"pricing_cache_reload_error": pricingCacheReloadError,
+		"sync_overwrite_protected":   changed > 0,
+		"standard_prices_modified":   false,
+		"note":                       applyNote,
+		"result":                     plan,
 	})
 }
 
@@ -876,11 +928,12 @@ func indexDatasheet(rows []tables.TableModelPricing) map[datasheetKey]tables.Tab
 	return out
 }
 
-// correctionNote documents the two deliberate scope decisions on the apply
-// path so the operator isn't surprised by either.
+// correctionNote documents the deliberate scope decisions on the apply path
+// so the operator isn't surprised by any of them.
 func correctionNote() string {
-	return "calibration only touches the cost side (datasheet); standard_prices — the team ledger — is never modified. " +
-		"Historical logs are re-priced by the cost-recalc job on its next run, not inline by this endpoint."
+	return "calibration only touches the actual-cost side (datasheet); standard_prices — the team ledger — is never modified. " +
+		"Historical logs are re-priced by the cost-recalc job on its next run, not inline by this endpoint. " +
+		"Calibration ratios are saved in additional_attributes so the 24h datasheet sync reapplies them to updated upstream base rates instead of overwriting the calibration; the runtime pricing cache is reloaded after apply."
 }
 
 // writeReconciliationLookupError maps the configstore's sentinel errors to

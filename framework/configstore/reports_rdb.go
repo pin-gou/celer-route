@@ -2,8 +2,10 @@ package configstore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -429,6 +431,14 @@ func (s *RDBConfigStore) ApplyReconciliationTx(
 	providerCost := batch.ProviderCost
 	delta := batch.Delta
 
+	// The correction multiplier is the batch's implied provider/gateway
+	// ratio. Guard against a zero/missing half so a malformed batch can never
+	// write a zero marker that would zero out every future upstream sync.
+	applyRatio := 1.0
+	if gatewayCost > 0 && providerCost > 0 {
+		applyRatio = providerCost / gatewayCost
+	}
+
 	return s.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Re-read under lock and re-check the one-way guard.
 		var current tables.TableBillingReconciliation
@@ -443,10 +453,59 @@ func (s *RDBConfigStore) ApplyReconciliationTx(
 		}
 
 		// Write the corrected datasheet rows inside this transaction so a
-		// later failure rolls them back together with the batch flip.
+		// later failure rolls them back together with the batch flip. Each
+		// row also carries calibration markers merged into its existing
+		// additional_attributes, so the 24h datasheet sync can preserve the
+		// correction instead of silently reverting it to the upstream base.
 		for i := range correctedRows {
-			if err := s.UpsertModelPrices(ctx, &correctedRows[i], tx); err != nil {
+			row := &correctedRows[i]
+			var existing tables.TableModelPricing
+			lookupErr := dbForUpdate(tx.WithContext(ctx)).
+				Where("model = ? AND provider = ? AND mode = ?", row.Model, row.Provider, row.Mode).
+				First(&existing).Error
+			attrs := make(map[string]string)
+			switch {
+			case lookupErr == nil:
+				for k, v := range existing.AdditionalAttributes {
+					attrs[k] = v
+				}
+			case errors.Is(lookupErr, gorm.ErrRecordNotFound):
+				// First-time row: no prior attributes to preserve.
+			default:
+				return s.parseGormError(lookupErr)
+			}
+			// Preserve caller-supplied attributes that aren't already on the
+			// durable row, without clobbering existing editorial metadata.
+			for k, v := range row.AdditionalAttributes {
+				if _, exists := attrs[k]; !exists {
+					attrs[k] = v
+				}
+			}
+			cumulativeRatio := applyRatio
+			if raw, ok := attrs[tables.ModelPricingAttrReconciliationRatio]; ok {
+				if prev, err := strconv.ParseFloat(raw, 64); err == nil && prev > 0 {
+					cumulativeRatio = prev * applyRatio
+				}
+			}
+			attrs[tables.ModelPricingAttrReconciliationRatio] = strconv.FormatFloat(cumulativeRatio, 'g', -1, 64)
+			attrs[tables.ModelPricingAttrReconciliationBatchID] = batch.ID
+			attrs[tables.ModelPricingAttrReconciliationAt] = now.Format(time.RFC3339)
+			row.AdditionalAttributes = attrs
+
+			if err := s.UpsertModelPrices(ctx, row, tx); err != nil {
 				return err
+			}
+			// UpsertModelPrices deliberately omits additional_attributes from
+			// its conflict update list, so persist the merged markers with an
+			// explicit write on the same transaction.
+			encoded, err := json.Marshal(attrs)
+			if err != nil {
+				return fmt.Errorf("marshal reconciliation attributes: %w", err)
+			}
+			if err := tx.WithContext(ctx).Model(&tables.TableModelPricing{}).
+				Where("model = ? AND provider = ? AND mode = ?", row.Model, row.Provider, row.Mode).
+				Update("additional_attributes", string(encoded)).Error; err != nil {
+				return s.parseGormError(err)
 			}
 		}
 

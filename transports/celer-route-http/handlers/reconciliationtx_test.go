@@ -43,7 +43,7 @@ func TestReconciliationApplyCommitFailureLeavesBatchUnapplied(t *testing.T) {
 	store := &fakeReconciliationStore{applyErr: errors.New("injected commit failure")}
 	datasheet := twoModelReconSetup(store)
 
-	h := NewReportsReconciliationHandler(store, nil, datasheet, nil)
+	h := NewReportsReconciliationHandler(store, nil, datasheet, nil, nil)
 	ctx := newReportsCtx()
 	ctx.SetUserValue("id", "recon-h2")
 	h.apply(ctx)
@@ -77,7 +77,7 @@ func TestReconciliationApplyMapsAlreadyAppliedTo409(t *testing.T) {
 	store := &fakeReconciliationStore{applyErr: configstore.ErrReconciliationAlreadyApplied}
 	datasheet := twoModelReconSetup(store)
 
-	h := NewReportsReconciliationHandler(store, nil, datasheet, nil)
+	h := NewReportsReconciliationHandler(store, nil, datasheet, nil, nil)
 	ctx := newReportsCtx()
 	ctx.SetUserValue("id", "recon-h2")
 	h.apply(ctx)
@@ -99,7 +99,7 @@ func TestReconciliationApplyStagesBothRowsInOneCommit(t *testing.T) {
 	store := &fakeReconciliationStore{}
 	datasheet := twoModelReconSetup(store)
 
-	h := NewReportsReconciliationHandler(store, nil, datasheet, nil)
+	h := NewReportsReconciliationHandler(store, nil, datasheet, nil, nil)
 	ctx := newReportsCtx()
 	ctx.SetUserValue("id", "recon-h2")
 	h.apply(ctx)
@@ -135,7 +135,7 @@ func TestReconciliationApplyRefusedBatchNeverOpensCommit(t *testing.T) {
 	datasheet := twoModelReconSetup(store)
 	store.batch.Status = tables.ReconciliationStatusApplied
 
-	h := NewReportsReconciliationHandler(store, nil, datasheet, nil)
+	h := NewReportsReconciliationHandler(store, nil, datasheet, nil, nil)
 	ctx := newReportsCtx()
 	ctx.SetUserValue("id", "recon-h2")
 	h.apply(ctx)

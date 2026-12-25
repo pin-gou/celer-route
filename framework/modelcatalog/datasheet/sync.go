@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"time"
 
 	bifrost "github.com/pin-gou/celer-route/core"
@@ -70,6 +71,15 @@ func (s *Store) SyncFromURL(ctx context.Context) error {
 	}
 
 	if s.configStore != nil {
+		// Load saved reconciliation calibration ratios before writing. A row
+		// calibrated by reconciliation apply carries its multiplier in
+		// additional_attributes; the upstream URL always carries the
+		// uncalibrated base rate, so the incoming base must be scaled by the
+		// saved ratio to keep the calibration from being overwritten.
+		calibrationRatios, err := s.loadCalibrationRatios(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to read pricing calibration markers: %w", err)
+		}
 		// Dedup by (model, provider, mode) before the write: the batched upsert
 		// below issues multi-row ON CONFLICT statements, and PostgreSQL rejects a
 		// statement whose VALUES list hits the same conflict target twice.
@@ -82,6 +92,9 @@ func (s *Store) SyncFromURL(ctx context.Context) error {
 				continue
 			}
 			seen[key] = struct{}{}
+			if ratio, ok := calibrationRatios[key]; ok {
+				applyCalibrationRatioToPricing(&pricing, ratio)
+			}
 			records = append(records, pricing)
 		}
 		if err := s.configStore.UpsertModelPricesBatch(ctx, records); err != nil {
@@ -119,6 +132,49 @@ func (s *Store) SyncFromURL(ctx context.Context) error {
 		s.logger.Info("Pricing datasheet sync completed: %d entries synced from %s", len(pricingData), s.URL())
 	}
 	return nil
+}
+
+// loadCalibrationRatios returns the saved reconciliation multiplier keyed by
+// (model, provider, mode), read from existing pricing rows'
+// additional_attributes. Only valid ratios > 0 and != 1 are returned.
+func (s *Store) loadCalibrationRatios(ctx context.Context) (map[string]float64, error) {
+	if s.configStore == nil {
+		return nil, nil
+	}
+	rows, err := s.configStore.GetModelPrices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ratios := make(map[string]float64)
+	for i := range rows {
+		raw := rows[i].AdditionalAttributes[configstoreTables.ModelPricingAttrReconciliationRatio]
+		if raw == "" {
+			continue
+		}
+		ratio, err := strconv.ParseFloat(raw, 64)
+		if err != nil || ratio <= 0 || ratio == 1 {
+			continue
+		}
+		ratios[makeKey(rows[i].Model, rows[i].Provider, rows[i].Mode)] = ratio
+	}
+	return ratios, nil
+}
+
+// applyCalibrationRatioToPricing scales a freshly parsed upstream pricing row
+// by the saved reconciliation ratio. It mirrors apply: only the text
+// input/output per-token rates move, and nil rates stay nil.
+func applyCalibrationRatioToPricing(pricing *configstoreTables.TableModelPricing, ratio float64) {
+	if pricing == nil || ratio <= 0 || ratio == 1 {
+		return
+	}
+	if pricing.InputCostPerToken != nil {
+		v := *pricing.InputCostPerToken * ratio
+		pricing.InputCostPerToken = &v
+	}
+	if pricing.OutputCostPerToken != nil {
+		v := *pricing.OutputCostPerToken * ratio
+		pricing.OutputCostPerToken = &v
+	}
 }
 
 // LoadFromDB reloads the in-memory pricing cache + datasheet view from the

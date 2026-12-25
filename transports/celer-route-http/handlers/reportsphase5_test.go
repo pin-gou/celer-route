@@ -337,7 +337,7 @@ func TestParseInvoiceCSVErrors(t *testing.T) {
 }
 
 func TestReconciliationRunRequiresProvider(t *testing.T) {
-	h := NewReportsReconciliationHandler(&fakeReconciliationStore{}, nil, nil, nil)
+	h := NewReportsReconciliationHandler(&fakeReconciliationStore{}, nil, nil, nil, nil)
 	ctx := newReportsCtx()
 	ctx.Request.Header.SetMethod("POST")
 	ctx.Request.SetBody([]byte(`{"period":"2026-09"}`))
@@ -348,7 +348,7 @@ func TestReconciliationRunRequiresProvider(t *testing.T) {
 }
 
 func TestReconciliationRunRejectsBadPeriod(t *testing.T) {
-	h := NewReportsReconciliationHandler(&fakeReconciliationStore{}, nil, nil, nil)
+	h := NewReportsReconciliationHandler(&fakeReconciliationStore{}, nil, nil, nil, nil)
 	for _, body := range []string{
 		`{"provider":"openai"}`,                             // no period at all
 		`{"provider":"openai","period":"2026"}`,             // not YYYY-MM
@@ -371,7 +371,7 @@ func TestReconciliationRunTellsOperatorToUploadInvoice(t *testing.T) {
 	// logStore is nil here so the handler 503s before reaching the job; that
 	// guard is what keeps a half-computed batch out of the DB. Assert the
 	// message so the check is meaningful.
-	h := NewReportsReconciliationHandler(&fakeReconciliationStore{}, nil, nil, nil)
+	h := NewReportsReconciliationHandler(&fakeReconciliationStore{}, nil, nil, nil, nil)
 	ctx := newReportsCtx()
 	ctx.Request.Header.SetMethod("POST")
 	ctx.Request.SetBody([]byte(`{"provider":"azure","period":"2026-09"}`))
@@ -385,7 +385,7 @@ func TestReconciliationRunTellsOperatorToUploadInvoice(t *testing.T) {
 }
 
 func TestReconciliationDetailNotFound(t *testing.T) {
-	h := NewReportsReconciliationHandler(&fakeReconciliationStore{}, nil, nil, nil)
+	h := NewReportsReconciliationHandler(&fakeReconciliationStore{}, nil, nil, nil, nil)
 	ctx := newReportsCtx()
 	ctx.SetUserValue("id", "missing")
 	h.detail(ctx)
@@ -414,7 +414,7 @@ func TestReconciliationPlanComputesCorrection(t *testing.T) {
 	datasheet := &fakeDatasheetStore{rows: []tables.TableModelPricing{
 		{Provider: "OpenAI", Model: "gpt-4o", Mode: "chat", InputCostPerToken: &in, OutputCostPerToken: &out},
 	}}
-	h := NewReportsReconciliationHandler(store, nil, datasheet, nil)
+	h := NewReportsReconciliationHandler(store, nil, datasheet, nil, nil)
 	ctx := newReportsCtx()
 	plan, err := h.plan(ctx, "recon-1")
 	if err != nil {
@@ -454,7 +454,7 @@ func TestReconciliationPlanBlocksOnNoProviderCost(t *testing.T) {
 			Status: tables.ReconciliationStatusPending, GatewayCost: 10,
 		},
 	}
-	h := NewReportsReconciliationHandler(store, nil, &fakeDatasheetStore{}, nil)
+	h := NewReportsReconciliationHandler(store, nil, &fakeDatasheetStore{}, nil, nil)
 	plan, err := h.plan(newReportsCtx(), "recon-2")
 	if err != nil {
 		t.Fatalf("plan: %v", err)
@@ -480,7 +480,7 @@ func TestReconciliationApplyRefusesAlreadyApplied(t *testing.T) {
 	datasheet := &fakeDatasheetStore{rows: []tables.TableModelPricing{
 		{Provider: "openai", Model: "gpt-4o", Mode: "chat", InputCostPerToken: &in},
 	}}
-	h := NewReportsReconciliationHandler(store, nil, datasheet, nil)
+	h := NewReportsReconciliationHandler(store, nil, datasheet, nil, nil)
 	ctx := newReportsCtx()
 	ctx.SetUserValue("id", "recon-3")
 	h.apply(ctx)
@@ -515,7 +515,7 @@ func TestReconciliationApplyWritesDatasheetAndMarksApplied(t *testing.T) {
 	datasheet := &fakeDatasheetStore{rows: []tables.TableModelPricing{
 		{Provider: "openai", Model: "gpt-4o", Mode: "chat", InputCostPerToken: &in, OutputCostPerToken: &out},
 	}}
-	h := NewReportsReconciliationHandler(store, nil, datasheet, nil)
+	h := NewReportsReconciliationHandler(store, nil, datasheet, nil, nil)
 	ctx := newReportsCtx()
 	ctx.SetUserValue("id", "recon-4")
 	h.apply(ctx)
@@ -678,7 +678,7 @@ func TestReconciliationPlanBlocksOnUnreasonableRatio(t *testing.T) {
 		},
 		items: []tables.TableBillingReconItem{{Model: "gpt-4o", GatewayCost: 10, ProviderCost: 100}},
 	}
-	h := NewReportsReconciliationHandler(store, nil, &fakeDatasheetStore{}, nil)
+	h := NewReportsReconciliationHandler(store, nil, &fakeDatasheetStore{}, nil, nil)
 	plan, err := h.plan(newReportsCtx(), "recon-ratio")
 	if err != nil {
 		t.Fatalf("plan: %v", err)

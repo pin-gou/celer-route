@@ -133,6 +133,14 @@ type TableModelPricing struct {
 	AdditionalAttributes     map[string]string `gorm:"-" json:"additional_attributes,omitempty"`
 }
 
+// Calibration marker keys persisted inside additional_attributes by
+// reconciliation apply so the 24h datasheet sync can preserve the correction.
+const (
+	ModelPricingAttrReconciliationRatio   = "cost_reconciliation_ratio"
+	ModelPricingAttrReconciliationBatchID = "cost_reconciliation_batch_id"
+	ModelPricingAttrReconciliationAt      = "cost_reconciliation_at"
+)
+
 // TableName sets the table name for each model
 func (TableModelPricing) TableName() string { return "governance_model_pricing" }
 

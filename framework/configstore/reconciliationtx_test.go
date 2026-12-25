@@ -3,6 +3,7 @@ package configstore
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -238,6 +239,177 @@ func TestApplyReconciliationTxNoRowsStillFlipsStatus(t *testing.T) {
 	require.NoError(t, store.ApplyReconciliationTx(ctx, batch, nil))
 	assert.Equal(t, tables.ReconciliationStatusApplied, reconBatchStatus(t, store, "recon-tx-empty"))
 	assert.EqualValues(t, 0, countDatasheetRows(t, store))
+}
+
+// TestApplyReconciliationTxPersistsCalibrationMarkers pins the sync-overwrite
+// protection: apply merges calibration markers into additional_attributes
+// inside the same transaction, without destroying pre-existing metadata.
+func TestApplyReconciliationTxPersistsCalibrationMarkers(t *testing.T) {
+	store := setupReconTxTestStore(t)
+	ctx := context.Background()
+	batch := seedReconBatch(t, store, "recon-tx-markers", tables.ReconciliationStatusMatched)
+	in, out := 0.000002, 0.000008
+	require.NoError(t, store.UpsertModelPrices(ctx, &tables.TableModelPricing{
+		Provider:             "openai",
+		Model:                "gpt-4o",
+		Mode:                 "chat",
+		InputCostPerToken:    &in,
+		OutputCostPerToken:   &out,
+		AdditionalAttributes: map[string]string{"description": "keep me"},
+	}))
+
+	correctedIn, correctedOut := in*1.1, out*1.1
+	batch.Status = tables.ReconciliationStatusApplied
+	note := "applied calibration"
+	batch.Notes = &note
+	corrected := []tables.TableModelPricing{{
+		Provider:           "openai",
+		Model:              "gpt-4o",
+		Mode:               "chat",
+		InputCostPerToken:  &correctedIn,
+		OutputCostPerToken: &correctedOut,
+	}}
+	require.NoError(t, store.ApplyReconciliationTx(ctx, batch, corrected))
+
+	rows, err := store.GetModelPrices(ctx)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.NotNil(t, rows[0].InputCostPerToken)
+	assert.InDelta(t, correctedIn, *rows[0].InputCostPerToken, 1e-12)
+	require.NotNil(t, rows[0].OutputCostPerToken)
+	assert.InDelta(t, correctedOut, *rows[0].OutputCostPerToken, 1e-12)
+
+	attrs := rows[0].AdditionalAttributes
+	require.NotNil(t, attrs, "calibration markers must persist in additional_attributes")
+	assert.Equal(t, "keep me", attrs["description"], "pre-existing metadata must survive apply")
+	ratio, err := strconv.ParseFloat(attrs[tables.ModelPricingAttrReconciliationRatio], 64)
+	require.NoError(t, err, "ratio marker must be a float string: %q", attrs[tables.ModelPricingAttrReconciliationRatio])
+	assert.InDelta(t, 1.1, ratio, 1e-9)
+	assert.Equal(t, "recon-tx-markers", attrs[tables.ModelPricingAttrReconciliationBatchID])
+	_, err = time.Parse(time.RFC3339, attrs[tables.ModelPricingAttrReconciliationAt])
+	assert.NoError(t, err, "applied_at marker must be RFC3339")
+}
+
+// TestApplyReconciliationTxAccumulatesCalibrationRatio pins that a second
+// calibration on an already-calibrated row composes the multiplier rather
+// than replacing it — otherwise the next datasheet sync would under-scale the
+// upstream base back to only the latest correction.
+func TestApplyReconciliationTxAccumulatesCalibrationRatio(t *testing.T) {
+	store := setupReconTxTestStore(t)
+	ctx := context.Background()
+	batch := seedReconBatch(t, store, "recon-tx-acc", tables.ReconciliationStatusMatched)
+	in, out := 0.0000025, 0.00001
+	require.NoError(t, store.UpsertModelPrices(ctx, &tables.TableModelPricing{
+		Provider:           "openai",
+		Model:              "gpt-4o",
+		Mode:               "chat",
+		InputCostPerToken:  &in,
+		OutputCostPerToken: &out,
+		AdditionalAttributes: map[string]string{
+			tables.ModelPricingAttrReconciliationRatio:   "1.25",
+			tables.ModelPricingAttrReconciliationBatchID: "old-batch",
+		},
+	}))
+
+	correctedIn := in * 1.1
+	batch.Status = tables.ReconciliationStatusApplied
+	note := "applied calibration"
+	batch.Notes = &note
+	corrected := []tables.TableModelPricing{{
+		Provider:          "openai",
+		Model:             "gpt-4o",
+		Mode:              "chat",
+		InputCostPerToken: &correctedIn,
+	}}
+	require.NoError(t, store.ApplyReconciliationTx(ctx, batch, corrected))
+
+	rows, err := store.GetModelPrices(ctx)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	ratio, err := strconv.ParseFloat(rows[0].AdditionalAttributes[tables.ModelPricingAttrReconciliationRatio], 64)
+	require.NoError(t, err)
+	assert.InDelta(t, 1.25*1.1, ratio, 1e-9, "ratio marker must accumulate across calibrations")
+	assert.Equal(t, "recon-tx-acc", rows[0].AdditionalAttributes[tables.ModelPricingAttrReconciliationBatchID])
+}
+
+// TestApplyReconciliationTxRollsBackCalibrationMarkersOnBatchFailure pins
+// that markers are written inside the apply transaction: if the batch flip
+// fails, the datasheet's pre-existing attributes and rates stay untouched.
+func TestApplyReconciliationTxRollsBackCalibrationMarkersOnBatchFailure(t *testing.T) {
+	store := setupReconTxTestStore(t)
+	ctx := context.Background()
+	batch := seedReconBatch(t, store, "recon-tx-marker-fail", tables.ReconciliationStatusMatched)
+	in, out := 0.000002, 0.000008
+	require.NoError(t, store.UpsertModelPrices(ctx, &tables.TableModelPricing{
+		Provider:             "openai",
+		Model:                "gpt-4o",
+		Mode:                 "chat",
+		InputCostPerToken:    &in,
+		OutputCostPerToken:   &out,
+		AdditionalAttributes: map[string]string{"description": "keep me"},
+	}))
+
+	cleanup := injectRawSQLFailureOn(t, store, "UPDATE billing_reconciliations", "fail_marker_batch_update")
+	defer cleanup()
+
+	correctedIn := in * 1.1
+	batch.Status = tables.ReconciliationStatusApplied
+	corrected := []tables.TableModelPricing{{
+		Provider:          "openai",
+		Model:             "gpt-4o",
+		Mode:              "chat",
+		InputCostPerToken: &correctedIn,
+	}}
+	err := store.ApplyReconciliationTx(ctx, batch, corrected)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "injected failure on UPDATE billing_reconciliations")
+
+	rows, err := store.GetModelPrices(ctx)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "keep me", rows[0].AdditionalAttributes["description"])
+	_, hasRatio := rows[0].AdditionalAttributes[tables.ModelPricingAttrReconciliationRatio]
+	assert.False(t, hasRatio, "calibration marker must roll back with the failed apply")
+	require.NotNil(t, rows[0].InputCostPerToken)
+	assert.InDelta(t, in, *rows[0].InputCostPerToken, 1e-12)
+}
+
+// TestApplyReconciliationTxDoesNotModifyStandardPrices pins the core ledger
+// invariant: reconciliation calibrates only the actual-cost datasheet and
+// never rewrites the customer-facing standard_prices ledger.
+func TestApplyReconciliationTxDoesNotModifyStandardPrices(t *testing.T) {
+	store := setupReconTxTestStore(t)
+	ctx := context.Background()
+	std := &tables.TableStandardPrice{
+		Provider:             "openai",
+		Model:                "gpt-4o",
+		InputCostPerMillion:  2,
+		OutputCostPerMillion: 8,
+		EffectiveFrom:        time.Now().UTC(),
+	}
+	require.NoError(t, store.CreateStandardPrice(ctx, std))
+
+	batch := seedReconBatch(t, store, "recon-tx-std", tables.ReconciliationStatusMatched)
+	seedDatasheetRow(t, store, "gpt-4o", 0.000002, 0.000008)
+	correctedIn := 0.0000022
+	batch.Status = tables.ReconciliationStatusApplied
+	note := "applied calibration"
+	batch.Notes = &note
+	require.NoError(t, store.ApplyReconciliationTx(ctx, batch, []tables.TableModelPricing{{
+		Provider:          "openai",
+		Model:             "gpt-4o",
+		Mode:              "chat",
+		InputCostPerToken: &correctedIn,
+	}}))
+
+	got, err := store.GetStandardPriceByID(ctx, std.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 2.0, got.InputCostPerMillion)
+	assert.Equal(t, 8.0, got.OutputCostPerMillion)
+	rows, total, err := store.ListStandardPrices(ctx, StandardPriceQueryParams{})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
+	assert.Len(t, rows, 1)
 }
 
 // injectRawSQLFailureOn aborts any raw `Exec` whose SQL contains the given

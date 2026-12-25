@@ -2758,11 +2758,16 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 	// (a read-only / nil store) leaves the handler mounted but degrading.
 	reconciliationStore, _ := s.Config.ConfigStore.(handlers.ReconciliationStore)
 	reconciliationDatasheet, _ := s.Config.ConfigStore.(handlers.ReconciliationDatasheetStore)
+	var pricingReloader handlers.PricingReloader
+	if s.Config != nil && s.Config.ModelCatalog != nil {
+		pricingReloader = s.Config.ModelCatalog
+	}
 	reconciliationHandler := handlers.NewReportsReconciliationHandler(
 		reconciliationStore,
 		reportsLogStore,
 		reconciliationDatasheet,
 		nil, // usage API client: wired per provider once the credentials land (Phase 5 ships the data path)
+		pricingReloader,
 	)
 	reconciliationHandler.RegisterRoutes(s.Router, middlewares...)
 
