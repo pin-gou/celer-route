@@ -210,8 +210,24 @@ func (h *MemberVirtualKeyHandler) createVirtualKey(ctx *fasthttp.RequestCtx) {
 		}
 	}
 
+	// The 201 response is intentionally narrowed to the one-time secret view:
+	// members must receive the plaintext value once, but never the team's
+	// provider key metadata (provider_configs[].keys), MCP configs or internal
+	// fields that the full TableVirtualKey carries for administrators. The
+	// governance reload above still runs and the response reflects the created
+	// row; only the serialized shape is trimmed.
+	teamName := memberVKTeamName(loaded, nil)
+	if teamName == "" {
+		teamName = memberVKTeamName(vk, nil)
+	}
+	if teamName == "" {
+		if team, err := h.store.GetTeam(ctx, teamID); err == nil && team != nil {
+			teamName = team.Name
+		}
+	}
+
 	SendJSONWithStatus(ctx, map[string]any{
-		"virtual_key": loaded,
+		"virtual_key": memberVirtualKeySecretView(vk, teamName),
 		"message":     "Virtual key created successfully",
 	}, fasthttp.StatusCreated)
 }
@@ -232,8 +248,9 @@ func memberVirtualKeyPublicView(vk *tables.TableVirtualKey, teamName string) map
 	}
 }
 
-// memberVirtualKeySecretView is the one-time reveal shape returned only by
-// rotation: newly generated plaintext value plus basic identifying fields.
+// memberVirtualKeySecretView is the one-time reveal shape returned by creation
+// and rotation: newly generated plaintext value plus basic identifying fields,
+// without provider key metadata or internal table columns.
 func memberVirtualKeySecretView(vk *tables.TableVirtualKey, teamName string) map[string]any {
 	view := memberVirtualKeyPublicView(vk, teamName)
 	view["value"] = vk.Value.GetValue()

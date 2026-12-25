@@ -133,6 +133,33 @@ describe("CreateMemberKeySheet precheck", () => {
 		});
 	});
 
+	it("renders the one-time value from the trimmed R9 creation payload", async () => {
+		mocks.createKey.mockReturnValue({
+			unwrap: () =>
+				Promise.resolve({
+					message: "Virtual key created successfully",
+					virtual_key: {
+						id: "vk-new",
+						name: "laptop",
+						value: "sk-bf-trimmed-secret",
+						team_id: null,
+						scope_team_id: "team-1",
+						team_name: "Team One",
+						is_active: true,
+						expires_at: null,
+						updated_at: "2026-12-25T00:00:00Z",
+					},
+				}),
+		});
+		render(<CreateMemberKeySheet open onOpenChange={vi.fn()} />);
+
+		fireEvent.click(screen.getByTestId("member-key-create-submit"));
+		const value = await screen.findByTestId("member-key-created-value");
+		expect(value.textContent).toBe("sk-bf-trimmed-secret");
+		expect(screen.getByTestId("member-key-created-warning")).toBeTruthy();
+		expect(screen.getByTestId("member-key-create-done")).toBeTruthy();
+	});
+
 	it("maps a 409 legacy-template rejection to the readable no-config message", async () => {
 		mocks.createKey.mockReturnValue({
 			unwrap: () =>

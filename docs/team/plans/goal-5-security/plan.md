@@ -448,17 +448,17 @@
 
 ### Phase 6：成员创建 VK 201 响应裁剪（P1 · R1 / R9）
 
-- [ ] 6.1 **red before green**：在 `transports/celer-route-http/handlers/membervirtualkeys_test.go` 先补/改失败测试：
+- [x] 6.1 **red before green**：在 `transports/celer-route-http/handlers/membervirtualkeys_test.go` 先补/改失败测试：
   - `POST /api/member/virtual-keys` 201 响应 `virtual_key` 仅含裁剪字段（`id`、`name`、`value`、`team_id`、`scope_team_id`、`team_name`、`is_active`、`expires_at`、`updated_at`），**不包含** `provider_configs`、`keys`、`mcp_configs`、`config_hash`、`budgets` 等元数据/内部字段，递归断言不存在 provider key 的 id/name/模型等；
   - 仍包含一次性明文 `value` 且与创建后可认证使用/数据库中的值一致；
   - 列表/轮换/停用既有裁剪契约不回归、仍返回一次值（轮换）或 public view（停用）。
-- [ ] 6.2 `transports/celer-route-http/handlers/membervirtualkeys.go` `createVirtualKey`：把 201 的 `"virtual_key"` 从 `loaded` 改为 `memberVirtualKeySecretView(vk, teamName)`（teamName 复用与列表/轮换一致的 `memberVKTeamName`/已加载团队解析逻辑）；保留顶层 `{ "virtual_key": ..., "message": "Virtual key created successfully" }` 与 201 状态；更新注释说明成员端边界与一次性明文；确认不误删 governance reload/持久化逻辑。
-- [ ] 6.3 UI 类型与消费方对齐：
+- [x] 6.2 `transports/celer-route-http/handlers/membervirtualkeys.go` `createVirtualKey`：把 201 的 `"virtual_key"` 从 `loaded` 改为 `memberVirtualKeySecretView(vk, teamName)`（teamName 复用与列表/轮换一致的 `memberVKTeamName`/已加载团队解析逻辑）；保留顶层 `{ "virtual_key": ..., "message": "Virtual key created successfully" }` 与 201 状态；更新注释说明成员端边界与一次性明文；确认不误删 governance reload/持久化逻辑。
+- [x] 6.3 UI 类型与消费方对齐：
   - `ui/lib/store/apis/sessionApi.ts` `MemberVirtualKeyCreated` 对齐裁剪字段（补齐/可选说明 `team_name?`、`is_active?`、`updated_at?`，保留 `value/id/name/team_id/scope_team_id/expires_at`），更新注释去除「包含 provider 元数据」旧描述（若存在）；
   - 检查 `ui/app/member/keys/views/createMemberKeySheet.tsx`、`rotateMemberKeySheet.tsx`、`myKeysView.tsx` 等消费方只用裁剪字段，无对 `provider_configs`/`keys` 的隐式依赖；必要时收窄类型；
   - `ui/src/__tests__/components/memberPortal/createMemberKeySheet.test.tsx`（及 `myKeysView.test.tsx`）补/调测试：创建响应为裁剪 shape 时正常展示一次性 `value` 且不依赖移除字段。
-- [ ] 6.4 文档/发布说明准备：本阶段完成说明记录「201 响应收窄为安全修复（R9），admin API 保持可查 provider 元数据；发布说明标注」；Phase 10 同步 `docs/team/status.md` / `README.md` 移除 R9 未实现边界并在安全专题文档说明成员响应边界。
-- [ ] 6.5 **provider-harness 豁免说明**：仅 member/admin HTTP API 与 UI 类型/测试，不涉及 `core/` provider wire。
+- [x] 6.4 文档/发布说明准备：本阶段完成说明记录「201 响应收窄为安全修复（R9），admin API 保持可查 provider 元数据；发布说明标注」；Phase 10 同步 `docs/team/status.md` / `README.md` 移除 R9 未实现边界并在安全专题文档说明成员响应边界。
+- [x] 6.5 **provider-harness 豁免说明**：仅 member/admin HTTP API 与 UI 类型/测试，不涉及 `core/` provider wire。
 
 **涉及文件**：
 - `transports/celer-route-http/handlers/membervirtualkeys.go`

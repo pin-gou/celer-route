@@ -138,7 +138,9 @@ export interface MemberVirtualKeysResponse {
 // POST /api/member/virtual-keys — self-service creation from the team's
 // shared provider configuration. Identity comes from the member session;
 // only routing hints are accepted. `value` is plaintext in the 201
-// response and is never returned again, so the UI must show it once.
+// response and is never returned again, so the UI must show it once. The
+// 201 virtual_key payload is deliberately trimmed (R9): it never carries
+// provider key metadata, MCP configs or internal columns.
 export interface CreateMemberVirtualKeyRequest {
 	name?: string;
 	team_id?: string;
@@ -146,13 +148,20 @@ export interface CreateMemberVirtualKeyRequest {
 	expires_at?: string;
 }
 
+// One-time reveal shape shared by member create (201) and rotate responses.
+// Mirrors handlers.memberVirtualKeySecretView: basic identifying/ownership
+// fields plus the plaintext value — no provider_configs/keys/mcp_configs/
+// config_hash metadata. Optional fields keep older gateway responses usable.
 export interface MemberVirtualKeyCreated {
 	id: string;
 	name: string;
 	value: string;
 	team_id: string | null;
 	scope_team_id?: string | null;
+	team_name?: string;
+	is_active?: boolean;
 	expires_at: string | null;
+	updated_at?: string;
 }
 
 export interface CreateMemberVirtualKeyResponse {

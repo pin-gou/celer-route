@@ -127,24 +127,85 @@ func seedLegacyKeylessMemberVKTeamPackage(t *testing.T, store configstore.Config
 type memberVKResponse struct {
 	Message    string `json:"message"`
 	VirtualKey struct {
-		ID              string  `json:"id"`
-		Name            string  `json:"name"`
-		Value           string  `json:"value"`
-		UserID          *string `json:"user_id"`
-		TeamID          *string `json:"team_id"`
-		ScopeTeamID     *string `json:"scope_team_id"`
-		ExpiresAt       *string `json:"expires_at"`
-		ProviderConfigs []struct {
-			Provider          string   `json:"provider"`
-			AllowedModels     []string `json:"allowed_models"`
-			BlacklistedModels []string `json:"blacklisted_models"`
-			AllowAllKeys      bool     `json:"allow_all_keys"`
-			Keys              []struct {
-				ID    uint   `json:"id"`
-				KeyID string `json:"key_id"`
-			} `json:"keys"`
-		} `json:"provider_configs"`
+		ID          string  `json:"id"`
+		Name        string  `json:"name"`
+		Value       string  `json:"value"`
+		TeamID      *string `json:"team_id"`
+		ScopeTeamID *string `json:"scope_team_id"`
+		TeamName    string  `json:"team_name"`
+		IsActive    *bool   `json:"is_active"`
+		ExpiresAt   *string `json:"expires_at"`
+		UpdatedAt   string  `json:"updated_at"`
 	} `json:"virtual_key"`
+}
+
+// memberVKSecretViewKeys is the full trimmed 201 response shape for
+// POST /api/member/virtual-keys: identifying/ownership fields plus the
+// one-time plaintext value. Provider key metadata and internal fields must
+// never appear.
+var memberVKSecretViewKeys = []string{
+	"id", "name", "value", "team_id", "scope_team_id", "team_name",
+	"is_active", "expires_at", "updated_at",
+}
+
+// forbiddenMemberVKKeys covers provider key metadata, internal bookkeeping and
+// adjacent admin-only fields that must not leak through the member 201 view.
+var forbiddenMemberVKKeys = map[string]bool{
+	"provider_configs":   true,
+	"keys":               true,
+	"key_id":             true,
+	"models":             true,
+	"models_json":        true,
+	"allowed_models":     true,
+	"blacklisted_models": true,
+	"allow_all_keys":     true,
+	"weight":             true,
+	"provider":           true,
+	"mcp_configs":        true,
+	"config_hash":        true,
+	"budgets":            true,
+	"rate_limit":         true,
+	"rate_limit_id":      true,
+	"user_id":            true,
+	"created_by_user_id": true,
+	"description":        true,
+}
+
+// assertMemberVKSecretViewShape enforces the R9 boundary at the wire level:
+// the virtual_key object must contain exactly memberVKSecretViewKeys and be
+// flat (no nested provider key metadata anywhere).
+func assertMemberVKSecretViewShape(t *testing.T, ctx *fasthttp.RequestCtx) map[string]any {
+	t.Helper()
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(ctx.Response.Body(), &raw), "body: %s", string(ctx.Response.Body()))
+	vkView, ok := raw["virtual_key"].(map[string]any)
+	require.True(t, ok, "virtual_key must be an object, body: %s", string(ctx.Response.Body()))
+	assert.Len(t, vkView, len(memberVKSecretViewKeys), "unexpected keys in 201 virtual_key: %v", vkView)
+	for _, key := range memberVKSecretViewKeys {
+		assert.Contains(t, vkView, key)
+	}
+	var walk func(path string, value any)
+	walk = func(path string, value any) {
+		switch v := value.(type) {
+		case map[string]any:
+			for key, child := range v {
+				if forbiddenMemberVKKeys[key] {
+					t.Errorf("201 response leaked forbidden field %q at %s", key, path)
+				}
+				walk(path+"."+key, child)
+			}
+		case []any:
+			for _, child := range v {
+				walk(path+"[]", child)
+			}
+		case string, bool, float64, nil:
+			// primitives are fine
+		default:
+			t.Errorf("201 response contained unexpected nested value at %s: %T", path, value)
+		}
+	}
+	walk("virtual_key", vkView)
+	return vkView
 }
 
 func callMemberCreateVirtualKey(t *testing.T, h *MemberVirtualKeyHandler, userID, body string) *fasthttp.RequestCtx {
@@ -271,10 +332,14 @@ func TestMemberCreateVirtualKeyKeepsOnlyUsableProviderConfigs(t *testing.T) {
 	require.Equal(t, fasthttp.StatusCreated, ctx.Response.StatusCode(), "body: %s", string(ctx.Response.Body()))
 
 	resp := decodeMemberVKResponse(t, ctx)
-	require.Len(t, resp.VirtualKey.ProviderConfigs, 1, "keyless legacy provider must be filtered out")
-	assert.Equal(t, "openai", resp.VirtualKey.ProviderConfigs[0].Provider)
-	require.Len(t, resp.VirtualKey.ProviderConfigs[0].Keys, 1)
-	assert.False(t, resp.VirtualKey.ProviderConfigs[0].AllowAllKeys)
+	assertMemberVKSecretViewShape(t, ctx)
+
+	stored, err := store.GetVirtualKey(context.Background(), resp.VirtualKey.ID)
+	require.NoError(t, err)
+	require.Len(t, stored.ProviderConfigs, 1, "keyless legacy provider must be filtered out")
+	assert.Equal(t, "openai", stored.ProviderConfigs[0].Provider)
+	require.Len(t, stored.ProviderConfigs[0].Keys, 1)
+	assert.False(t, stored.ProviderConfigs[0].AllowAllKeys)
 }
 
 func TestMemberCreateVirtualKeyDerivesTeamPackage(t *testing.T) {
@@ -289,24 +354,19 @@ func TestMemberCreateVirtualKeyDerivesTeamPackage(t *testing.T) {
 	require.Equal(t, fasthttp.StatusCreated, ctx.Response.StatusCode(), "body: %s", string(ctx.Response.Body()))
 
 	resp := decodeMemberVKResponse(t, ctx)
+	assertMemberVKSecretViewShape(t, ctx)
 	vk := resp.VirtualKey
 	assert.NotEmpty(t, vk.ID)
 	assert.NotEmpty(t, vk.Name)
 	assert.NotEmpty(t, vk.Value, "member endpoint must return the plaintext value")
 	assert.True(t, len(vk.Value) > 6 && vk.Value[:6] == "sk-bf-", "value must be a generated virtual key: %q", vk.Value)
-	require.NotNil(t, vk.UserID)
-	assert.Equal(t, "user-1", *vk.UserID)
 	require.NotNil(t, vk.ScopeTeamID)
 	assert.Equal(t, "team-1", *vk.ScopeTeamID)
 	assert.Nil(t, vk.TeamID, "a member key must not be team-owned")
-
-	require.Len(t, vk.ProviderConfigs, 1)
-	pc := vk.ProviderConfigs[0]
-	assert.Equal(t, "openai", pc.Provider)
-	assert.Equal(t, []string{"*"}, pc.AllowedModels)
-	assert.False(t, pc.AllowAllKeys, "derived configs must never allow all keys")
-	require.Len(t, pc.Keys, 1)
-	assert.Equal(t, key.KeyID, pc.Keys[0].KeyID)
+	assert.Equal(t, "Team One", vk.TeamName)
+	require.NotNil(t, vk.IsActive)
+	assert.True(t, *vk.IsActive)
+	assert.NotEmpty(t, vk.UpdatedAt)
 
 	// The derived key must be persisted as a real row too, not just echoed.
 	stored, err := store.GetVirtualKey(context.Background(), vk.ID)
@@ -315,6 +375,14 @@ func TestMemberCreateVirtualKeyDerivesTeamPackage(t *testing.T) {
 	assert.Equal(t, "user-1", *stored.UserID)
 	require.NotNil(t, stored.ScopeTeamID)
 	assert.Equal(t, "team-1", *stored.ScopeTeamID)
+	assert.Equal(t, vk.Value, stored.Value.GetValue(), "returned one-time value must match the persisted secret")
+	require.Len(t, stored.ProviderConfigs, 1)
+	pc := stored.ProviderConfigs[0]
+	assert.Equal(t, "openai", pc.Provider)
+	assert.Equal(t, schemas.WhiteList{"*"}, pc.AllowedModels)
+	assert.False(t, pc.AllowAllKeys, "derived configs must never allow all keys")
+	require.Len(t, pc.Keys, 1)
+	assert.Equal(t, key.KeyID, pc.Keys[0].KeyID)
 }
 
 func TestMemberCreateVirtualKeyNarrowsByTeamModelPolicy(t *testing.T) {
@@ -335,8 +403,11 @@ func TestMemberCreateVirtualKeyNarrowsByTeamModelPolicy(t *testing.T) {
 	require.Equal(t, fasthttp.StatusCreated, ctx.Response.StatusCode(), "body: %s", string(ctx.Response.Body()))
 
 	resp := decodeMemberVKResponse(t, ctx)
-	require.Len(t, resp.VirtualKey.ProviderConfigs, 1)
-	assert.Equal(t, []string{"gpt-4o"}, resp.VirtualKey.ProviderConfigs[0].AllowedModels)
+	assertMemberVKSecretViewShape(t, ctx)
+	stored, err := store.GetVirtualKey(context.Background(), resp.VirtualKey.ID)
+	require.NoError(t, err)
+	require.Len(t, stored.ProviderConfigs, 1)
+	assert.Equal(t, schemas.WhiteList{"gpt-4o"}, stored.ProviderConfigs[0].AllowedModels)
 }
 
 func TestMemberCreateVirtualKeyRetriesGeneratedNameCollisions(t *testing.T) {
