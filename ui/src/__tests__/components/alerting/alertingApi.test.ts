@@ -3,7 +3,12 @@
 // Phase 3 (R1) — alerting API request builders send canonical backend values:
 // delivery_status / state filters for events and canonical rule filters.
 import { describe, expect, it } from "vitest";
-import { alertWebhookEventForMetric, buildAlertEventsListParams, buildAlertRulesListParams } from "@/lib/store/apis/alertingApi";
+import {
+	alertWebhookEventForMetric,
+	buildAlertEventsListParams,
+	buildAlertRulesListParams,
+	normalizeAlertRuleDetailResponse,
+} from "@/lib/store/apis/alertingApi";
 
 describe("alerting API params (Phase 3)", () => {
 	it("builds event filters with delivery_status or state and drops empty values", () => {
@@ -67,5 +72,30 @@ describe("alerting API params (Phase 3)", () => {
 		expect(alertWebhookEventForMetric("budget_usage_amount")).toBe("alert.budget_threshold");
 		expect(alertWebhookEventForMetric("spend_rate")).toBe("alert.spend_rate");
 		expect(alertWebhookEventForMetric("error_rate")).toBe("alert.error_rate");
+	});
+
+	it("normalizes the getAlertRule response shape for both wrapped and legacy flat payloads", () => {
+		const rule = {
+			id: "rule-1",
+			name: "Budget threshold",
+			scope_type: "global" as const,
+			scope_id: "",
+			metric: "budget_usage_percent" as const,
+			threshold: 90,
+			comparison: "gte" as const,
+			cooldown_minutes: 30,
+			status: "enabled" as const,
+			channels: [{ type: "webhook" as const, webhook_id: "wh-1" }],
+			created_at: "2026-01-01T00:00:00Z",
+			updated_at: "2026-01-01T00:00:00Z",
+		};
+
+		const wrapped = normalizeAlertRuleDetailResponse({ rule, recent_events: [{ id: "ev-1" }] });
+		expect(wrapped?.rule).toEqual(rule);
+		expect(wrapped?.recent_events).toHaveLength(1);
+
+		const flat = normalizeAlertRuleDetailResponse(rule);
+		expect(flat?.rule).toEqual(rule);
+		expect(flat?.recent_events).toEqual([]);
 	});
 });

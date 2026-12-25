@@ -1,7 +1,34 @@
 {
 	"page": {
 		"title": "Webhooks",
-		"description": "管理 Webhook 端点"
+		"description": "注册端点以在异步推理任务完成或失败以及告警事件触发时接收签名通知。提交任务时请在 x-bf-async-webhook 请求头中传入端点名称。"
+	},
+	"events": {
+		"async_job_completed": {
+			"label": "异步任务完成",
+			"description": "异步推理任务已成功完成。"
+		},
+		"async_job_failed": {
+			"label": "异步任务失败",
+			"description": "异步推理任务已进入终止失败状态。"
+		},
+		"alert_budget_threshold": {
+			"label": "告警：预算阈值",
+			"description": "预算软阈值告警规则已触发。"
+		},
+		"alert_spend_rate": {
+			"label": "告警：消费速率",
+			"description": "消费速率告警规则已触发。"
+		},
+		"alert_error_rate": {
+			"label": "告警：错误率",
+			"description": "错误率告警规则已触发。"
+		},
+		"budget_exceeded": {
+			"label": "预算超限（硬阈值）",
+			"description": "预算硬阈值返回 402，每个冷却窗口内投递一次。"
+		},
+		"alertSubscriptions": "已订阅 {{count}} 个告警事件"
 	},
 	"webhooks": {
 		"title": "Webhooks",

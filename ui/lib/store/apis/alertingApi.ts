@@ -15,7 +15,7 @@ export type AlertRuleStatus = "enabled" | "disabled";
 export type AlertScope = "global" | "team" | "virtual_key" | "customer" | "user" | "model";
 export type AlertChannelType = "webhook";
 
-export type AlertWebhookEvent = "alert.budget_threshold" | "alert.spend_rate" | "alert.error_rate";
+export type AlertWebhookEvent = "alert.budget_threshold" | "alert.spend_rate" | "alert.error_rate" | "budget.exceeded";
 export type AlertDeliveryStatus = "pending" | "delivered" | "failed" | "skipped";
 export type AlertEventState = "firing" | "resolved";
 
@@ -73,22 +73,41 @@ export interface AlertRuleUpsertRequest {
 	channels: AlertChannel[];
 }
 
+// Mirrors framework/configstore/tables/alert_event.go. The event row stores
+// the firing snapshot (event/metric_value/threshold/message/delivery_status)
+// plus the recovery timestamp; recovery state is derived from resolved_at.
+// rule_name is additive and may be absent until the backend joins it.
 export interface AlertEvent {
 	id: string;
 	rule_id: string;
-	rule_name: string;
+	rule_name?: string;
 	scope_type: AlertScope;
 	scope_id: string;
-	metric: AlertMetric;
-	value: number;
+	event: string;
+	metric_value: number;
 	threshold: number;
-	comparison: AlertComparison;
-	status: AlertEventState;
-	severity: "warning" | "critical";
-	channels: AlertChannel[];
+	message: string;
+	delivery_status: AlertDeliveryStatus;
+	webhook_delivery_id?: string;
 	triggered_at: string;
 	resolved_at: string | null;
-	message: string;
+	created_at?: string;
+}
+
+export interface AlertRuleDetailResponse {
+	rule: AlertRule;
+	recent_events: AlertEvent[];
+}
+
+/** Normalizes GET /api/alert-rules/{id} for both wrapped and legacy flat shapes. */
+export function normalizeAlertRuleDetailResponse(raw: unknown): AlertRuleDetailResponse | undefined {
+	if (!raw || typeof raw !== "object") return undefined;
+	const obj = raw as Record<string, unknown>;
+	if (obj.rule && typeof obj.rule === "object") {
+		const recent = Array.isArray(obj.recent_events) ? (obj.recent_events as AlertEvent[]) : [];
+		return { rule: obj.rule as AlertRule, recent_events: recent };
+	}
+	return { rule: raw as AlertRule, recent_events: [] };
 }
 
 export interface AlertEventsListParams {
@@ -178,8 +197,10 @@ export const alertingApi = baseApi.injectEndpoints({
 					: [{ type: "AlertRules" as const, id: "LIST" }],
 		}),
 
-		getAlertRule: builder.query<AlertRule, string>({
+		getAlertRule: builder.query<AlertRuleDetailResponse, string>({
 			query: (id) => ({ url: `/alert-rules/${encodeURIComponent(id)}`, method: "GET" }),
+			transformResponse: (response: unknown) =>
+				normalizeAlertRuleDetailResponse(response) ?? { rule: response as AlertRule, recent_events: [] },
 			providesTags: (_r, _e, id) => [{ type: "AlertRules", id }],
 		}),
 

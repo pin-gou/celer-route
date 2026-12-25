@@ -1,7 +1,34 @@
 {
 	"page": {
 		"title": "Webhooks",
-		"description": "Manage webhook endpoints"
+		"description": "Register endpoints to receive signed notifications when async inference jobs complete or fail and when alert events fire. Pass the endpoint's name in the x-bf-async-webhook header when submitting a job."
+	},
+	"events": {
+		"async_job_completed": {
+			"label": "Async job completed",
+			"description": "An async inference job finished successfully."
+		},
+		"async_job_failed": {
+			"label": "Async job failed",
+			"description": "An async inference job reached a terminal failure."
+		},
+		"alert_budget_threshold": {
+			"label": "Alert: budget threshold",
+			"description": "A soft-threshold budget alert rule fired."
+		},
+		"alert_spend_rate": {
+			"label": "Alert: spend rate",
+			"description": "A spend-rate alert rule fired."
+		},
+		"alert_error_rate": {
+			"label": "Alert: error rate",
+			"description": "An error-rate alert rule fired."
+		},
+		"budget_exceeded": {
+			"label": "Budget exceeded (hard limit)",
+			"description": "A budget hard limit returned 402; delivered once per cooldown window."
+		},
+		"alertSubscriptions": "Subscribed to {{count}} alert event(s)"
 	},
 	"webhooks": {
 		"title": "Webhooks",

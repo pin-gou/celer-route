@@ -288,16 +288,16 @@
 
 ### Phase 4：Webhook 告警订阅 UI、规则详情崩溃与事件契约修复（P0 · R2 UI + K1 + R3 + V1）
 
-- [ ] 4.1 **red before green（vitest）**：先写/改失败用例——
+- [x] 4.1 **red before green（vitest）**：先写/改失败用例——
   - `ui/src/__tests__/components/alerting/alertRuleDetailView.test.tsx`：`getAlertRule` 正确解包 `{rule, recent_events}` 不再抛 TypeError；事件列表/详情列读取后端真实字段（`event`/`metric_value`/`threshold`/`message`/`delivery_status`/`triggered_at`/`resolved_at`）；投递状态筛选发送后端合法值（`pending/delivered/failed/skipped`），不再发送 `firing/resolved` 导致恒空；恢复状态由 `resolved_at` 推导展示；接口失败展示错误态而非常驻「暂无事件」（K7 基础）；先确认按预期失败
   - Webhook 订阅用例：`webhookSheet`/`webhooksView` 能选择并提交告警事件值（4 个），类型/zod/locales 一致；先确认失败
-- [ ] 4.2 `ui/lib/types/webhooks.ts` + `ui/app/workspace/webhooks/views/webhookSheet.tsx` + `webhooksView.tsx`：`events` 枚举加入 `alert.budget_threshold` / `alert.spend_rate` / `alert.error_rate` / `budget.exceeded`（保留 `async_job.completed` / `async_job.failed`），zod schema 对齐（放 `ui/lib/types/schemas.ts`，行内错误），展示本地化事件标签；`webhooksView` 展示订阅告警的 endpoint 信息；保留既有 `data-testid`，新增必要 testid
-- [ ] 4.3 `ui/lib/store/apis/alertingApi.ts` + `ui/app/workspace/alerting/$ruleId/views/alertRuleDetailView.tsx`：
+- [x] 4.2 `ui/lib/types/webhooks.ts` + `ui/app/workspace/webhooks/views/webhookSheet.tsx` + `webhooksView.tsx`：`events` 枚举加入 `alert.budget_threshold` / `alert.spend_rate` / `alert.error_rate` / `budget.exceeded`（保留 `async_job.completed` / `async_job.failed`），zod schema 对齐（放 `ui/lib/types/schemas.ts`，行内错误），展示本地化事件标签；`webhooksView` 展示订阅告警的 endpoint 信息；保留既有 `data-testid`，新增必要 testid
+- [x] 4.3 `ui/lib/store/apis/alertingApi.ts` + `ui/app/workspace/alerting/$ruleId/views/alertRuleDetailView.tsx`：
   - `getAlertRule` 类型改为 `AlertRuleDetailResponse = { rule: AlertRule; recent_events: AlertEvent[] }`（或视图/selector 正确解包），详情页从 `data.rule`/`data.recent_events` 读取，消除白屏 TypeError；保留兼容处理（响应仍为扁平时容错）
   - `AlertEvent` 类型对齐后端真实字段（`id/rule_id/scope_type/scope_id/event/metric_value/threshold/message/delivery_status/webhook_delivery_id/triggered_at/resolved_at`），additive 读取可读字段（`rule_name` 若 Phase 5 提供则展示，否则回退规则查询）；`AlertEventsListParams` 增加 `start_time/end_time`、`event`、`state`（additive）、投递状态用 `status`（合法 `delivery_status`）；详情/列表筛选改用真实字段与本地化标签（`delivery_status` 映射不是「已送达」而是「已入队/失败/被跳过/待处理」；恢复状态由 `resolved_at` 推导），去掉虚假 `severity`/`value`/`channels` 读取与展示
   - 详情页事件表/筛选/空态/错误态本地化；保留既有 testid，新增 `alert-rule-detail-event-*` 等 testid（如需要）；暂保留投影卡片骨架，Phase 8 再修正绑定
-- [ ] 4.4 i18n：`ui/locales/en/alerting.json`、`ui/locales/zh-CN/alerting.json` + 如需要 `ui/locales/en/common.json`/`zh-CN/common.json`（webhook 事件标签）补齐事件字段/delivery_status/恢复状态筛选/webhook 事件标签/错误文案；中英一致，LLM token 用「词元」
-- [ ] 4.5 更新/新增与受影响测试（webhooks、alerting 详情/列表）；确保既有 `tests/e2e/` 中引用 alerting/webhooks testid 不发生删除改名
+- [x] 4.4 i18n：`ui/locales/en/alerting.json`、`ui/locales/zh-CN/alerting.json` + 如需要 `ui/locales/en/common.json`/`zh-CN/common.json`（webhook 事件标签）补齐事件字段/delivery_status/恢复状态筛选/webhook 事件标签/错误文案；中英一致，LLM token 用「词元」
+- [x] 4.5 更新/新增与受影响测试（webhooks、alerting 详情/列表）；确保既有 `tests/e2e/` 中引用 alerting/webhooks testid 不发生删除改名
 
 **涉及文件**：
 - `ui/lib/types/webhooks.ts`、`ui/lib/types/schemas.ts`、`ui/lib/store/apis/alertingApi.ts`

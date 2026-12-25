@@ -6,46 +6,16 @@ import { Label } from "@/components/ui/label";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { getErrorMessage, useCreateWebhookEndpointMutation, useUpdateWebhookEndpointMutation } from "@/lib/store";
-import { SecretVar } from "@/lib/types/schemas";
+import { SecretVar, type WebhookEndpointFormValues, webhookEndpointFormSchema } from "@/lib/types/schemas";
 import { WEBHOOK_EVENTS, WEBHOOK_TUNING_DEFAULTS, WebhookEndpoint, WebhookEndpointRequest, WebhookEvent } from "@/lib/types/webhooks";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
+import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { z } from "zod";
 import { WebhookSecretReveal } from "../dialogs/webhookSecretDialog";
 
-const webhookFormSchema = z
-	.object({
-		name: z.string().trim().min(1, "Name is required"),
-		url: z
-			.string()
-			.trim()
-			.min(1, "URL is required")
-			.refine((value) => {
-				try {
-					const parsed = new URL(value);
-					return ["http:", "https:"].includes(parsed.protocol) && Boolean(parsed.hostname);
-				} catch {
-					return false;
-				}
-			}, "Enter a valid HTTP(S) URL"),
-		events: z.array(z.enum(["async_job.completed", "async_job.failed"])).min(1, "Subscribe to at least one event"),
-		include_response: z.boolean(),
-		allow_private_network: z.boolean(),
-		max_retries: z.number().int().min(0).optional(),
-		retry_backoff_initial_seconds: z.number().int().min(0).optional(),
-		retry_backoff_max_seconds: z.number().int().min(0).optional(),
-		attempt_timeout_seconds: z.number().int().min(0).optional(),
-		max_response_payload_kbs: z.number().int().min(0).optional(),
-		max_concurrent_deliveries: z.number().int().min(0).optional(),
-	})
-	.refine((data) => data.allow_private_network || !data.url.startsWith("http://"), {
-		message: 'http:// URLs require "Allow private network" to be enabled',
-		path: ["url"],
-	});
-
-type WebhookFormData = z.infer<typeof webhookFormSchema>;
+type WebhookFormData = WebhookEndpointFormValues;
 
 const TUNING_FIELDS: {
 	key: keyof typeof WEBHOOK_TUNING_DEFAULTS;
@@ -96,6 +66,7 @@ interface WebhookSheetProps {
 }
 
 export function WebhookSheet({ open, endpoint, onClose, onSecret }: WebhookSheetProps) {
+	const { t } = useTranslation("webhooks");
 	const isEditing = !!endpoint;
 	const [createWebhookEndpoint, { isLoading: isCreating }] = useCreateWebhookEndpointMutation();
 	const [updateWebhookEndpoint, { isLoading: isUpdating }] = useUpdateWebhookEndpointMutation();
@@ -120,7 +91,7 @@ export function WebhookSheet({ open, endpoint, onClose, onSecret }: WebhookSheet
 		reset,
 		formState: { errors, isDirty },
 	} = useForm<WebhookFormData>({
-		resolver: zodResolver(webhookFormSchema),
+		resolver: zodResolver(webhookEndpointFormSchema),
 		defaultValues: formDefaults(null),
 	});
 
@@ -230,7 +201,7 @@ export function WebhookSheet({ open, endpoint, onClose, onSecret }: WebhookSheet
 						</div>
 
 						<div className="space-y-2">
-							<Label>Events</Label>
+							<Label>{t("webhooks.events")}</Label>
 							<div className="space-y-2 rounded-sm border p-4">
 								{WEBHOOK_EVENTS.map((event) => (
 									<div key={event.value}>
@@ -241,9 +212,9 @@ export function WebhookSheet({ open, endpoint, onClose, onSecret }: WebhookSheet
 												onCheckedChange={(checked) => toggleEvent(event.value, checked === true)}
 												data-testid={`webhook-event-${event.value}-checkbox`}
 											/>
-											{event.label}
+											{t(event.labelKey, { defaultValue: event.label })}
 										</label>
-										<p className="text-muted-foreground pl-6 text-xs">{event.description}</p>
+										<p className="text-muted-foreground pl-6 text-xs">{t(event.descriptionKey, { defaultValue: event.description })}</p>
 									</div>
 								))}
 							</div>

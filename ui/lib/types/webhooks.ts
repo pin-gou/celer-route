@@ -1,13 +1,72 @@
-import { SecretVar } from "./schemas";
+import { SecretVar, WEBHOOK_EVENT_VALUES } from "./schemas";
 
 // Wire shapes for the /api/webhooks admin API.
 
-export type WebhookEvent = "async_job.completed" | "async_job.failed";
+export type WebhookEvent = (typeof WEBHOOK_EVENT_VALUES)[number];
 
-export const WEBHOOK_EVENTS: { value: WebhookEvent; label: string; description: string }[] = [
-	{ value: "async_job.completed", label: "Async job completed", description: "An async inference job finished successfully." },
-	{ value: "async_job.failed", label: "Async job failed", description: "An async inference job reached a terminal failure." },
+export interface WebhookEventMeta {
+	value: WebhookEvent;
+	// Static English fallbacks; UI renders the localized i18n key first.
+	label: string;
+	description: string;
+	labelKey: string;
+	descriptionKey: string;
+}
+
+export const WEBHOOK_EVENTS: WebhookEventMeta[] = [
+	{
+		value: "async_job.completed",
+		label: "Async job completed",
+		description: "An async inference job finished successfully.",
+		labelKey: "events.async_job_completed.label",
+		descriptionKey: "events.async_job_completed.description",
+	},
+	{
+		value: "async_job.failed",
+		label: "Async job failed",
+		description: "An async inference job reached a terminal failure.",
+		labelKey: "events.async_job_failed.label",
+		descriptionKey: "events.async_job_failed.description",
+	},
+	{
+		value: "alert.budget_threshold",
+		label: "Alert: budget threshold",
+		description: "A soft-threshold budget alert rule fired.",
+		labelKey: "events.alert_budget_threshold.label",
+		descriptionKey: "events.alert_budget_threshold.description",
+	},
+	{
+		value: "alert.spend_rate",
+		label: "Alert: spend rate",
+		description: "A spend-rate alert rule fired.",
+		labelKey: "events.alert_spend_rate.label",
+		descriptionKey: "events.alert_spend_rate.description",
+	},
+	{
+		value: "alert.error_rate",
+		label: "Alert: error rate",
+		description: "An error-rate alert rule fired.",
+		labelKey: "events.alert_error_rate.label",
+		descriptionKey: "events.alert_error_rate.description",
+	},
+	{
+		value: "budget.exceeded",
+		label: "Budget exceeded (hard limit)",
+		description: "A budget hard limit returned 402; delivered once per cooldown window.",
+		labelKey: "events.budget_exceeded.label",
+		descriptionKey: "events.budget_exceeded.description",
+	},
 ];
+
+export const ALERT_WEBHOOK_EVENTS: WebhookEvent[] = ["alert.budget_threshold", "alert.spend_rate", "alert.error_rate", "budget.exceeded"];
+
+export function isAlertWebhookEvent(event: WebhookEvent): boolean {
+	return ALERT_WEBHOOK_EVENTS.includes(event);
+}
+
+export function webhookEventMeta(event: WebhookEvent): WebhookEventMeta | undefined {
+	return WEBHOOK_EVENTS.find((meta) => meta.value === event);
+}
 
 export interface WebhookEndpoint {
 	id: string;

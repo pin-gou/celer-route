@@ -1940,6 +1940,53 @@ export const teamPricingProfileSchema = z.object({
 
 export type TeamPricingProfileFormValues = z.infer<typeof teamPricingProfileSchema>;
 
+// ── Webhook endpoint form ──────────────────────────────────────────────────
+// Enum values mirror framework/configstore/tables/webhooks.go and
+// transports/config.schema.json webhooks[].events. Legacy async job events and
+// alert delivery events share the same subscription list.
+export const WEBHOOK_EVENT_VALUES = [
+	"async_job.completed",
+	"async_job.failed",
+	"alert.budget_threshold",
+	"alert.spend_rate",
+	"alert.error_rate",
+	"budget.exceeded",
+] as const;
+
+export const webhookEventSchema = z.enum(WEBHOOK_EVENT_VALUES);
+
+export const webhookEndpointFormSchema = z
+	.object({
+		name: z.string().trim().min(1, "Name is required"),
+		url: z
+			.string()
+			.trim()
+			.min(1, "URL is required")
+			.refine((value) => {
+				try {
+					const parsed = new URL(value);
+					return ["http:", "https:"].includes(parsed.protocol) && Boolean(parsed.hostname);
+				} catch {
+					return false;
+				}
+			}, "Enter a valid HTTP(S) URL"),
+		events: z.array(webhookEventSchema).min(1, "Subscribe to at least one event"),
+		include_response: z.boolean(),
+		allow_private_network: z.boolean(),
+		max_retries: z.number().int().min(0).optional(),
+		retry_backoff_initial_seconds: z.number().int().min(0).optional(),
+		retry_backoff_max_seconds: z.number().int().min(0).optional(),
+		attempt_timeout_seconds: z.number().int().min(0).optional(),
+		max_response_payload_kbs: z.number().int().min(0).optional(),
+		max_concurrent_deliveries: z.number().int().min(0).optional(),
+	})
+	.refine((data) => data.allow_private_network || !data.url.startsWith("http://"), {
+		message: 'http:// URLs require "Allow private network" to be enabled',
+		path: ["url"],
+	});
+
+export type WebhookEndpointFormValues = z.infer<typeof webhookEndpointFormSchema>;
+
 // ── Alert rule sheet (Phase 3) ─────────────────────────────────────────────
 // Mirrors the canonical backend contract: budget_usage_percent /
 // budget_usage_amount, gte / lte, enabled / disabled, webhook_id channels.

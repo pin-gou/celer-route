@@ -7,8 +7,7 @@ import { ComboboxSelect } from "@/components/ui/combobox";
 import { Input } from "@/components/ui/input";
 import { WEBHOOK_EVENTS } from "@/lib/types/webhooks";
 import { Search, X } from "lucide-react";
-
-const EVENT_OPTIONS = WEBHOOK_EVENTS.map((event) => ({ label: event.value, value: event.value }));
+import { useTranslation } from "react-i18next";
 
 const STATUS_OPTIONS = [
 	{ label: "Enabled", value: "enabled" },
@@ -27,6 +26,11 @@ export interface WebhooksFilterBarProps {
 }
 
 export default function WebhooksFilterBar(props: WebhooksFilterBarProps) {
+	const { t } = useTranslation("webhooks");
+	const eventOptions = WEBHOOK_EVENTS.map((event) => ({
+		label: t(event.labelKey, { defaultValue: event.label }),
+		value: event.value,
+	}));
 	return (
 		<div className="flex shrink-0 flex-wrap items-center gap-3">
 			<div className="relative max-w-sm min-w-[200px] flex-1">
@@ -45,7 +49,7 @@ export default function WebhooksFilterBar(props: WebhooksFilterBarProps) {
 				disableSearch
 				compactTrigger
 				data-testid="webhooks-event-filter"
-				options={EVENT_OPTIONS}
+				options={eventOptions}
 				value={props.eventFilter}
 				onValueChange={props.onEventFilterChange}
 				placeholder="All events"

@@ -24,7 +24,14 @@ import {
 	useTestWebhookEndpointMutation,
 	useUpdateWebhookEndpointMutation,
 } from "@/lib/store";
-import { WEBHOOK_EVENTS, WebhookEndpoint, WebhookEndpointRequest, WebhookEvent } from "@/lib/types/webhooks";
+import {
+	WEBHOOK_EVENTS,
+	WebhookEndpoint,
+	WebhookEndpointRequest,
+	WebhookEvent,
+	isAlertWebhookEvent,
+	webhookEventMeta,
+} from "@/lib/types/webhooks";
 import { useDebouncedValue } from "@/hooks/useDebounce";
 import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
 import { MoreHorizontal, PencilIcon, Plus, RotateCcw, Trash2 } from "lucide-react";
@@ -330,10 +337,7 @@ export default function WebhooksView() {
 					<div className="flex items-center justify-between">
 						<div>
 							<h2 className="text-lg font-semibold tracking-tight">{t("page.title")}</h2>
-							<p className="text-muted-foreground text-sm">
-								Register endpoints to receive signed notifications when async inference jobs complete or fail. Pass the endpoint's name in
-								the <code>x-bf-async-webhook</code> header when submitting a job.
-							</p>
+							<p className="text-muted-foreground text-sm">{t("page.description")}</p>
 						</div>
 						<Button onClick={handleAdd} disabled={!hasCreateAccess} data-testid="create-webhook-btn">
 							<Plus className="h-4 w-4" />
@@ -384,12 +388,28 @@ export default function WebhooksView() {
 											</TableCell>
 											<TableCell>
 												<div className="flex flex-wrap gap-1">
-													{[...endpoint.events].sort().map((event) => (
-														<Badge key={event} variant="outline" className="font-mono text-xs">
-															{event}
-														</Badge>
-													))}
+													{[...endpoint.events].sort().map((event) => {
+														const meta = webhookEventMeta(event);
+														return (
+															<Badge
+																key={event}
+																variant="outline"
+																title={event}
+																data-testid={`webhook-event-badge-${endpoint.name}-${event}`}
+																className="text-xs"
+															>
+																{meta ? t(meta.labelKey, { defaultValue: meta.label }) : event}
+															</Badge>
+														);
+													})}
 												</div>
+												{endpoint.events.some(isAlertWebhookEvent) && (
+													<p className="text-muted-foreground mt-1 text-xs" data-testid={`webhook-alert-subscription-${endpoint.name}`}>
+														{t("events.alertSubscriptions", {
+															count: endpoint.events.filter(isAlertWebhookEvent).length,
+														})}
+													</p>
+												)}
 											</TableCell>
 											<TableCell onClick={(e) => e.stopPropagation()}>
 												<Switch
