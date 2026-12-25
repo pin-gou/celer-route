@@ -32,7 +32,16 @@
 			"title": "{{count}} 个团队密钥仍允许使用全部 provider 密钥",
 			"description": "这些密钥创建于「团队密钥必须显式指定 provider 密钥」规则之前。它们的流量可能回落到网关全局密钥池并跨越团队边界。打开密钥即可显式选择其可用的 provider 密钥。",
 			"open": "打开密钥",
-			"more": "…还有 {{count}} 个"
+			"more": "…还有 {{count}} 个",
+			"loading": "正在检查不安全的团队密钥…",
+			"loadFailed": "无法检查不安全的团队密钥。",
+			"retry": "重试",
+			"viewAll": "查看全部",
+			"collapse": "收起",
+			"teamFilterPlaceholder": "按团队筛选",
+			"clearTeamFilter": "清除团队筛选",
+			"remediation": "修复指引：逐个打开密钥并显式选择其允许使用的 provider 密钥。每个密钥都需要单独修复——这里不提供批量自动修复，以免静默中断现有业务流量。",
+			"noResults": "没有符合所选团队的不安全密钥。"
 		}
 	},
 	"table": {
@@ -158,6 +167,8 @@
 		"noModelsBlocked": "未屏蔽模型",
 		"allowedKeys": "允许的密钥",
 		"allKeys": "所有密钥",
+		"allKeysUnsafe": "不安全：全部密钥",
+		"allKeysUnsafeHint": "该团队归属密钥可能回落到网关全局 provider 密钥池。请编辑并显式选择可用的 provider 密钥。",
 		"noKeysDenyAll": "无密钥（全部拒绝）",
 		"providerBudgets": "提供商预算",
 		"overrideAmount": "基础 {{base}} + {{amount}} 覆盖",
@@ -890,7 +901,12 @@
 			"configure": "去配置",
 			"bannerTitle": "团队成员尚无法自助创建密钥",
 			"bannerDesc": "该团队还没有共享提供商配置。请先挂载团队的提供商密钥，成员才能创建自己的密钥。",
-			"bannerAction": "配置共享密钥"
+			"bannerAction": "配置共享密钥",
+			"unsafeNoticeTitle": "{{count}} 个共享密钥仍允许使用全部 provider 密钥",
+			"unsafeNoticeDesc": "这些存量团队密钥可能回落到网关全局 provider 密钥池。请逐个打开密钥并显式选择其可用的 provider 密钥。",
+			"unsafeLoading": "正在检查共享密钥的不安全配置…",
+			"unsafeError": "无法检查共享密钥的不安全配置。",
+			"unsafeFix": "编辑密钥"
 		},
 		"title": "团队",
 		"subtitle": "管理团队、成员与团队级模型策略。",

@@ -85,6 +85,7 @@ describe("SecurityVirtualKeysPage — create prefill query params", () => {
 			sort_by: "",
 			order: "",
 			selected_vk: "",
+			edit: "",
 		};
 	});
 
@@ -128,5 +129,41 @@ describe("SecurityVirtualKeysPage — create prefill query params", () => {
 	it("does not prefill when create param is absent", () => {
 		render(<SecurityVirtualKeysPage />);
 		expect(mocks.tableProps?.createPrefill).toBeNull();
+	});
+
+	it("passes the direct-edit target to the table and clears it when consumed", async () => {
+		mocks.urlState = {
+			search: "",
+			offset: 0,
+			sort_by: "",
+			order: "",
+			selected_vk: "vk-9",
+			edit: "1",
+		};
+
+		render(<SecurityVirtualKeysPage />);
+
+		expect(mocks.tableProps?.editVkId).toBe("vk-9");
+		const onEditConsumed = mocks.tableProps?.onEditVkConsumed as (() => void) | undefined;
+		expect(onEditConsumed).toBeTruthy();
+		onEditConsumed?.();
+		await waitFor(() => {
+			expect(mocks.setUrlState).toHaveBeenCalledWith({ edit: null, selected_vk: null });
+		});
+	});
+
+	it("does not mark a selection as direct-edit without the edit param", () => {
+		mocks.urlState = {
+			search: "",
+			offset: 0,
+			sort_by: "",
+			order: "",
+			selected_vk: "vk-9",
+			edit: "",
+		};
+
+		render(<SecurityVirtualKeysPage />);
+
+		expect(mocks.tableProps?.editVkId).toBe("");
 	});
 });

@@ -1,9 +1,9 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { getErrorMessage, useGetTeamQuery, useGetVirtualKeysQuery } from "@/lib/store";
+import { getErrorMessage, useGetTeamQuery, useGetUnsafeTeamVirtualKeysQuery, useGetVirtualKeysQuery } from "@/lib/store";
 import { Link, useParams } from "@tanstack/react-router";
-import { ArrowLeft, ArrowRight, Coins, KeyRound, Loader2, Settings2, UserPlus, Users, Wallet } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRight, Coins, KeyRound, Loader2, Settings2, UserPlus, Users, Wallet } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import TeamBudgetSection from "./teamBudgetSection";
 import TeamMemberUsageSection from "./teamMemberUsageSection";
@@ -17,8 +17,15 @@ import TeamPricingProfileSection from "./teamPricingProfileSection";
 function TeamSharedKeysSection({ teamId }: { teamId: string }) {
 	const { t } = useTranslation("governance-ui");
 	const { data, isLoading, isError, error } = useGetVirtualKeysQuery({ team_id: teamId, limit: 100 });
+	const {
+		data: unsafeData,
+		isLoading: unsafeLoading,
+		isError: unsafeIsError,
+	} = useGetUnsafeTeamVirtualKeysQuery({ team_id: teamId, limit: 100 });
 
 	const sharedKeys = (data?.virtual_keys ?? []).filter((vk) => vk.team_id === teamId && !vk.user_id);
+	const unsafeKeys = unsafeData?.virtual_keys ?? [];
+	const unsafeTotal = unsafeData?.total_count ?? unsafeKeys.length;
 
 	return (
 		<Card data-testid="team-shared-keys">
@@ -33,6 +40,47 @@ function TeamSharedKeysSection({ teamId }: { teamId: string }) {
 				</p>
 			</CardHeader>
 			<CardContent className="space-y-3">
+				{unsafeLoading ? (
+					<div className="text-muted-foreground flex items-center gap-2 text-xs" data-testid="team-shared-keys-unsafe-loading">
+						<Loader2 className="h-3.5 w-3.5 animate-spin" />
+						{t("teams.sharedKeys.unsafeLoading")}
+					</div>
+				) : unsafeIsError ? (
+					<div
+						className="rounded-sm border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-xs"
+						data-testid="team-shared-keys-unsafe-error"
+					>
+						{t("teams.sharedKeys.unsafeError")}
+					</div>
+				) : unsafeTotal > 0 ? (
+					<div
+						className="space-y-2 rounded-sm border border-amber-500/40 bg-amber-500/5 px-3 py-2"
+						data-testid="team-shared-keys-unsafe-notice"
+					>
+						<div className="flex items-center gap-2 text-sm font-medium">
+							<AlertTriangle className="h-4 w-4 text-amber-500" />
+							{t("teams.sharedKeys.unsafeNoticeTitle", { count: unsafeTotal })}
+						</div>
+						<p className="text-muted-foreground text-xs">{t("teams.sharedKeys.unsafeNoticeDesc")}</p>
+						<ul className="space-y-1">
+							{unsafeKeys.map((vk) => (
+								<li key={vk.virtual_key_id} className="flex flex-wrap items-center justify-between gap-2">
+									<div className="min-w-0">
+										<p className="truncate text-sm font-medium">{vk.name || vk.virtual_key_id}</p>
+										{vk.affected_providers.length > 0 && (
+											<p className="text-muted-foreground text-xs">{vk.affected_providers.join(", ")}</p>
+										)}
+									</div>
+									<Button asChild variant="outline" size="sm" data-testid={`team-shared-keys-unsafe-link-${vk.virtual_key_id}`}>
+										<Link to="/workspace/config/api-keys" search={{ selected_vk: vk.virtual_key_id, edit: "1" }}>
+											{t("teams.sharedKeys.unsafeFix")}
+										</Link>
+									</Button>
+								</li>
+							))}
+						</ul>
+					</div>
+				) : null}
 				{isLoading ? (
 					<div className="text-muted-foreground flex items-center gap-2 text-sm">
 						<Loader2 className="h-4 w-4 animate-spin" />

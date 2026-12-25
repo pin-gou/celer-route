@@ -292,6 +292,10 @@ interface VirtualKeysTableProps {
 	onSortChange: (sortBy: string, order: string) => void;
 	selectedVkId: string;
 	onSelectedVkChange: (id: string, options?: { offset?: number }) => void;
+	/** Deep-link edit target (e.g. `edit=1&selected_vk=<id>` from the unsafe-keys banner). */
+	editVkId?: string;
+	/** Invoked when the deep-linked edit sheet closes so the edit params can be cleared. */
+	onEditVkConsumed?: () => void;
 	/** Deep-link create prefill parsed from URL query params (e.g. from team detail). */
 	createPrefill?: VirtualKeyCreatePrefill | null;
 	/** Invoked when the create sheet closes so the prefill query params can be cleared. */
@@ -312,6 +316,8 @@ export default function VirtualKeysTable({
 	onSortChange,
 	selectedVkId,
 	onSelectedVkChange,
+	editVkId,
+	onEditVkConsumed,
 	createPrefill,
 	onCreatePrefillConsumed,
 }: VirtualKeysTableProps) {
@@ -320,6 +326,7 @@ export default function VirtualKeysTable({
 	const [editingVirtualKeyId, setEditingVirtualKeyId] = useState<string | null>(null);
 	const [sheetPrefill, setSheetPrefill] = useState<VirtualKeyCreatePrefill | null>(null);
 	const handledPrefillRef = useRef<string | null>(null);
+	const handledEditRef = useRef<string | null>(null);
 	const [revealedKeys, setRevealedKeys] = useState<Set<string>>(new Set());
 	const [showExportDialog, setShowExportDialog] = useState(false);
 	const [exportScope, setExportScope] = useState<ExportScope>("current_page");
@@ -328,29 +335,54 @@ export default function VirtualKeysTable({
 	const [showBulkRotateDialog, setShowBulkRotateDialog] = useState(false);
 	const [fetchVirtualKeys, { isFetching: isExporting }] = useLazyGetVirtualKeysQuery();
 
-	// Derive objects from props so they stay in sync with RTK cache updates
-	const editingVirtualKey = useMemo(
-		() => (editingVirtualKeyId ? (virtualKeys.find((vk) => vk.id === editingVirtualKeyId) ?? null) : null),
-		[editingVirtualKeyId, virtualKeys],
+	const editTargetId = editVkId ?? "";
+	const editTargetInList = useMemo(
+		() => (editTargetId ? (virtualKeys.find((vk) => vk.id === editTargetId) ?? null) : null),
+		[editTargetId, virtualKeys],
 	);
 	const selectedVkInList = useMemo(
 		() => (selectedVkId ? (virtualKeys.find((vk) => vk.id === selectedVkId) ?? null) : null),
 		[selectedVkId, virtualKeys],
 	);
-	// Deep-link support: another page (e.g. Model Limits) can open a VK via ?vk=<id>.
-	// The target may not be on the current page/filter, so fetch it by id as a fallback.
+	// Deep-link support: another page (e.g. Model Limits) can open a VK via ?vk=<id>,
+	// or route straight into the edit sheet via ?edit=1&selected_vk=<id>. The target
+	// may not be on the current page/filter, so fetch it by id as a fallback.
 	const [vkParam, setVkParam] = useQueryState("vk");
-	const needsVkFetch = !!selectedVkId && !selectedVkInList;
-	const { data: fetchedVkData } = useGetVirtualKeyQuery(selectedVkId ?? "", {
-		skip: !needsVkFetch,
+	const needsEditVkFetch = !!editTargetId && !editTargetInList;
+	const needsVkFetch = !!selectedVkId && !selectedVkInList && !editTargetId;
+	const fetchVkId = needsEditVkFetch ? editTargetId : needsVkFetch ? selectedVkId : "";
+	const { data: fetchedVkData } = useGetVirtualKeyQuery(fetchVkId, {
+		skip: !fetchVkId,
 	});
+	const editTargetVk =
+		editTargetInList ?? (needsEditVkFetch && fetchedVkData?.virtual_key?.id === editTargetId ? (fetchedVkData.virtual_key ?? null) : null);
 	const selectedVirtualKey = selectedVkInList ?? (needsVkFetch ? (fetchedVkData?.virtual_key ?? null) : null);
+	// Derive objects from props so they stay in sync with RTK cache updates
+	const editingVirtualKey = useMemo(() => {
+		if (!editingVirtualKeyId) return null;
+		return virtualKeys.find((vk) => vk.id === editingVirtualKeyId) ?? (editingVirtualKeyId === editTargetId ? editTargetVk : null);
+	}, [editingVirtualKeyId, virtualKeys, editTargetId, editTargetVk]);
 
 	useEffect(() => {
 		if (!vkParam) return;
 		onSelectedVkChange(vkParam);
 		setVkParam(null); // consume the param; selection is held in parent state from here
 	}, [vkParam, setVkParam, onSelectedVkChange]);
+
+	// Open the edit sheet once per distinct deep-link edit target. The params are
+	// cleared on cancel/save, which resets the guard for a later navigation.
+	useEffect(() => {
+		if (!editTargetId) {
+			handledEditRef.current = null;
+			return;
+		}
+		if (!editTargetVk) return;
+		if (handledEditRef.current === editTargetId) return;
+		handledEditRef.current = editTargetId;
+		setEditingVirtualKeyId(editTargetId);
+		setSheetPrefill(null);
+		setShowVirtualKeySheet(true);
+	}, [editTargetId, editTargetVk]);
 
 	// Open the create sheet once per distinct deep-link prefill. The params are
 	// cleared on cancel/save, which resets the guard for a later navigation.
@@ -480,6 +512,7 @@ export default function VirtualKeysTable({
 		setEditingVirtualKeyId(null);
 		setSheetPrefill(null);
 		onCreatePrefillConsumed?.();
+		if (editTargetId) onEditVkConsumed?.();
 	};
 
 	const handleVirtualKeySheetCancel = () => {
@@ -487,6 +520,12 @@ export default function VirtualKeysTable({
 		setEditingVirtualKeyId(null);
 		setSheetPrefill(null);
 		onCreatePrefillConsumed?.();
+		if (editTargetId) onEditVkConsumed?.();
+	};
+
+	const handleDetailEdit = (vk: VirtualKey) => {
+		onSelectedVkChange("");
+		handleEditVirtualKey(vk);
 	};
 
 	const handleRowClick = (vk: VirtualKey) => {
@@ -656,10 +695,11 @@ export default function VirtualKeysTable({
 				/>
 			)}
 
-			{!!selectedVkId && selectedVirtualKey && (
+			{!!selectedVkId && selectedVirtualKey && !editTargetId && !showVirtualKeySheet && (
 				<VirtualKeyDetailSheet
 					virtualKey={selectedVirtualKey}
 					onClose={handleDetailSheetClose}
+					onEdit={hasUpdateAccess ? handleDetailEdit : undefined}
 					onNavigate={handleDetailNavigate}
 					hasPrev={selectedVirtualKeyIndex > 0 || (selectedVirtualKeyIndex !== -1 && offset > 0)}
 					hasNext={selectedVirtualKeyIndex !== -1 && (selectedVirtualKeyIndex < virtualKeys.length - 1 || offset + limit < totalCount)}

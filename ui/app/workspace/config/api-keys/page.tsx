@@ -26,6 +26,11 @@ export default function SecurityVirtualKeysPage() {
 			sort_by: parseAsString.withDefault(""),
 			order: parseAsString.withDefault(""),
 			selected_vk: parseAsString.withDefault(""),
+			// Deep-link straight into the edit sheet (unsafe-team-keys banner /
+			// team shared-key repair links). `edit=1` + `selected_vk=<id>` opens the
+			// edit sheet instead of the read-only detail sheet and the params are
+			// cleared once the sheet closes.
+			edit: parseAsString.withDefault(""),
 			// Deep-link create prefill (team detail / add_vk guidance). Kept in the
 			// URL so the sheet opens with the right owner/scope and the params are
 			// cleared once the sheet closes.
@@ -60,6 +65,12 @@ export default function SecurityVirtualKeysPage() {
 			team_id: null,
 			scope_team_id: null,
 		});
+	}, [setUrlState]);
+
+	const editVkId = urlState.edit === "1" || urlState.edit === "true" ? urlState.selected_vk : "";
+
+	const clearEditTarget = useCallback(() => {
+		setUrlState({ edit: null, selected_vk: null });
 	}, [setUrlState]);
 
 	const debouncedSearch = useDebouncedValue(urlState.search, 300);
@@ -152,6 +163,8 @@ export default function SecurityVirtualKeysPage() {
 				onSortChange={handleSortChange}
 				selectedVkId={urlState.selected_vk}
 				onSelectedVkChange={handleSelectedVkChange}
+				editVkId={editVkId}
+				onEditVkConsumed={clearEditTarget}
 				createPrefill={createPrefill}
 				onCreatePrefillConsumed={clearCreatePrefill}
 			/>

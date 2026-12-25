@@ -32,7 +32,16 @@
 			"title": "{{count}} team key(s) allow all provider keys",
 			"description": "These keys were created before team-governed keys were required to name their provider keys. Their traffic may fall back to the gateway's global key pool and cross team boundaries. Open a key to select its provider keys explicitly.",
 			"open": "Open key",
-			"more": "…and {{count}} more"
+			"more": "…and {{count}} more",
+			"loading": "Checking for unsafe team keys…",
+			"loadFailed": "Could not check for unsafe team keys.",
+			"retry": "Retry",
+			"viewAll": "View all",
+			"collapse": "Show less",
+			"teamFilterPlaceholder": "Filter by team",
+			"clearTeamFilter": "Clear team filter",
+			"remediation": "Remediation: open each key and explicitly select the provider keys it may use. Each key must be fixed individually — there is no bulk auto-fix, so existing traffic is not silently disrupted.",
+			"noResults": "No unsafe keys match the selected team."
 		}
 	},
 	"table": {
@@ -158,6 +167,8 @@
 		"noModelsBlocked": "No models blocked",
 		"allowedKeys": "Allowed Keys",
 		"allKeys": "All Keys",
+		"allKeysUnsafe": "Unsafe: all keys",
+		"allKeysUnsafeHint": "This team-governed key can fall back to the gateway's global provider key pool. Edit it to select provider keys explicitly.",
 		"noKeysDenyAll": "No keys (deny all)",
 		"providerBudgets": "Provider Budgets",
 		"overrideAmount": "Base {{base}} + {{amount}} override",
@@ -890,7 +901,12 @@
 			"configure": "Configure",
 			"bannerTitle": "Team members cannot create keys yet",
 			"bannerDesc": "This team has no shared provider configuration. Attach the team's provider keys so members can create their own keys.",
-			"bannerAction": "Configure shared keys"
+			"bannerAction": "Configure shared keys",
+			"unsafeNoticeTitle": "{{count}} shared key(s) still allow all provider keys",
+			"unsafeNoticeDesc": "These legacy team keys can fall back to the gateway's global provider key pool. Open each key to select its provider keys explicitly.",
+			"unsafeLoading": "Checking shared keys for unsafe configurations…",
+			"unsafeError": "Could not check shared keys for unsafe configurations.",
+			"unsafeFix": "Edit key"
 		},
 		"title": "Teams",
 		"subtitle": "Manage teams, members, and team-wide model policies.",

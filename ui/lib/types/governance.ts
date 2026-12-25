@@ -665,4 +665,5 @@ export interface UnsafeTeamVirtualKeysResponse {
 	total_count: number;
 	limit: number;
 	offset: number;
+	note?: string;
 }

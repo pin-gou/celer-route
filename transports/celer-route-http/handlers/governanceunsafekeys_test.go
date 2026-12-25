@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +26,29 @@ type unsafeTeamKeysStore struct {
 func (s *unsafeTeamKeysStore) GetVirtualKeys(_ context.Context) ([]tables.TableVirtualKey, error) {
 	s.calls++
 	return s.rows, nil
+}
+
+func (s *unsafeTeamKeysStore) GetAuthConfig(_ context.Context) (*configstore.AuthConfig, error) {
+	return &configstore.AuthConfig{
+		AdminUserName: schemas.NewSecretVar("admin"),
+		AdminPassword: schemas.NewSecretVar("hashed"),
+		IsEnabled:     true,
+	}, nil
+}
+
+func (s *unsafeTeamKeysStore) GetClientConfig(_ context.Context) (*configstore.ClientConfig, error) {
+	return &configstore.ClientConfig{}, nil
+}
+
+func (s *unsafeTeamKeysStore) GetSession(_ context.Context, token string) (*tables.SessionsTable, error) {
+	if token == "member-session-token" {
+		return &tables.SessionsTable{
+			Token:     token,
+			Kind:      tables.SessionKindMember,
+			ExpiresAt: time.Now().Add(time.Hour),
+		}, nil
+	}
+	return nil, nil
 }
 
 type unsafeTeamKeysResponse struct {
@@ -76,7 +100,12 @@ func unsafeTeamKeysFixture() (*unsafeTeamKeysStore, []tables.TableVirtualKey) {
 			ID: "vk-team", Name: "team-shared", TeamID: schemas.Ptr("team-1"),
 			Team: &tables.TableTeam{ID: "team-1", Name: "Team One"},
 			ProviderConfigs: []tables.TableVirtualKeyProviderConfig{
-				{Provider: "openai", AllowAllKeys: true},
+				{
+					Provider: "openai", AllowAllKeys: true,
+					Keys: []tables.TableKey{
+						{KeyID: "key-secret-marker", Name: "secret-key-name", Value: *schemas.NewSecretVar("sk-secret-marker")},
+					},
+				},
 				{Provider: "anthropic", AllowAllKeys: true},
 			},
 			CreatedAt: now, UpdatedAt: now,
@@ -227,6 +256,81 @@ func TestUnsafeTeamVirtualKeys_Pagination(t *testing.T) {
 	}
 	if resp.TotalCount != 3 {
 		t.Fatalf("total_count must stay stable at 3, got %d", resp.TotalCount)
+	}
+}
+
+// The response is a whitelist view: no provider key values, key names, or
+// provider-config metadata (config_hash/mcp_configs/keys) may leak through.
+func TestUnsafeTeamVirtualKeys_ResponseOmitsProviderKeyMetadata(t *testing.T) {
+	store, _ := unsafeTeamKeysFixture()
+	h := &GovernanceHandler{configStore: store}
+
+	ctx := unsafeTeamKeysCtx(t, "")
+	h.getUnsafeTeamVirtualKeys(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("want 200, got %d", ctx.Response.StatusCode())
+	}
+
+	body := string(ctx.Response.Body())
+	for _, forbidden := range []string{
+		"sk-secret-marker", "secret-key-name", "key-secret-marker",
+		`"provider_configs"`, `"mcp_configs"`, `"config_hash"`, `"keys"`, `"key_id"`, `"value"`,
+	} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("response leaked %q: %s", forbidden, body)
+		}
+	}
+
+	var raw struct {
+		VirtualKeys []map[string]any `json:"virtual_keys"`
+	}
+	if err := json.Unmarshal(ctx.Response.Body(), &raw); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(raw.VirtualKeys) == 0 {
+		t.Fatal("expected at least one unsafe row")
+	}
+	allowedFields := map[string]bool{
+		"virtual_key_id": true, "name": true, "owner": true, "team_id": true,
+		"team_name": true, "affected_providers": true, "created_at": true, "updated_at": true,
+	}
+	for _, row := range raw.VirtualKeys {
+		if len(row) != len(allowedFields) {
+			t.Fatalf("row has unexpected field set: %+v", row)
+		}
+		for field := range row {
+			if !allowedFields[field] {
+				t.Fatalf("row leaked unexpected field %q: %+v", field, row)
+			}
+		}
+	}
+}
+
+// The audit endpoint is an admin route: a member-kind session must be rejected
+// by the admin auth middleware before the handler runs.
+func TestUnsafeTeamVirtualKeys_RejectsMemberSession(t *testing.T) {
+	store, _ := unsafeTeamKeysFixture()
+	am, err := InitAuthMiddleware(store, nil, nil, "")
+	if err != nil {
+		t.Fatalf("InitAuthMiddleware: %v", err)
+	}
+	r := router.New()
+	h := &GovernanceHandler{configStore: store}
+	h.RegisterRoutes(r, am.APIMiddleware())
+
+	ctx := unsafeTeamKeysCtx(t, "")
+	ctx.Request.Header.SetCookie("token", "member-session-token")
+	handler, _ := r.Lookup(fasthttp.MethodGet, "/api/governance/virtual-keys/unsafe-team-keys", ctx)
+	if handler == nil {
+		t.Fatal("unsafe-team-keys route not registered")
+	}
+	handler(ctx)
+
+	if ctx.Response.StatusCode() != fasthttp.StatusUnauthorized {
+		t.Fatalf("member session should get 401, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if store.calls != 0 {
+		t.Fatalf("handler must not run for a member session; GetVirtualKeys calls = %d", store.calls)
 	}
 }
 

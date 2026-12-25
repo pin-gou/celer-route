@@ -498,29 +498,29 @@
 
 ### Phase 7：存量 `allow_all_keys` 团队密钥修复闭环（P1 · R2 + T2/K3/V3）
 
-- [ ] 7.1 **red before green（vitest）**：先补/改失败测试：
+- [x] 7.1 **red before green（vitest）**：先补/改失败测试：
   - `ui/src/__tests__/components/governance/unsafeTeamKeysBanner.test.tsx`（新增）：正常加载渲染风险行与总数；`isLoading` 显示加载占位而非消失；`isError` 显示错误态/重试按钮（仍可见，不返回 null）；`total > rows` 可查看全部/展开并请求 `limit/offset/team_id`；按团队筛选使用 `TeamSelector`（或既有实体选择器）并带 `team_id` 查询参数；行内「打开密钥」链接包含直达编辑参数（`edit=1`/`edit_vk` 约定）；展示本地化修复指引（不直接裸露英文 `note`）；先确认失败。
   - `ui/src/__tests__/components/governance/virtualKeyDetailsSheetUnsafe.test.tsx`（新增或扩展已有）：团队归属 VK 且 `provider_configs[].allow_all_keys=true` 时显示警告/危险态徽标（非 `success` 绿色）及本地化风险文案；有更新权限时显示 Edit 入口并触发回调；非团队/非危险 `allow_all_keys` 保持既有语义；先确认失败。
   - `ui/src/__tests__/components/governance/teamDetailView.test.tsx`：扩展团队详情共享密钥区在存在 unsafe 密钥时显示只读风险提示/数量/修复链接（含错误态不伪装正常）；先确认失败。
   - `ui/src/__tests__/components/governance/apiKeysCreatePrefill.test.tsx` 或新增页面测试：api-keys 页解析 `edit`/`edit_vk`（或所采用约定参数）并传给 VirtualKeysTable / 关闭时清除，不破坏既有 create prefill 与 `selected_vk`。
-- [ ] 7.2 后端（仅必要小改 + 测试确认，不新增端点/批量写）：
+- [x] 7.2 后端（仅必要小改 + 测试确认，不新增端点/批量写）：
   - 检查 `GET /api/governance/virtual-keys/unsafe-team-keys` 已支持 `team_id/offset/limit/note`；在 `transports/celer-route-http/handlers/governanceunsafekeys_test.go` 确认/补充测试断言：team_id 过滤、分页 total_count/limit/offset、`note` 字段、响应不含 provider key 值/元数据、非 admin 拒绝；
   - 如后端存在与 UI 约定不一致的小问题（例如 `note` 或分页边界）在本阶段修正并测试，不新增字段/批量修复端点。
-- [ ] 7.3 UI 横幅与查询：
+- [x] 7.3 UI 横幅与查询：
   - `ui/lib/types/governance.ts`：`UnsafeTeamVirtualKeysResponse` 补 additive `note?: string`；
   - `ui/lib/store/apis/governanceApi.ts`：`getUnsafeTeamVirtualKeys` 参数/响应类型保持 `limit/offset/team_id` 并暴露 `isError/error/refetch` 使用路径；tags 维持细粒度（修复 VK 更新后 invalidate `VirtualKeys` 会刷新）；
   - `ui/app/workspace/virtual-keys/views/unsafeTeamKeysBanner.tsx`：
     - 区分 loading/error/empty：加载态显示占位（保留容器 testid）；错误态显示可重试错误 Card/Alert（不返回 null）；空态仍不展示或显示简洁安全状态（与现有页面期望兼容）；
     - 展示前 `limit` 行并支持「查看全部/收起」或分页（调用既有 `limit/offset/team_id` 参数，不依赖仅前 5 条）；支持按团队筛选（使用 `ui/components/entitySelectors/` 中的 `TeamSelector`，编辑/预选时传 `fallbackOption`；筛选状态可用 nuqs/local state，保持 query params 优先）；
     - 修复指引优先展示 i18n 本地化文案（可结合/说明服务端 `note`，不把英文原文作为唯一提示）；行内「打开密钥」链接指向 api-keys 页直达编辑参数（如 `search={{ selected_vk: vk.virtual_key_id, edit: "1" }}`，具体参数名与 7.4 统一）而非只读详情；保留既有 `data-testid`，新增必要 testid（如 banner error、view-all、team-filter、remediation）。
-- [ ] 7.4 直达编辑与详情入口：
+- [x] 7.4 直达编辑与详情入口：
   - `ui/app/workspace/config/api-keys/page.tsx`：nuqs 查询参数增加直达编辑约定（如 `edit: parseAsString.withDefault("")` 或 `edit_vk`），传给 `VirtualKeysTable` 并在编辑 Sheet 关闭/消费后清除（保留现有 `create` prefill、`selected_vk` 行为与既有测试）；
   - `ui/app/workspace/virtual-keys/views/virtualKeysTable.tsx`：接收 `editVkId`（或等价 prop），按 id 加载目标 VK（复用 `useGetVirtualKeyQuery`/现有列表查找回退）并以 `VirtualKeySheet` 编辑态打开；关闭时通知清除参数；`VirtualKeyDetailSheet` 收到 `onEdit` 回调（有更新权限时显示 Edit 按钮，点击关闭详情并进入编辑 Sheet）；不破坏现有 `selected_vk` 详情打开、分页、testid；
   - `ui/app/workspace/virtual-keys/views/virtualKeyDetailsSheet.tsx`：计算团队归属且存在任一 `allow_all_keys` 的 provider config（`virtualKey.team_id`/`virtualKey.team` 或 `scope_team_id` 团队归属），渲染警告/危险态徽标（如 `variant="destructive"` 或 amber 样式，附本地化「不安全：全部密钥」/风险说明）替代绿色 `Badge variant="success"`；新增 `data-testid="vk-detail-allow-all-keys-unsafe"` 与 Edit 入口 `data-testid="vk-detail-edit"`；非团队/安全场景保持既有展示。
-- [ ] 7.5 团队详情共享密钥区风险提示：
+- [x] 7.5 团队详情共享密钥区风险提示：
   - `ui/app/workspace/governance/teams/$teamId/views/teamDetailView.tsx` `TeamSharedKeysSection`：复用 `useGetUnsafeTeamVirtualKeysQuery({ team_id: teamId, limit: 100 })`（或等价只读查询，nil/error 安全），在共享密钥区域顶部渲染只读风险提示（计数、受影响 provider 摘要/提示、修复跳转 api-keys 对应键编辑）；处理 loading/error 不伪装正常；新增 `data-testid="team-shared-keys-unsafe-notice"`；保持既有 `team-shared-keys` 及子元素 testid 不变。
-- [ ] 7.6 i18n：`ui/locales/en/governance-ui.json`、`zh-CN/governance-ui.json` 补齐横幅 loading/error/view-all/team-filter/remediation、危险徽标/Edit 文案、团队共享密钥风险提示、api-keys 直达编辑参数相关文案；en/zh 键集一致（token 译法规范）。
-- [ ] 7.7 **provider-harness 豁免说明**：仅 admin API 小改/UI，无 `core/` provider wire 改动。
+- [x] 7.6 i18n：`ui/locales/en/governance-ui.json`、`zh-CN/governance-ui.json` 补齐横幅 loading/error/view-all/team-filter/remediation、危险徽标/Edit 文案、团队共享密钥风险提示、api-keys 直达编辑参数相关文案；en/zh 键集一致（token 译法规范）。
+- [x] 7.7 **provider-harness 豁免说明**：仅 admin API 小改/UI，无 `core/` provider wire 改动。
 
 **涉及文件**：
 - `transports/celer-route-http/handlers/governance.go`（仅必要时小改）、`governanceunsafekeys_test.go`

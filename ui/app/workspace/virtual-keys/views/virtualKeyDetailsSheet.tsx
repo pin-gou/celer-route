@@ -2,6 +2,7 @@ import { BudgetOverrideDialog } from "@/components/budgetOverrideDialog";
 import { CopyableId } from "@/components/copyableId";
 import { SheetNavigationButtons } from "@/components/sheetNavigationButtons";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { DottedSeparator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -23,6 +24,7 @@ import {
 } from "@/lib/utils/governance";
 import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
 import { format, formatDistanceToNow } from "date-fns";
+import { AlertTriangle, Edit } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useVirtualKeyUsage } from "../hooks/useVirtualKeyUsage";
 
@@ -60,6 +62,7 @@ function UsageLine({ current, max, format }: { current: number; max: number; for
 interface VirtualKeyDetailSheetProps {
 	virtualKey: VirtualKey;
 	onClose: () => void;
+	onEdit?: (virtualKey: VirtualKey) => void;
 	onNavigate?: (direction: "prev" | "next") => void;
 	hasPrev?: boolean;
 	hasNext?: boolean;
@@ -68,6 +71,7 @@ interface VirtualKeyDetailSheetProps {
 export default function VirtualKeyDetailSheet({
 	virtualKey,
 	onClose,
+	onEdit,
 	onNavigate,
 	hasPrev = false,
 	hasNext = false,
@@ -111,6 +115,7 @@ export default function VirtualKeyDetailSheet({
 	};
 
 	const entityInfo = getEntityInfo();
+	const isTeamGoverned = Boolean(virtualKey.team_id || virtualKey.team || virtualKey.scope_team_id || virtualKey.scope_team);
 
 	const isExhausted =
 		// Budget exhausted (AP-mirrored when managed, VK-own otherwise)
@@ -137,14 +142,22 @@ export default function VirtualKeyDetailSheet({
 						</div>
 						<SheetDescription>{virtualKey.description || t("virtualKeyDetails.description")}</SheetDescription>
 					</div>
-					<SheetNavigationButtons
-						hasPrev={hasPrev}
-						hasNext={hasNext}
-						onNavigate={(dir) => onNavigate?.(dir)}
-						prevKeys={prevKeys}
-						nextKeys={nextKeys}
-						entityLabel={t("virtualKeyDetails.entity")}
-					/>
+					<div className="flex items-center gap-2">
+						{onEdit && canUpdateVirtualKeys && (
+							<Button type="button" variant="outline" size="sm" onClick={() => onEdit(virtualKey)} data-testid="vk-detail-edit">
+								<Edit className="mr-1 h-3.5 w-3.5" />
+								{t("actions.edit")}
+							</Button>
+						)}
+						<SheetNavigationButtons
+							hasPrev={hasPrev}
+							hasNext={hasNext}
+							onNavigate={(dir) => onNavigate?.(dir)}
+							prevKeys={prevKeys}
+							nextKeys={nextKeys}
+							entityLabel={t("virtualKeyDetails.entity")}
+						/>
+					</div>
 				</SheetHeader>
 
 				<div className="space-y-6 px-8 py-4">
@@ -308,9 +321,19 @@ export default function VirtualKeyDetailSheet({
 													<span className="text-muted-foreground pt-0.5 text-sm font-medium">{t("virtualKeyDetails.allowedKeys")}</span>
 													<div className="col-span-2">
 														{config.allow_all_keys ? (
-															<Badge variant="success" className="text-xs">
-																{t("virtualKeyDetails.allKeys")}
-															</Badge>
+															isTeamGoverned ? (
+																<div className="space-y-1">
+																	<Badge variant="destructive" className="text-xs" data-testid="vk-detail-allow-all-keys-unsafe">
+																		<AlertTriangle className="h-3 w-3" />
+																		{t("virtualKeyDetails.allKeysUnsafe")}
+																	</Badge>
+																	<p className="text-muted-foreground text-xs">{t("virtualKeyDetails.allKeysUnsafeHint")}</p>
+																</div>
+															) : (
+																<Badge variant="success" className="text-xs">
+																	{t("virtualKeyDetails.allKeys")}
+																</Badge>
+															)
 														) : config.keys && config.keys.length > 0 ? (
 															<div className="flex flex-wrap gap-1">
 																{config.keys.map((key) => (
