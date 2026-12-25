@@ -43,14 +43,18 @@ var ErrLastTeamOwner = errors.New("cannot demote or remove the last active team 
 var ErrReconciliationAlreadyApplied = errors.New("reconciliation batch is already applied")
 
 // ErrReencryptModeUnsupported is returned by ReencryptPlaintextRows when the
-// caller asks for a mode the implementation does not yet support (e.g.
-// rotate-key until key versioning lands). The CLI surfaces it as-is.
-var ErrReencryptModeUnsupported = errors.New("re-encrypt mode is not supported by this build")
+// caller asks for a mode the implementation does not support. rotate-key
+// (re-keying already-encrypted rows) is reserved and not implemented, and
+// neither encryption_key nor encryption_salt can be rotated in place: changing
+// encryption_salt makes existing salt_version=1 ciphertext unreadable, and
+// changing encryption_key requires cleaning up/rebuilding the database. The CLI
+// surfaces this message as-is, so it is written for operators.
+var ErrReencryptModeUnsupported = errors.New("re-encrypt mode is not supported by this build: rotate-key is reserved and unavailable; only plaintext-to-encrypted is supported. encryption_key cannot be rotated in place (changing it requires cleaning up the database), and encryption_salt cannot be changed once rows are written under it (changing it makes existing salt_version=1 ciphertext unreadable)")
 
-// EncryptionNotConfiguredError is returned by the D9 startup policy when no
-// encryption key is configured and the operator has not explicitly opted in
-// to plaintext storage. It is fatal: the server refuses to boot rather than
-// silently persisting provider keys and session tokens in the clear.
+// EncryptionNotConfiguredError is returned by the startup encryption policy
+// when no encryption key is configured and the operator has not explicitly
+// opted in to plaintext storage. It is fatal: the server refuses to boot rather
+// than silently persisting provider keys and session tokens in the clear.
 //
 // Counts (optional) is the per-table breakdown of rows that would need
 // migrating, so the operator can size the re-encrypt run before committing.
@@ -59,7 +63,7 @@ type EncryptionNotConfiguredError struct {
 }
 
 func (e *EncryptionNotConfiguredError) Error() string {
-	base := "refusing to start: no encryption_key is configured and allow_plaintext_storage is not enabled. Set encryption_key in config.json (or BIFROST_ENCRYPTION_KEY), or set allow_plaintext_storage=true (BIFROST_ALLOW_PLAINTEXT_STORAGE) to explicitly accept plaintext storage"
+	base := "refusing to start: no encryption_key is configured and allow_plaintext_storage is not enabled. Set encryption_key in config.json (or BIFROST_ENCRYPTION_KEY), or set allow_plaintext_storage=true (BIFROST_ALLOW_PLAINTEXT_STORAGE) to explicitly accept plaintext storage. After configuring encryption_key, restarting the server automatically migrates existing plaintext rows; use `celer-route-admin admin re-encrypt --dry-run` to review the row counts first, or `--confirm` to run a controlled/offline migration in a maintenance window"
 	if len(e.Counts) == 0 {
 		return base
 	}
@@ -75,7 +79,7 @@ func (e *EncryptionNotConfiguredError) Error() string {
 		parts = append(parts, fmt.Sprintf("%s=%d", table, e.Counts[table]))
 	}
 	return fmt.Sprintf(
-		"%s. The database currently holds %d plaintext sensitive rows (%s); after configuring the key, run `celer-route-admin admin re-encrypt --mode=plaintext-to-encrypted --confirm` to migrate them",
+		"%s. The database currently holds %d plaintext sensitive rows (%s); after configuring encryption_key, restarting the server automatically migrates them, or run `celer-route-admin admin re-encrypt --dry-run` to verify the counts and `--confirm` to migrate them offline",
 		base, sumCounts(e.Counts), strings.Join(parts, ", "),
 	)
 }

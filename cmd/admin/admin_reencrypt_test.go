@@ -89,6 +89,33 @@ func TestRunReencrypt_Help(t *testing.T) {
 	if !strings.Contains(output, "-batch-size") {
 		t.Errorf("flag help output should mention -batch-size; got %q", output)
 	}
+	if !strings.Contains(output, "automatically") {
+		t.Errorf("flag help should explain that restarting with a key auto-migrates plaintext rows; got %q", output)
+	}
+}
+
+// TestReencryptUsage_AlignedWithActualBehavior pins the operator help text to
+// the real upgrade path: configuring encryption_key and restarting migrates
+// plaintext rows automatically, while --dry-run/--confirm exist for controlled
+// or offline migration. The obsolete "export a plaintext backup" step and
+// internal phase codenames must not reappear.
+func TestReencryptUsage_AlignedWithActualBehavior(t *testing.T) {
+	output := captureStderr(t, func() {
+		code := runAdminReencryptMain(context.Background(), []string{"-h"})
+		if code != 0 {
+			t.Errorf("--help should exit 0; got %d", code)
+		}
+	})
+	for _, want := range []string{"automatically", "--dry-run", "--confirm", "rotate-key", "cannot be changed"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("help must contain %q; got %q", want, output)
+		}
+	}
+	for _, forbidden := range []string{"Export a plaintext backup", "Phase 6", "D9"} {
+		if strings.Contains(output, forbidden) {
+			t.Errorf("help must not contain %q; got %q", forbidden, output)
+		}
+	}
 }
 
 // TestRunReencrypt_RefusesWithoutKey confirms the CLI fails fast when
@@ -174,6 +201,12 @@ func TestRunReencrypt_UnsupportedRotateMode(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "not supported") {
 		t.Errorf("error should mention 'not supported'; got %v", err)
+	}
+	if !strings.Contains(err.Error(), "rotate-key") || !strings.Contains(err.Error(), "reserved") {
+		t.Errorf("error should explain rotate-key is reserved; got %v", err)
+	}
+	if !strings.Contains(err.Error(), "encryption_salt") {
+		t.Errorf("error should explain salt cannot be rotated in place; got %v", err)
 	}
 }
 

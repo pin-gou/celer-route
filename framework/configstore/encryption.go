@@ -191,13 +191,19 @@ func (s *RDBConfigStore) CountPlaintextRows(ctx context.Context) (PlaintextRowCo
 
 // ReencryptPlaintextRows runs a one-shot plaintext→encrypted migration with
 // caller-controlled batch size and an optional dry-run. It is the engine of
-// the `celer-route-admin re-encrypt` command. The function is a thin wrapper
-// over EncryptPlaintextRows + CountPlaintextRows, returning both before/after
-// counts so the CLI can render a meaningful summary.
+// the `celer-route-admin admin re-encrypt` command. The function is a thin
+// wrapper over EncryptPlaintextRows + CountPlaintextRows, returning both
+// before/after counts so the CLI can render a meaningful summary.
 //
-// Future ReencryptModeRotateKey support plugs in here without changing the
-// public signature; today the rotate-key mode returns ErrReencryptModeUnsupported
-// so callers fail fast instead of silently doing nothing.
+// Normal server startups already migrate plaintext rows automatically when an
+// encryption_key is configured; this command exists for dry-run counting and
+// for controlled/offline migrations in a maintenance window.
+//
+// ReencryptModeRotateKey is reserved and unsupported: today it returns
+// ErrReencryptModeUnsupported so callers fail fast instead of silently doing
+// nothing. Re-keying cannot be done in place without an additive key/salt
+// versioning design — changing encryption_salt makes existing salt_version=1
+// ciphertext unreadable.
 func (s *RDBConfigStore) ReencryptPlaintextRows(ctx context.Context, opts ReencryptOptions) (ReencryptResult, error) {
 	mode := opts.Mode
 	if mode == "" {

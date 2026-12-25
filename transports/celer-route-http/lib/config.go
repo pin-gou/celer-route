@@ -185,19 +185,23 @@ type ConfigData struct {
 	Client        *configstore.ClientConfig `json:"client"`
 	EncryptionKey *schemas.SecretVar        `json:"encryption_key"`
 	// EncryptionSalt is a base64-encoded per-deployment Argon2id salt
-	// used to derive a second AES key (G7/C-1). When unset, encryption
-	// reuses the historical DefaultSalt for compatibility with rows
-	// written before the salt was configurable. The minimum decoded
-	// length is 16 bytes; shorter values cause startup to fail loudly
-	// so a typo can't silently fall back to the historical default.
-	// Also readable from the BIFROST_ENCRYPTION_SALT env var.
+	// used to derive a second AES key under salt_version=1. When unset,
+	// encryption reuses the historical DefaultSalt for compatibility with rows
+	// written before the salt was configurable. Minimum decoded length is
+	// 16 bytes (128 bits); 32 bytes is recommended. Short values cause startup
+	// to fail loudly so a typo can't silently fall back to the historical
+	// default. Warning: once rows are written under a custom salt it cannot be
+	// changed — salt_version=1 ciphertext is bound to it, and changing the salt
+	// makes those rows unreadable (rotate-key is not supported). config.json
+	// takes precedence over the BIFROST_ENCRYPTION_SALT env var.
 	EncryptionSalt string `json:"encryption_salt,omitempty"`
 	// AllowPlaintextStorage explicitly opts in to storing sensitive rows in plaintext
-	// when no encryption_key is configured. Phase 6 / D9 inverts the previous default:
-	// without this flag, an empty encryption_key combined with any existing sensitive row
-	// causes the server to refuse to boot (and Encrypt() refuses to write anything).
-	// Set to true to permit plaintext storage for dev / single-node setups.
-	// Also readable from the BIFROST_ALLOW_PLAINTEXT_STORAGE env var.
+	// when no encryption_key is configured. Without this flag, an empty
+	// encryption_key causes the server to refuse to boot (and Encrypt() refuses to
+	// write anything). Set to true to permit plaintext storage for dev / single-node
+	// setups only. Precedence: BIFROST_ALLOW_PLAINTEXT_STORAGE env overrides
+	// config.json, which overrides the deny-by-default; unknown env values fail
+	// closed.
 	AllowPlaintextStorage bool `json:"allow_plaintext_storage,omitempty"`
 	// Deprecated: Use GovernanceConfig.AuthConfig instead
 	AuthConfig *configstore.AuthConfig `json:"auth_config,omitempty"`
@@ -5122,22 +5126,25 @@ func initFrameworkConfig(ctx context.Context, config *Config, configData *Config
 // initEncryption initializes encryption from config data or environment variables.
 // When configData.EncryptionKey is nil (no config file), falls through to env var check.
 //
-// Phase 6 / D9 also applies the allow_plaintext_storage policy: configData.AllowPlaintextStorage
-// (config.json) overrides the BIFROST_ALLOW_PLAINTEXT_STORAGE env var, which itself
-// overrides the process default of "deny plaintext". The resulting flag is pushed
-// into framework/encrypt via SetAllowPlaintextStorage before Init() runs so the
+// It also applies the allow_plaintext_storage policy. Actual precedence:
+// BIFROST_ALLOW_PLAINTEXT_STORAGE env > config.json's allow_plaintext_storage >
+// process default of "deny plaintext" (env values are true/false/1/0/yes/no/on/off;
+// unknown values fail closed). The resulting flag is pushed into
+// framework/encrypt via SetAllowPlaintextStorage before Init() runs so the
 // warning lines reflect the actual effective policy.
 //
-// G7/C-1: encryption_salt (config.json / BIFROST_ENCRYPTION_SALT) is also
-// pulled in here. Pass nil when the operator wants to keep the historical
-// DefaultSalt; pass a non-nil salt to derive a second AES key so new
-// ciphertext carries salt_version=1 and stays cryptographically isolated
-// per deployment. Existing rows (no header byte) keep decrypting via the
-// legacy-format fallback in Decrypt.
+// encryption_salt (config.json, with BIFROST_ENCRYPTION_SALT as fallback; config
+// wins on a tie) is pulled in here too. Pass nil to keep the historical
+// DefaultSalt; pass a non-nil salt to derive a second AES key so new ciphertext
+// carries salt_version=1 and stays cryptographically isolated per deployment.
+// Version-1 ciphertext is bound to that salt: changing encryption_salt later
+// makes existing version-1 rows unreadable (rotate-key is not supported). Legacy
+// rows written under DefaultSalt keep decrypting via the legacy-format fallback.
 func initEncryption(configData *ConfigData) error {
-	// Policy precedence: config.json > env > default (false). Reading the env
+	// Policy precedence: env > config.json > default (false). Reading the env
 	// unconditionally also catches the case where config.json omits the field
-	// but the operator flipped the env var for ops convenience.
+	// but the operator flipped the env var for ops convenience; an explicit env
+	// value overrides config.json in both directions.
 	allowPlaintext := configData.AllowPlaintextStorage
 	if envVal := strings.TrimSpace(os.Getenv("BIFROST_ALLOW_PLAINTEXT_STORAGE")); envVal != "" {
 		switch strings.ToLower(envVal) {
@@ -5146,9 +5153,9 @@ func initEncryption(configData *ConfigData) error {
 		case "0", "false", "no", "off":
 			allowPlaintext = false
 		default:
-			// Unknown values default to deny (D9 fail-closed) and warn so a
-			// typo'd env var doesn't silently disable encryption.
-			logger.Warn("BIFROST_ALLOW_PLAINTEXT_STORAGE=%q is not a recognised boolean; treating as deny (D9 default)", envVal)
+			// Unknown values default to deny (fail-closed) and warn so a typo'd
+			// env var doesn't silently disable encryption.
+			logger.Warn("BIFROST_ALLOW_PLAINTEXT_STORAGE=%q is not a recognised boolean; treating as deny (fail-closed default)", envVal)
 			allowPlaintext = false
 		}
 	}
@@ -5201,7 +5208,7 @@ func resolveEncryptionSalt(configData *ConfigData) ([]byte, error) {
 		return nil, fmt.Errorf("invalid encryption_salt: must be base64-encoded (got %q)", raw)
 	}
 	if len(decoded) < 16 {
-		return nil, fmt.Errorf("invalid encryption_salt: decoded length %d bytes; minimum is 16 bytes (256 bits) for Argon2id salt strength", len(decoded))
+		return nil, fmt.Errorf("invalid encryption_salt: decoded length %d bytes; minimum is 16 bytes (128 bits) for Argon2id salt strength, recommended 32 bytes", len(decoded))
 	}
 	return decoded, nil
 }
@@ -5227,11 +5234,12 @@ func resolveSetupToken(configData *ConfigData) string {
 // is enabled. Called during bootup after the encryption key is initialized and all
 // config data has been loaded.
 //
-// When encryption is disabled this is a no-op: the D9 decision (refuse to boot vs.
-// accept plaintext) is enforced separately by Config.EnforceEncryptionStartupPolicy,
-// which the server calls at the deployment boot boundary. Keeping the two apart means
-// config-parsing tests and the admin CLI — which legitimately run without a key — are
-// unaffected by the deployment policy.
+// When encryption is disabled this is a no-op: the startup policy decision
+// (refuse to boot vs. accept plaintext) is enforced separately by
+// Config.EnforceEncryptionStartupPolicy, which the server calls at the deployment
+// boot boundary. Keeping the two apart means config-parsing tests and the admin
+// CLI — which legitimately run without a key — are unaffected by the deployment
+// policy.
 func syncEncryption(ctx context.Context, config *Config) {
 	if !encrypt.IsEnabled() || config.ConfigStore == nil {
 		return
@@ -5241,14 +5249,17 @@ func syncEncryption(ctx context.Context, config *Config) {
 	}
 }
 
-// EnforceEncryptionStartupPolicy implements D9: a deployment must either provide an
-// encryption key or explicitly opt in to plaintext storage. When neither is true the
-// server refuses to boot — silently running with plaintext secrets is exactly the
-// failure mode D9 exists to prevent.
+// EnforceEncryptionStartupPolicy implements the startup encryption guard: a
+// deployment must either provide an encryption key or explicitly opt in to
+// plaintext storage. When neither is true the server refuses to boot — silently
+// running with plaintext secrets is exactly the failure mode this guard
+// prevents. The refusal condition is unchanged.
 //
-// The error is enriched with the per-table plaintext row counts (best effort) so the
-// operator can size the migration before configuring the key and running
-// `celer-route-admin admin re-encrypt`.
+// The error is enriched with the per-table plaintext row counts (best effort) so
+// the operator can size the migration; after configuring encryption_key a
+// restart migrates plaintext rows automatically, while
+// `celer-route-admin admin re-encrypt --dry-run` / `--confirm` cover count
+// verification and controlled/offline migration.
 //
 // Deliberately NOT part of LoadConfig: LoadConfig is also used by config-parsing
 // tests and callers that never serve traffic. Enforcing the policy there would couple

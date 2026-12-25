@@ -32,6 +32,8 @@ services:
       APP_DIR: /app/data
       APP_PORT: "8080"
       APP_HOST: 0.0.0.0
+      # Required: storage encryption key (see README / deployment docs).
+      BIFROST_ENCRYPTION_KEY: ${BIFROST_ENCRYPTION_KEY:?BIFROST_ENCRYPTION_KEY must be set}
     restart: unless-stopped
     networks:
       - celer-route-net

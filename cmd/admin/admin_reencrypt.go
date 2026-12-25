@@ -33,10 +33,10 @@ func runReencrypt(ctx context.Context, args []string) error {
 	fs.SetOutput(os.Stderr)
 	configPath := fs.String("config", "", "path to celer-route config.json (optional — defaults to <app-dir>/config.db)")
 	appDir := fs.String("app-dir", "", "application data directory (default: current directory, used when --config omitted)")
-	mode := fs.String("mode", "plaintext-to-encrypted", "migration mode: plaintext-to-encrypted (default) or rotate-key (reserved)")
+	mode := fs.String("mode", "plaintext-to-encrypted", "migration mode: plaintext-to-encrypted (default) or rotate-key (reserved, unsupported)")
 	batchSize := fs.Int("batch-size", 100, "rows per transaction (default 100)")
-	dryRun := fs.Bool("dry-run", false, "only report the row counts that WOULD be migrated; do not write anything")
-	confirm := fs.Bool("confirm", false, "required to perform a non-dry-run migration; without it the command exits with a reminder")
+	dryRun := fs.Bool("dry-run", false, "only report the row counts that WOULD be migrated; do not write anything (restarting with encryption_key also migrates plaintext rows automatically)")
+	confirm := fs.Bool("confirm", false, "required to perform a non-dry-run migration (for controlled/offline migration); without it the command exits with a reminder")
 	if err := fs.Parse(args); err != nil {
 		// flag already prints help; surface flag.ErrHelp as a no-op so the
 		// test layer can distinguish "user asked for help" from "real error".
@@ -75,15 +75,17 @@ func runReencrypt(ctx context.Context, args []string) error {
 		}
 	}
 	if !encrypt.IsEnabled() {
-		return fmt.Errorf("refusing to start: encryption is not enabled. Provide encryption_key in config.json (or BIFROST_ENCRYPTION_KEY), then re-run this command")
+		return fmt.Errorf("refusing to start: encryption is not enabled. Provide encryption_key in config.json (or BIFROST_ENCRYPTION_KEY), then re-run this command (or simply restart the server, which automatically migrates plaintext rows once the key is configured)")
 	}
 	fmt.Fprintf(os.Stderr, "Connecting to config store from %s\n", source)
 	fmt.Fprintf(os.Stderr, "  config_store: enabled=%t type=%s\n", cfg.Enabled, cfg.Type)
 
 	// WithSkipStartupEncryptionSync is essential here: the store constructor
-	// normally migrates plaintext rows as soon as a key is configured, which
-	// would make --dry-run a no-op and bypass the --confirm gate entirely.
-	// This command drives the migration itself.
+	// normally migrates plaintext rows as soon as a key is configured (which is
+	// what a normal server restart does), which would make --dry-run a no-op
+	// and bypass the --confirm gate entirely. This command exists for dry-run
+	// counting and controlled/offline migration, so it drives the migration
+	// itself.
 	store, err := configstore.NewConfigStore(ctx, cfg, logger, configstore.WithSkipStartupEncryptionSync())
 	if err != nil {
 		return fmt.Errorf("connect to config store: %w", err)
@@ -118,9 +120,10 @@ func runReencrypt(ctx context.Context, args []string) error {
 	}
 
 	// Refuse unsupported modes before doing any work — gives the operator
-	// a clean error instead of silently completing with no rows touched.
+	// a clean, actionable error instead of silently completing with no rows
+	// touched.
 	if configstore.ReencryptMode(opts.Mode) != configstore.ReencryptModePlaintextToEncrypted {
-		return fmt.Errorf("re-encrypt mode %q is not supported by this build", opts.Mode)
+		return fmt.Errorf("%w (requested mode: %q)", configstore.ErrReencryptModeUnsupported, opts.Mode)
 	}
 
 	fmt.Fprintf(os.Stderr, "Migrating plaintext rows to encrypted storage (mode=%s, batch-size=%d) ...\n", opts.Mode, opts.BatchSize)

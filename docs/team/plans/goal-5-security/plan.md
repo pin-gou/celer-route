@@ -311,22 +311,22 @@
 
 ### Phase 4：加密语义护栏、`re-encrypt` 文案对齐与部署文档（P1 · S2 + T1 + V2）
 
-- [ ] 4.1 **red before green**：先补/改失败测试：
+- [x] 4.1 **red before green**：先补/改失败测试：
   - `framework/configstore/encryption_test.go`：新增 salt 变更回归测试——用自定义 salt A（及固定 key）加密一行（版本字节应为 `salt_versionCustom`），随后以同一 key + 自定义 salt B 重新 `InitWithSalt`，断言解密旧行失败（不可读）且不静默返回乱码/空串；同时断言未带版本头的 legacy 行在配置自定义 salt 后仍可用 `DefaultSalt` 解密（既有行为回归）；更新 `TestEncryptionNotConfiguredError_Message` 断言（新引导文案含自动迁移/`--dry-run`/`--confirm`，不再含内部阶段代号，拒绝条件不变）。
   - `transports/celer-route-http/lib/config_test.go`：修正 `TestInitEncryption_PlaintextPolicyPrecedence` 的注释与断言矛盾（保留实际行为：env 覆盖 config.json，断言与注释一致）；补 `resolveEncryptionSalt` 长度不足错误文案测试断言「16 bytes (128 bits)」且不再出现「256 bits」；检查 `initEncryption` 注释与真实优先级一致。
   - `cmd/admin/admin_reencrypt_test.go`：更新 help/错误文案测试断言——帮助说明「配置 encryption_key 后重启会自动加密存量明文；`--dry-run` 用于核对计数、`--confirm` 用于离线/受控迁移」，移除不可执行的「Export a plaintext backup」旧步骤，保留 dry-run/confirm/unsupported rotate-key 断言。
-- [ ] 4.2 加密代码/错误文案与注释修正（不改行为/API）：
+- [x] 4.2 加密代码/错误文案与注释修正（不改行为/API）：
   - `framework/encrypt/encrypt.go`：清理 `Phase 6 / D9`、`Phase 7 / G7` 等内部阶段代号（注释/警告/错误），明确 `salt_version=1` 绑定当前自定义 salt、更换 salt 会使既有 `salt_version=1` 行不可解、`rotate-key` 暂不支持；不修改加密算法/格式/默认行为；
   - `framework/configstore/errors.go`：`EncryptionNotConfiguredError.Error()` 改为面向运营者的可执行引导：保持拒绝条件不变，说明配置 key（config.json 或 `BIFROST_ENCRYPTION_KEY`）或显式 `allow_plaintext_storage`；配置 key 后**重启服务会自动迁移明文行**，可用 `celer-route-admin admin re-encrypt --dry-run` 先核对计数、`--confirm` 用于离线/受控窗口迁移；保留分表计数与确定性排序；
   - `transports/celer-route-http/lib/config.go`：修正 salt 长度错误文案为 `minimum is 16 bytes (128 bits) ... recommended 32 bytes`（去掉 256 bits 错误）；修正 `initEncryption` 的优先级注释（明确 `allow_plaintext_storage` 当前 env 覆盖 config；`encryption_salt` config 优先于 env）；清理 D9/G7/Phase 代号；
   - `cmd/admin/main.go`（及 `cmd/admin/admin_reencrypt.go` 提示文案如需）：重写 `reencryptUsage` 升级流程与帮助，与真实行为一致（去掉明文备份不可能步骤；说明重启自动加密、dry-run 计数核对、`--confirm` 闸门用途、`rotate-key` reserved unsupported、salt 不可更换）；`ErrReencryptModeUnsupported` 返回信息清晰面向用户。
-- [ ] 4.3 **schema 唯一事实来源（schema → handlers/CLI → docs）**：修订 `transports/config.schema.json` 中既有三字段描述（字段名/类型/default/enum 不变）：
+- [x] 4.3 **schema 唯一事实来源（schema → handlers/CLI → docs）**：修订 `transports/config.schema.json` 中既有三字段描述（字段名/类型/default/enum 不变）：
   - `encryption_key`：去内部阶段代号；保留 `env.<VAR>`/`BIFROST_ENCRYPTION_KEY` 说明；说明未配置且 `allow_plaintext_storage=false` 拒绝启动；配置后重启会自动加密存量明文行，`admin re-encrypt --dry-run/--confirm` 用于受控/离线迁移；保留 `once set cannot be changed unless clean up database` 警告；
   - `encryption_salt`：去 `Phase 7 / G7 (C-1)`；base64、最小 16 bytes = 128 bits、推荐 32 bytes（`head -c 32 /dev/urandom | base64`）；明确**设置后不可更换**（更换会使既有 `salt_version=1` 密文不可解）；说明 config.json 优先于 `BIFROST_ENCRYPTION_SALT`；
   - `allow_plaintext_storage`：去 `Phase 6 / D9`；明确当前优先级 **`BIFROST_ALLOW_PLAINTEXT_STORAGE` env 覆盖 config.json**、默认 false；未配置 key 且 false 拒绝启动、true 明文存储并警告；生产应配置 key 并迁移；
   - 校验 JSON 语法有效；不新增/删除/改类型字段。
-- [ ] 4.4 部署文档补齐必配项（`website/docs/deployment/binary.mdx`、`sqlite.mdx`、`postgres.mdx`）：加入「存储加密（必读）」小节，给出最小 config.json 示例含 `encryption_key`（或 `BIFROST_ENCRYPTION_KEY`）、可选 `encryption_salt` 生成命令与不可更换警告、`allow_plaintext_storage` 仅本地开发/优先级说明；说明启动守卫失败时按提示配置 key、重启自动迁移与 `admin re-encrypt --dry-run/--confirm` 受控迁移流程、备份建议；同步示例配置（若有）避免新用户按文档启动直接失败。
-- [ ] 4.5 **provider-harness 豁免说明**：仅 framework/CLI/schema/docs 文案与测试，无 provider wire 改动。
+- [x] 4.4 部署文档补齐必配项（`website/docs/deployment/binary.mdx`、`sqlite.mdx`、`postgres.mdx`）：加入「存储加密（必读）」小节，给出最小 config.json 示例含 `encryption_key`（或 `BIFROST_ENCRYPTION_KEY`）、可选 `encryption_salt` 生成命令与不可更换警告、`allow_plaintext_storage` 仅本地开发/优先级说明；说明启动守卫失败时按提示配置 key、重启自动迁移与 `admin re-encrypt --dry-run/--confirm` 受控迁移流程、备份建议；同步示例配置（若有）避免新用户按文档启动直接失败。
+- [x] 4.5 **provider-harness 豁免说明**：仅 framework/CLI/schema/docs 文案与测试，无 provider wire 改动。
 
 **涉及文件**：
 - `framework/encrypt/encrypt.go`

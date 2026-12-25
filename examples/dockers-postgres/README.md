@@ -25,7 +25,7 @@ celer-route 使用 PostgreSQL 作为 `config_store` 和 `logs_store`，获得跨
 ## 启动
 
 ```bash
-# 1. 复制环境变量模板并按需修改
+# 1. 复制环境变量模板并按需修改（必须设置 BIFROST_ENCRYPTION_KEY）
 cp example.env .env
 
 # 2. 启动两个服务（后台运行）
@@ -107,6 +107,7 @@ celer-route **目前未提供自动的 SQLite → PostgreSQL 数据迁移工具*
 
 ```json
 {
+  "encryption_key": "env.BIFROST_ENCRYPTION_KEY",
   "config_store": {
     "type": "postgres",
     "config": {

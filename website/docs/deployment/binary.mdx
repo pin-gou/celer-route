@@ -53,9 +53,12 @@ chmod +x celer-route-http-linux-amd64
 
 ## 首次运行
 
-不配置任何东西也可以启动：celer-route 会自动探测常见环境变量（如 `OPENAI_API_KEY`），并默认把配置、日志写入当前目录。更规范的做法是指定数据目录：
+celer-route 会自动探测常见环境变量（如 `OPENAI_API_KEY`），并默认把配置、日志写入当前目录。更规范的做法是指定数据目录：
 
 ```bash
+# 存储加密必配：生成并妥善保存 encryption_key（丢失后加密数据不可恢复）
+export BIFROST_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+
 ./celer-route-http -host 0.0.0.0 -port 8080 -app-dir ~/celer-route-data
 ```
 
@@ -64,11 +67,59 @@ chmod +x celer-route-http-linux-amd64
 - `-port`：监听端口，默认 `8080`
 - `-version`：打印版本号后退出
 
-启动成功后访问 [`http://localhost:8080`](http://localhost:8080) 进入 Web 管理界面。
+启动成功后访问 [`http://localhost:8080`](http://localhost:8080) 进入 Web 管理界面。未配置 `encryption_key` 且未显式开启 `allow_plaintext_storage` 时，启动守卫会拒绝启动并给出提示，见下方 [存储加密（必读）](#存储加密必读)。
 
 ### 配置（可选）
 
 把 `config.json` 放到 `-app-dir` 指定的目录即可启用完整配置（SQLite / PostgreSQL 存储、插件开关、路由等）。配置示例见 [部署：SQLite](./sqlite)。
+
+## 存储加密（必读）
+
+celer-route 会对 config store 中的敏感列（提供商密钥、虚拟密钥、会话、OAuth 令牌等）做 AES-256-GCM 加密。**启用 config store 的部署必须提供 `encryption_key`**；否则启动守卫会拒绝启动，并在错误里打印存量明文行的分表计数与下一步指引（不会静默以明文运行）。
+
+### 最小配置
+
+`config.json`：
+
+```json
+{
+  "encryption_key": "env.BIFROST_ENCRYPTION_KEY",
+  "allow_plaintext_storage": false,
+  "config_store": {
+    "enabled": true,
+    "type": "sqlite",
+    "config": {
+      "path": "/app/data/config.db"
+    }
+  }
+}
+```
+
+或直接通过环境变量注入：
+
+```bash
+# encryption_key：任意字符串，Argon2id 派生 32 字节 AES-256 密钥；务必妥善保存
+export BIFROST_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+
+# 可选：为当前部署生成独立 salt（≥16 bytes = 128 bits，推荐 32 bytes）
+export BIFROST_ENCRYPTION_SALT="$(head -c 32 /dev/urandom | base64)"
+```
+
+- `encryption_key`：可写在 `config.json` 的 `encryption_key`（支持 `env.<VAR>` 引用），也可只设置 `BIFROST_ENCRYPTION_KEY`。**一旦设置不可更换**（更换需清库重建）。
+- `encryption_salt`：可选，base64 编码，最小 16 bytes（128 bits），推荐 32 bytes（`head -c 32 /dev/urandom | base64`）。`config.json` 的 `encryption_salt` 优先于 `BIFROST_ENCRYPTION_SALT`；未设置时沿用历史 `DefaultSalt`。**设置并写出 `salt_version=1` 密文后不可更换**：更换 salt 会让既有密文无法解密，当前版本也不提供 `rotate-key` 轮换工具。
+- `allow_plaintext_storage`：默认 `false`。**仅本地开发/试用**可显式设为 `true` 以接受明文存储并打印警告；当前优先级为 `BIFROST_ALLOW_PLAINTEXT_STORAGE` 环境变量覆盖 `config.json`（未知值按 `false` 处理）。生产环境不要开启。
+
+### 启动守卫失败与存量明文迁移
+
+1. **先备份数据库**（SQLite 用 `.backup`，PostgreSQL 用 `pg_dump`；仍含明文敏感数据的备份按机密保护）。
+2. 配置 `encryption_key`（及可选 `encryption_salt`）。
+3. **重启服务即自动迁移**：配置 key 后，启动/打开 config store 会自动把存量明文行批量加密，无需手工命令。
+4. 如需离线/受控窗口迁移或先核对计数，可运行 CLI（会跳过启动自动迁移、由命令自己驱动）：
+   ```bash
+   celer-route-admin admin re-encrypt --dry-run   # 只打印分表明文行数，不写库
+   celer-route-admin admin re-encrypt --confirm   # 在离线/受控窗口执行迁移
+   ```
+5. `rotate-key` 保持保留/不支持；管理界面「安全设置 → 存储加密」卡片只读展示当前加密姿态、是否配置自定义 salt 与残留明文行数。
 
 ## 注册为系统服务（Linux）
 

@@ -2,6 +2,7 @@ package configstore
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -1393,20 +1394,29 @@ func TestEncryptPlaintextOAuthTokens_EmptyRefreshToken(t *testing.T) {
 }
 
 // ============================================================================
-// Phase 6 / D9: re-encrypt command plumbing
+// re-encrypt / encryption policy plumbing
 // ============================================================================
 
-// TestEncryptionNotConfiguredError_Message pins the D9 error contract: it must
-// name both escape hatches (encryption_key / allow_plaintext_storage) and, when
-// counts are supplied, list the tables deterministically with the re-encrypt hint.
+// TestEncryptionNotConfiguredError_Message pins the startup-guard error
+// contract: it must name both escape hatches (encryption_key /
+// allow_plaintext_storage), explain that restarting after configuring the key
+// migrates plaintext rows automatically, and point at the controlled
+// --dry-run/--confirm CLI paths. The refusal condition itself is unchanged and
+// no internal phase codename may leak into operator-facing copy.
 func TestEncryptionNotConfiguredError_Message(t *testing.T) {
-	// No counts → the message still names both escape hatches.
+	// No counts → the message still names both escape hatches and the
+	// restart/CLI guidance.
 	base := (&EncryptionNotConfiguredError{}).Error()
 	assert.Contains(t, base, "encryption_key")
 	assert.Contains(t, base, "allow_plaintext_storage")
+	assert.Contains(t, base, "restart", "must explain that restarting auto-migrates plaintext rows")
+	assert.Contains(t, base, "re-encrypt --dry-run")
+	assert.Contains(t, base, "--confirm")
 	assert.NotContains(t, base, "plaintext sensitive rows")
+	assert.NotContains(t, base, "Phase 6")
+	assert.NotContains(t, base, "D9")
 
-	// With counts → deterministic, sorted table breakdown + re-encrypt hint.
+	// With counts → deterministic, sorted table breakdown + migration hint.
 	err := &EncryptionNotConfiguredError{Counts: PlaintextRowCounts{
 		"config_keys":        7,
 		"config_providers":   4,
@@ -1418,9 +1428,64 @@ func TestEncryptionNotConfiguredError_Message(t *testing.T) {
 	assert.Contains(t, msg, "config_mcp_clients=2")
 	assert.Contains(t, msg, "config_providers=4")
 	assert.Contains(t, msg, "celer-route-admin admin re-encrypt")
+	assert.Contains(t, msg, "--dry-run")
+	assert.Contains(t, msg, "--confirm")
+	assert.NotContains(t, msg, "Phase 6")
+	assert.NotContains(t, msg, "D9")
 	// Sorted order: config_keys < config_mcp_clients < config_providers.
 	assert.Less(t, strings.Index(msg, "config_keys=7"), strings.Index(msg, "config_mcp_clients=2"))
 	assert.Less(t, strings.Index(msg, "config_mcp_clients=2"), strings.Index(msg, "config_providers=4"))
+}
+
+// TestCustomSaltChange_MakesSaltVersion1RowsUnreadable pins the salt-change
+// semantics guard: rows written under a custom salt carry salt_version=1 and
+// are bound to that salt. Re-initialising with the same key but a different
+// salt must make those rows fail loudly (never silently return garbage/empty),
+// while rows in the pre-salt legacy format (no version header, DefaultSalt)
+// keep decrypting via the legacy key.
+func TestCustomSaltChange_MakesSaltVersion1RowsUnreadable(t *testing.T) {
+	log := bifrost.NewDefaultLogger(schemas.LogLevelWarn)
+	defer encrypt.Init(testEncryptionKey, bifrost.NewDefaultLogger(schemas.LogLevelInfo))
+
+	saltA := make([]byte, 32)
+	saltB := make([]byte, 32)
+	for i := range saltA {
+		saltA[i] = byte(i + 1)
+		saltB[i] = byte(0x80 + i)
+	}
+
+	// Build a genuine pre-salt legacy row: no version header, DefaultSalt only.
+	encrypt.Init(testEncryptionKey, log)
+	versionedLegacy, err := encrypt.Encrypt("legacy-plain-secret")
+	require.NoError(t, err)
+	rawLegacy, err := base64.StdEncoding.DecodeString(versionedLegacy)
+	require.NoError(t, err)
+	require.Greater(t, len(rawLegacy), 1)
+	require.Equal(t, byte(0), rawLegacy[0], "legacy Init writes salt_version=0")
+	legacyNoHeader := base64.StdEncoding.EncodeToString(rawLegacy[1:])
+
+	// Custom salt A: new writes carry salt_version=1 and round-trip.
+	encrypt.InitWithSalt(testEncryptionKey, saltA, log)
+	rowA, err := encrypt.Encrypt("custom-salt-A-secret")
+	require.NoError(t, err)
+	rawA, err := base64.StdEncoding.DecodeString(rowA)
+	require.NoError(t, err)
+	require.Greater(t, len(rawA), 1)
+	assert.Equal(t, byte(1), rawA[0], "custom-salt ciphertext must carry salt_version=1")
+	got, err := encrypt.Decrypt(rowA)
+	require.NoError(t, err)
+	assert.Equal(t, "custom-salt-A-secret", got)
+
+	// Same key, custom salt B: salt_version=1 rows from salt A are unreadable.
+	encrypt.InitWithSalt(testEncryptionKey, saltB, log)
+	got, err = encrypt.Decrypt(rowA)
+	require.Error(t, err, "changing encryption_salt must make existing salt_version=1 rows unreadable")
+	assert.Empty(t, got, "a failed decrypt must not return garbled or partial plaintext")
+
+	// The no-header legacy row still decrypts via DefaultSalt.
+	legacyPlain, err := encrypt.Decrypt(legacyNoHeader)
+	require.NoError(t, err, "legacy rows without version header must stay readable after configuring a custom salt")
+	assert.Equal(t, "legacy-plain-secret", legacyPlain)
 }
 
 // TestCountPlaintextRows_TableBreakdown confirms per-table counts reflect the

@@ -54,7 +54,7 @@ ships a turnkey celer-route + PostgreSQL orchestration example:
 ```bash
 cd examples/dockers-postgres
 cp example.env .env
-# Edit .env to set POSTGRES_PASSWORD etc.
+# Edit .env to set POSTGRES_PASSWORD and BIFROST_ENCRYPTION_KEY etc.
 
 docker compose up -d
 ```
@@ -81,6 +81,8 @@ A complete `config.json`:
 
 ```json
 {
+  "encryption_key": "env.BIFROST_ENCRYPTION_KEY",
+  "allow_plaintext_storage": false,
   "config_store": {
     "enabled": true,
     "type": "postgres",
@@ -121,6 +123,62 @@ We recommend running `config_store` and `logs_store` against different databases
 (or even different PostgreSQL instances) so they can be backed up, permissioned,
 and scaled independently.
 :::
+
+## Storage encryption (required)
+
+celer-route encrypts sensitive config-store columns (provider keys, virtual keys,
+sessions, OAuth tokens, etc.) with AES-256-GCM. **Any deployment with a config store
+must provide `encryption_key`** — otherwise the startup guard refuses to start and
+prints a per-table plaintext row breakdown plus next steps (it never silently runs in
+plaintext mode).
+
+Minimal `config.json` addition:
+
+```json
+{
+  "encryption_key": "env.BIFROST_ENCRYPTION_KEY",
+  "allow_plaintext_storage": false
+}
+```
+
+Or configure via environment only:
+
+```bash
+# encryption_key: any string; Argon2id derives a 32-byte AES-256 key; store it safely
+export BIFROST_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+
+# Optional: per-deployment salt (>= 16 bytes = 128 bits; 32 bytes recommended)
+export BIFROST_ENCRYPTION_SALT="$(head -c 32 /dev/urandom | base64)"
+```
+
+- `encryption_key`: can live in `config.json` (with `env.<VAR>` support) or only in
+  `BIFROST_ENCRYPTION_KEY`. **Once set it cannot be changed** (changing it requires cleaning
+  up/rebuilding the database).
+- `encryption_salt`: optional base64 string, minimum 16 bytes (128 bits), 32 bytes
+  recommended. `config.json`'s `encryption_salt` takes precedence over
+  `BIFROST_ENCRYPTION_SALT`; when unset the historical `DefaultSalt` is reused. **It cannot
+  be changed once `salt_version=1` rows are written**: changing it makes existing
+  ciphertext unreadable, and no `rotate-key` tool is provided in this build.
+- `allow_plaintext_storage`: defaults to `false`. Set to `true` **only for local
+  development/trial** to explicitly accept plaintext storage (a warning is logged); the
+  `BIFROST_ALLOW_PLAINTEXT_STORAGE` env var currently overrides `config.json` (unknown
+  values are treated as `false`). Never enable it in production.
+
+**Startup-guard failure / migrating existing plaintext rows**:
+
+1. **Back up the database first** (`pg_dump`; treat backups that still contain plaintext
+   secrets as confidential).
+2. Configure `encryption_key` (and optional `encryption_salt`).
+3. **Restarting migrates automatically**: with a key configured, opening the config store
+   batch-encrypts existing plaintext rows at startup — no manual command required.
+4. For an offline/controlled migration window or to verify counts first, use the CLI
+   (it skips the startup auto-migration and drives the migration itself):
+   ```bash
+   celer-route-admin admin re-encrypt --dry-run   # print per-table counts, write nothing
+   celer-route-admin admin re-encrypt --confirm   # migrate offline / in a controlled window
+   ```
+5. The admin UI's "Storage Encryption" card (Security settings) shows the current posture,
+   whether a custom salt is configured, and remaining plaintext rows (read-only).
 
 ## Networking & connectivity
 

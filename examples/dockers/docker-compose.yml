@@ -10,6 +10,8 @@ services:
       - APP_PORT=8080
       - APP_HOST=0.0.0.0
       - LOG_LEVEL=info
+      # Required: storage encryption key (see README / deployment docs).
+      - BIFROST_ENCRYPTION_KEY=${BIFROST_ENCRYPTION_KEY:?BIFROST_ENCRYPTION_KEY must be set}
       # To enable dashboard password protection without first configuring
       # BIFROST_SETUP_TOKEN / setup_token, run the bundled CLI against
       # the running container after the first start:

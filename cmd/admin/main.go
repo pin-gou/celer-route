@@ -24,7 +24,7 @@ const usage = `celer-route-admin — direct admin account management for celer-r
 
 Subcommands:
   reset       Create the initial admin account or reset the password of an existing one.
-  re-encrypt  Migrate plaintext rows in the config store to encrypted storage (Phase 6 / D9).
+  re-encrypt  Migrate plaintext rows in the config store to encrypted storage.
 
 Examples:
   celer-route-admin admin reset --config /path/to/config.json
@@ -80,7 +80,7 @@ const adminUsage = `celer-route-admin admin — manage admin accounts and storag
 
 Subcommands:
   reset       Create the initial admin account or reset the password of an existing one.
-  re-encrypt  Migrate plaintext rows to encrypted storage (Phase 6 / D9).
+  re-encrypt  Migrate plaintext rows to encrypted storage.
 
 See:
   celer-route-admin admin reset --help
@@ -102,7 +102,7 @@ func runAdminReencryptMain(ctx context.Context, args []string) int {
 }
 
 const reencryptUsage = `celer-route-admin admin re-encrypt — migrate plaintext rows in the config
-store to encrypted storage (Phase 6 / D9).
+store to encrypted storage.
 
 Usage:
   celer-route-admin admin re-encrypt [flags]
@@ -115,25 +115,41 @@ Flags:
   --mode MODE          Migration mode:
                          plaintext-to-encrypted  (default) — encrypt rows whose
                                                   encryption_status is plain_text.
-                         rotate-key               (reserved) — re-encrypt already-
-                                                  encrypted rows under a new key.
-                       Today's build supports plaintext-to-encrypted only;
-                       rotate-key returns ErrReencryptModeUnsupported.
+                         rotate-key               (reserved) — re-key already-
+                                                  encrypted rows. Not supported in
+                                                  this build; returns an error.
+                       encryption_key cannot be rotated in place (changing it
+                       requires cleaning up the database), and encryption_salt
+                       cannot be changed once rows are written under it —
+                       salt_version=1 ciphertext is bound to the current salt,
+                       so changing encryption_salt makes those rows unreadable.
   --batch-size N       Rows per transaction (default 100). Larger batches are
                        faster but hold a transaction open longer.
   --dry-run            Only print the row counts that WOULD be migrated; do not
                        write anything. Safe to run any time.
   --confirm            Required to perform a non-dry-run migration. Without it
                        the command exits with a reminder rather than touching
-                       the database. There is no other way to apply the change.
+                       the database. Use it for a controlled/offline migration
+                       (e.g. in a maintenance window or before starting the
+                       server).
 
-Typical D9 upgrade flow:
-  1. Set allow_plaintext_storage=true in config.json (or BIFROST_ALLOW_PLAINTEXT_STORAGE=true).
-  2. Export a plaintext backup of every config_key and VK value to an external vault.
-  3. Remove the opt-in, set encryption_key (or BIFROST_ENCRYPTION_KEY).
-  4. celer-route-admin admin re-encrypt --dry-run    # sanity-check the row counts.
-  5. celer-route-admin admin re-encrypt --confirm    # apply the migration.
-  6. Restart the server; the startup guard no longer complains.
+How migration normally happens:
+  When encryption_key is configured, restarting the server automatically
+  encrypts existing plaintext rows at startup. This command is for checking the
+  row counts (--dry-run) and for driving the same migration offline/in a
+  controlled window (--confirm) with startup sync skipped.
+
+Upgrade flow:
+  1. Set encryption_key in config.json (or BIFROST_ENCRYPTION_KEY). Optionally
+     set encryption_salt (base64, at least 16 bytes / 128 bits; 32 bytes
+     recommended) — note that encryption_salt cannot be changed later once rows
+     are written under it.
+  2. Back up the config database before migrating (plaintext or encrypted).
+  3. Either restart the server (startup automatically encrypts plaintext rows),
+     or run the migration explicitly:
+       celer-route-admin admin re-encrypt --dry-run   # review per-table counts
+       celer-route-admin admin re-encrypt --confirm   # apply offline/controlled
+  4. Start the server; with encryption_key configured the startup guard passes.
 
 Examples:
   celer-route-admin admin re-encrypt --app-dir /app/data --dry-run

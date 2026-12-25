@@ -21505,9 +21505,10 @@ func TestEnforceEncryptionStartupPolicy_EnrichesWithRowCounts(t *testing.T) {
 	assert.Contains(t, err.Error(), "celer-route-admin admin re-encrypt")
 }
 
-// TestInitEncryption_PlaintextPolicyPrecedence pins precedence: config.json
-// overrides the env var, which overrides the deny-by-default. Unknown env values
-// fail closed.
+// TestInitEncryption_PlaintextPolicyPrecedence pins the actual precedence:
+// the BIFROST_ALLOW_PLAINTEXT_STORAGE env var overrides config.json, which in
+// turn overrides the deny-by-default. Unknown env values fail closed. (The
+// implementation intentionally keeps env > config; it is not config > env.)
 func TestInitEncryption_PlaintextPolicyPrecedence(t *testing.T) {
 	initTestLogger()
 	t.Cleanup(func() { encrypt.SetAllowPlaintextStorage(false) })
@@ -21521,6 +21522,11 @@ func TestInitEncryption_PlaintextPolicyPrecedence(t *testing.T) {
 	t.Setenv("BIFROST_ALLOW_PLAINTEXT_STORAGE", "true")
 	require.NoError(t, initEncryption(&ConfigData{}))
 	assert.True(t, encrypt.AllowPlaintextStorage(), "env true must enable plaintext")
+
+	// unset env, config true → config applies (true)
+	t.Setenv("BIFROST_ALLOW_PLAINTEXT_STORAGE", "")
+	require.NoError(t, initEncryption(&ConfigData{AllowPlaintextStorage: true}))
+	assert.True(t, encrypt.AllowPlaintextStorage(), "config true must apply when the env var is unset")
 
 	// unset env, config false → deny
 	t.Setenv("BIFROST_ALLOW_PLAINTEXT_STORAGE", "")
@@ -21609,7 +21615,7 @@ func TestInitEncryption_EnvSaltPrecedence(t *testing.T) {
 		assert.NotNil(t, state.CustomKey, "env salt must populate the custom key")
 	})
 
-	// Too-short env salt fails boot.
+	// Too-short env salt fails boot with the corrected 128-bit guidance.
 	t.Run("short env salt errors", func(t *testing.T) {
 		short := make([]byte, 8) // < 16 bytes minimum
 		t.Setenv("BIFROST_ENCRYPTION_SALT", base64.StdEncoding.EncodeToString(short))
@@ -21617,8 +21623,23 @@ func TestInitEncryption_EnvSaltPrecedence(t *testing.T) {
 			EncryptionKey: schemas.NewSecretVar(passphrase),
 		})
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "minimum is 16 bytes")
+		assert.Contains(t, err.Error(), "minimum is 16 bytes (128 bits)")
+		assert.Contains(t, err.Error(), "recommended 32 bytes")
+		assert.NotContains(t, err.Error(), "256 bits")
 	})
+}
+
+// TestResolveEncryptionSalt_ShortErrorMentions128Bits pins the corrected bit
+// length in the operator-facing validation error: 16 bytes is 128 bits, not
+// the 256 bits the old copy claimed.
+func TestResolveEncryptionSalt_ShortErrorMentions128Bits(t *testing.T) {
+	t.Setenv("BIFROST_ENCRYPTION_SALT", "")
+	short := base64.StdEncoding.EncodeToString(make([]byte, 16)[:8])
+	_, err := resolveEncryptionSalt(&ConfigData{EncryptionSalt: short})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "minimum is 16 bytes (128 bits)")
+	assert.Contains(t, err.Error(), "recommended 32 bytes")
+	assert.NotContains(t, err.Error(), "256 bits")
 }
 
 // TestInitEncryption_LegacyRowRoundTrip verifies the backward-compat

@@ -21,6 +21,9 @@
 ## 启动
 
 ```bash
+# 存储加密密钥必填：生成并妥善保存（丢失后加密数据不可恢复）
+export BIFROST_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+
 # 拉取最新镜像并启动（后台运行）
 docker compose up -d
 
@@ -118,6 +121,7 @@ docker compose exec celer-route sh
 
 ```json
 {
+  "encryption_key": "env.BIFROST_ENCRYPTION_KEY",
   "config_store": {
     "enabled": true,
     "type": "sqlite",

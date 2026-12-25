@@ -58,9 +58,9 @@ var (
 )
 
 // allowPlaintextStorage records whether the operator has explicitly opted in
-// to storing sensitive columns in plaintext. Phase 6 / D9 changes the default
-// behaviour so that unset-opt-in + unset-key is rejected at startup; the policy
-// is a process-global atomic so callers can read it lock-free from hot paths.
+// to storing sensitive columns in plaintext. The default behaviour rejects
+// unset-opt-in + unset-key at startup; the policy is a process-global atomic so
+// callers can read it lock-free from hot paths.
 //
 // The default is false (deny plaintext). Call SetAllowPlaintextStorage(true)
 // from the configuration loader after parsing config.json / BIFROST_ALLOW_PLAINTEXT_STORAGE.
@@ -74,7 +74,7 @@ var ErrEncryptionKeyNotInitialized = errors.New("encryption key is not initializ
 
 // ErrPlaintextWriteForbidden is returned by Encrypt when a write is attempted
 // while the encryption key is unset AND the operator has not opted in to
-// plaintext storage (the D9 default). Callers must surface this to the
+// plaintext storage (the fail-closed default). Callers must surface this to the
 // operator as a configuration error rather than swallowing it.
 var ErrPlaintextWriteForbidden = errors.New("plaintext storage is not allowed: set encryption_key in config.json (or BIFROST_ENCRYPTION_KEY) or set BIFROST_ALLOW_PLAINTEXT_STORAGE=true to explicitly opt in")
 
@@ -87,7 +87,7 @@ func SetAllowPlaintextStorage(allowed bool) {
 
 // AllowPlaintextStorage reports whether the operator has explicitly opted in
 // to storing sensitive columns as plaintext when no encryption key is set.
-// D9 makes this opt-in (default false).
+// This is opt-in and defaults to false.
 func AllowPlaintextStorage() bool {
 	return allowPlaintextStorage.Load()
 }
@@ -110,8 +110,14 @@ func Init(key string, _logger schemas.Logger) {
 // historical DefaultSalt behaviour (this is what Init does); pass a non-nil
 // salt to derive a second key under saltVersionCustom (1) so the same
 // passphrase produces different ciphertext per deployment. Decrypt
-// dispatches by the leading byte of the encoded ciphertext, so both
-// versions coexist in one database.
+// dispatches by the leading byte of the encoded ciphertext, so version-0
+// (DefaultSalt) and version-1 (current custom salt) rows coexist in one
+// database.
+//
+// Warning: salt_version=1 ciphertext is bound to the custom salt passed here.
+// Changing encryption_salt on an existing database makes existing
+// salt_version=1 rows unreadable, and there is no rotate-key/salt-rotation
+// tool in this build.
 //
 // A passphrase shorter than 16 bytes always logs a warning regardless of
 // the salt variant — Argon2id does not compensate for low-entropy input.
@@ -120,12 +126,12 @@ func InitWithSalt(key string, customSalt []byte, _logger schemas.Logger) {
 	if key == "" {
 		encryptionStatePtr.Store(nil)
 		if !AllowPlaintextStorage() {
-			// D9 fail-closed: log loudly so a misconfigured boot leaves a trace
-			// in the journal; the server's startup guard converts this into a
-			// hard exit once it sees an existing sensitive row.
+			// Fail-closed: log loudly so a misconfigured boot leaves a trace in
+			// the journal; the server's startup guard converts this into a hard
+			// exit.
 			logger.Warn("encryption key is not set and BIFROST_ALLOW_PLAINTEXT_STORAGE=false; sensitive rows will be rejected until encryption_key is provided or plaintext storage is explicitly opted in")
 		} else {
-			logger.Warn("encryption key is not set and BIFROST_ALLOW_PLAINTEXT_STORAGE=true; sensitive rows will be stored in plaintext. To switch to encrypted storage: provide encryption_key (or BIFROST_ENCRYPTION_KEY), restart, and run 'celer-route-admin re-encrypt' to migrate existing rows.")
+			logger.Warn("encryption key is not set and BIFROST_ALLOW_PLAINTEXT_STORAGE=true; sensitive rows will be stored in plaintext. To switch to encrypted storage: provide encryption_key (or BIFROST_ENCRYPTION_KEY) and restart — startup automatically encrypts existing plaintext rows. You can pre-check counts with 'celer-route-admin admin re-encrypt --dry-run' and use '--confirm' for a controlled/offline migration.")
 		}
 		return
 	}
@@ -142,9 +148,11 @@ func InitWithSalt(key string, customSalt []byte, _logger schemas.Logger) {
 	// rotation step — see 04-security-enhancements/encryption-hardening.md.
 	state.legacyKey = argon2.IDKey([]byte(key), []byte(DefaultSalt), 1, 64*1024, 4, 32)
 
-	// When the operator supplies a salt, derive a second key under it so
-	// rows written from this point on carry salt_version=1 and stay
-	// cryptographically isolated across deployments.
+	// When the operator supplies a salt, derive a second key under it so rows
+	// written from this point on carry salt_version=1 and stay cryptographically
+	// isolated across deployments. Those rows are tied to this exact salt —
+	// changing encryption_salt later makes them unreadable; rotate-key is not
+	// supported in this build.
 	if len(customSalt) > 0 {
 		state.customKey = argon2.IDKey([]byte(key), customSalt, 1, 64*1024, 4, 32)
 	}
@@ -178,7 +186,7 @@ func Hash(password string) (string, error) {
 // salt_version byte so Decrypt can pick the right derived key when both
 // a legacy and a custom-salt key are loaded (see InitWithSalt).
 //
-// When the encryption key is unset, behaviour is governed by D9:
+// When the encryption key is unset, behaviour is fail-closed by default:
 //   - Plaintext opt-in (SetAllowPlaintextStorage(true)): the plaintext is returned
 //     unchanged so existing dev/test setups keep working.
 //   - Default (opt-out): ErrPlaintextWriteForbidden is returned so callers can
@@ -197,10 +205,12 @@ func Encrypt(plaintext string) (string, error) {
 		return plaintext, nil
 	}
 
-	// Prefer the custom-salt key when both are derived: new writes should
-	// land under salt_version=1 so a future rotate-salt command has a
-	// distinct target set. When no custom salt was configured, fall back
-	// to the legacy key (salt_version=0).
+	// Prefer the custom-salt key when both are derived: new writes land under
+	// salt_version=1 so they are cryptographically isolated per deployment.
+	// These rows are bound to the current custom salt (changing encryption_salt
+	// makes them unreadable; rotate-key is not supported in this build). When
+	// no custom salt was configured, fall back to the legacy key
+	// (salt_version=0).
 	key := state.customKey
 	version := saltVersionCustom
 	if key == nil {
@@ -294,18 +304,21 @@ func HashSHA256(value string) string {
 //
 //  1. New format — leading byte is a salt_version tag (0 = legacy key,
 //     1 = custom-salt key). Written by every Encrypt call after the salt
-//     was made configurable; both versions coexist in one database when
-//     a deployment transitioned through a salt change.
+//     was made configurable; version-0 and version-1 rows coexist in one
+//     database after moving from DefaultSalt to a custom salt. Version-1 rows
+//     are bound to the current custom salt: changing encryption_salt makes
+//     existing version-1 rows unreadable.
 //  2. Legacy format — no version header; the payload is just (nonce ||
 //     ciphertext) under the legacy key. Written by every build prior to
-//     salt configurability. We auto-detect by trying the new format
-//     first and falling back to the legacy format on a GCM auth failure
-//     (the only failure mode where two attempts are not ambiguous).
+//     salt configurability. We auto-detect by trying the new format first and
+//     falling back to the legacy format when the first byte is neither a known
+//     version nor authenticates as versioned data (a legacy nonce's first byte
+//     is random, so unknown leading bytes are not treated as hard errors).
 //
 // When the encryption key is unset, Decrypt returns the input unchanged
 // (treating it as plaintext) only when the operator has explicitly opted in
-// to plaintext storage. With D9's default opt-out, the key being unset while
-// there is a non-empty ciphertext is a configuration error.
+// to plaintext storage. With the fail-closed default, the key being unset
+// while there is a non-empty ciphertext is a configuration error.
 //
 // Empty input always returns "".
 func Decrypt(ciphertext string) (string, error) {
@@ -325,10 +338,11 @@ func Decrypt(ciphertext string) (string, error) {
 		return "", fmt.Errorf("failed to decode base64: %w", err)
 	}
 
-	// Try the new (versioned) format first. It fails loudly when the
-	// leading byte is a known-but-unloadable version (e.g. version=1
-	// without a configured salt) so the operator can fix the deployment
-	// instead of silently reading garbled data.
+	// Try the new (versioned) format first. It fails loudly only when the
+	// leading byte is a known-but-unloadable version (e.g. version=1 without
+	// a configured salt) so the operator can fix the deployment instead of
+	// silently reading garbled data. Unknown bytes are treated as soft failures
+	// because a pre-salt legacy ciphertext starts with a random nonce byte.
 	if plaintext, derr := decryptVersioned(data, state); derr == nil {
 		return plaintext, nil
 	} else if isUnsupportedVersionError(derr) {
@@ -344,8 +358,9 @@ func Decrypt(ciphertext string) (string, error) {
 }
 
 // decryptVersioned handles the salt_version-headered ciphertext format.
-// Returns a non-nil err on every GCM failure; the caller decides whether
-// to fall back to the legacy format.
+// Returns a non-nil err on every GCM failure or unknown version byte; the
+// caller decides whether to fall back to the legacy format (soft failures) or
+// surface a known-but-unloadable version hard (unsupportedVersionError).
 func decryptVersioned(data []byte, state *encryptionState) (string, error) {
 	aesGCM, err := newGCM(state)
 	if err != nil {
@@ -366,7 +381,10 @@ func decryptVersioned(data []byte, state *encryptionState) (string, error) {
 			return "", &unsupportedVersionError{v: version, reason: "no custom encryption_salt configured"}
 		}
 	default:
-		return "", &unsupportedVersionError{v: version, reason: "unknown salt_version byte"}
+		// Soft failure: this may be a pre-salt legacy ciphertext whose first
+		// nonce byte happens to look like a version tag. Let Decrypt fall back
+		// to decryptLegacy; if that also fails the caller still gets an error.
+		return "", fmt.Errorf("unknown salt_version byte %d", version)
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -419,9 +437,10 @@ func newGCM(state *encryptionState) (cipher.AEAD, error) {
 }
 
 // unsupportedVersionError signals "the version byte was recognised as a
-// hard deployment error, do not fall back to the legacy format". A GCM
-// auth failure, by contrast, is a soft "maybe it was actually legacy
-// data" signal that the caller should retry as legacy.
+// hard deployment error, do not fall back to the legacy format" — currently
+// version=1 when no custom encryption_salt is configured. A GCM auth failure
+// or an unknown leading byte, by contrast, is a soft "maybe it was actually
+// legacy data" signal that the caller should retry as legacy.
 type unsupportedVersionError struct {
 	v      byte
 	reason string
