@@ -11,10 +11,12 @@ import {
 	eventLabel,
 	formatDuration,
 	formatMetricValue,
+	localizedEventMessage,
 	recoveryState,
 	recoveryVariant,
 	scopeDisplayName,
 } from "../../../views/alertFormat";
+import { localizeAlertError } from "../../../views/alertMessages";
 import { EventDeliveryResults } from "../../views/eventDeliveryResults";
 
 export default function AlertEventDetailView() {
@@ -33,10 +35,14 @@ export default function AlertEventDetailView() {
 	}
 
 	if (isError || !event) {
+		const rawError = getErrorMessage(error);
+		const notFound = !error || /not found|404/i.test(rawError);
 		return (
 			<div className="mx-auto max-w-3xl space-y-4 p-8" data-testid="alert-event-detail-error">
-				<h1 className="text-foreground text-xl font-semibold">{t("eventDetail_notFound")}</h1>
-				<p className="text-muted-foreground text-sm">{getErrorMessage(error) || t("eventDetail_loadFailed")}</p>
+				<h1 className="text-foreground text-xl font-semibold">{notFound ? t("eventDetail_notFound") : t("eventDetail_loadFailed")}</h1>
+				<p className="text-muted-foreground text-sm" title={rawError}>
+					{rawError ? (notFound ? t("eventDetail_notFound") : localizeAlertError(rawError, t)) : t("eventDetail_loadFailed")}
+				</p>
 				<div className="flex items-center gap-2">
 					<Button variant="outline" size="sm" onClick={() => refetch()} data-testid="alert-event-detail-retry">
 						{t("events_retry")}
@@ -53,6 +59,8 @@ export default function AlertEventDetailView() {
 
 	const state = recoveryState(event);
 	const metric = event.metric;
+	const localizedMessage = localizedEventMessage(event, t);
+	const rawMessage = event.message?.trim() ?? "";
 
 	return (
 		<div className="mx-auto max-w-4xl space-y-6 p-6" data-testid="alert-event-detail">
@@ -136,10 +144,18 @@ export default function AlertEventDetailView() {
 				<CardHeader>
 					<CardTitle className="text-base">{t("eventDetail_message")}</CardTitle>
 				</CardHeader>
-				<CardContent>
+				<CardContent className="space-y-2">
 					<p className="text-sm break-words" data-testid="alert-event-detail-message">
-						{event.message || "—"}
+						{localizedMessage}
 					</p>
+					{rawMessage && rawMessage !== localizedMessage && (
+						<div className="text-muted-foreground text-xs">
+							<span>{t("eventDetail_rawMessage")}: </span>
+							<span className="font-mono break-words" data-testid="alert-event-detail-raw-message" title={rawMessage}>
+								{rawMessage}
+							</span>
+						</div>
+					)}
 				</CardContent>
 			</Card>
 

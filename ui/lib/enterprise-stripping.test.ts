@@ -7,11 +7,13 @@ const WORKSPACE = path.resolve(UI_ROOT, "app/workspace");
 const SIDEBAR_PATH = path.resolve(UI_ROOT, "components/sidebar.tsx");
 const FALLBACK_DIR = path.resolve(UI_ROOT, "app/_fallbacks/enterprise");
 
+// Workspace routes that belong to the enterprise-only surface and must stay
+// stripped from the OSS build. `alerting` is intentionally absent: it is a
+// real OSS workspace feature (rules + event center) and must be retained.
 const ENTERPRISE_WORKSPACE_DIRS = [
 	"rbac",
 	"scim",
 	"audit-logs",
-	"alerting",
 	"cluster",
 	"guardrails",
 	"circuit-breaker",
@@ -21,6 +23,8 @@ const ENTERPRISE_WORKSPACE_DIRS = [
 	"business-units",
 	"user-rankings",
 ];
+
+const RETAINED_OSS_WORKSPACE_PAGES = ["alerting/page.tsx", "alerting/events/page.tsx", "alerting/$ruleId/page.tsx"];
 
 /**
  * Recursively collect all .ts and .tsx files under a root directory,
@@ -83,6 +87,11 @@ describe("21.3 — enterprise workspace routes removed", () => {
 		const existingDirs = ENTERPRISE_WORKSPACE_DIRS.filter((d) => existsSync(path.join(WORKSPACE, d))).map((d) => `ui/app/workspace/${d}`);
 
 		expect(existingDirs, `Enterprise workspace dirs still exist:\n  ${existingDirs.join("\n  ")}`).toEqual([]);
+	});
+
+	test("alerting OSS workspace pages are retained", () => {
+		const missing = RETAINED_OSS_WORKSPACE_PAGES.filter((p) => !existsSync(path.join(WORKSPACE, p)));
+		expect(missing, `Alerting OSS workspace pages missing:\n  ${missing.join("\n  ")}`).toEqual([]);
 	});
 });
 

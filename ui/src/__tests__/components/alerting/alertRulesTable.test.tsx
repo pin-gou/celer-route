@@ -178,6 +178,7 @@ describe("AlertRulesTable (Phase 8)", () => {
 
 		expect(screen.getByTestId("alerting-tabs")).toBeTruthy();
 		expect(screen.getByTestId("alerting-tab-events").getAttribute("href")).toBe("/workspace/alerting/events");
+		expect(screen.getByTestId("alerting-timezone-note").textContent).toBe("timezoneNote");
 
 		const firedRow = screen.getByTestId("alerting-row-rule-1");
 		expect(firedRow.textContent).toContain("Team Alpha");
@@ -213,6 +214,26 @@ describe("AlertRulesTable (Phase 8)", () => {
 			channels: [{ type: "webhook", webhook_id: "wh-1" }],
 		});
 		expect(mocks.toastSuccess).toHaveBeenCalledWith("ruleDisabled");
+	});
+
+	it("shows a localized retryable error instead of an empty table when the list query fails", () => {
+		const refetch = vi.fn();
+		mocks.rulesResult = {
+			data: undefined,
+			isLoading: false,
+			isFetching: false,
+			error: new Error("Failed to list alert rules: db down"),
+			refetch,
+		};
+		render(<AlertRulesTable />);
+
+		const errorRow = screen.getByTestId("alerting-error");
+		expect(errorRow.textContent).toContain("error_requestFailed");
+		expect(errorRow.textContent).not.toContain("db down");
+		expect(errorRow.getAttribute("title")).toContain("Failed to list alert rules");
+		expect(screen.queryByText("empty")).toBeNull();
+		fireEvent.click(screen.getByTestId("alerting-error-retry"));
+		expect(refetch).toHaveBeenCalled();
 	});
 
 	it("reads scope_type/scope_id/search/status/offset from nuqs and clears scope_id", () => {

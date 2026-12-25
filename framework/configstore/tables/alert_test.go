@@ -113,6 +113,49 @@ func TestTableAlertRuleUnavailableMetricHelper(t *testing.T) {
 	}
 }
 
+// TestTableAlertRuleRejectsRemovedCapabilities pins the P2 capability cleanup:
+// only gte/lte comparisons, enabled/disabled status and webhook channels are
+// valid. Removed UI-only values (gt/lt/eq, draft, slack/smtp) stay rejected.
+func TestTableAlertRuleRejectsRemovedCapabilities(t *testing.T) {
+	base := func() *TableAlertRule {
+		return &TableAlertRule{
+			Name:            "capability check",
+			ScopeType:       AlertScopeGlobal,
+			Metric:          AlertMetricBudgetUsagePercent,
+			Threshold:       80,
+			Comparison:      AlertComparisonGTE,
+			CooldownMinutes: 60,
+			Status:          AlertStatusEnabled,
+		}
+	}
+
+	for _, comparison := range []string{"gt", "lt", "eq"} {
+		rule := base()
+		rule.Comparison = comparison
+		if err := rule.BeforeSave(nil); err == nil {
+			t.Fatalf("comparison %q must be rejected", comparison)
+		}
+	}
+
+	draft := base()
+	draft.Status = "draft"
+	if err := draft.BeforeSave(nil); err == nil {
+		t.Fatalf("status draft must be rejected")
+	}
+
+	for _, channelType := range []string{AlertChannelTypeSlack, AlertChannelTypeSMTP} {
+		channelRule := base()
+		channelRule.Channels = []AlertChannel{{Type: channelType, URL: "https://example.com"}}
+		err := channelRule.BeforeSave(nil)
+		if err == nil {
+			t.Fatalf("channel type %q must be rejected", channelType)
+		}
+		if strings.Contains(err.Error(), "P1") || strings.Contains(err.Error(), "future release") {
+			t.Fatalf("channel error must not leak internal phase codes: %v", err)
+		}
+	}
+}
+
 // TestTableAlertRuleGlobalScopeClearsScopeID makes the global-scope
 // special case explicit: scope_id must be empty for global rules
 // regardless of what the caller sent. Otherwise the column index would

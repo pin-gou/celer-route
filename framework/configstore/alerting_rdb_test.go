@@ -60,6 +60,7 @@ func TestAlertRuleCreateRoundtrip(t *testing.T) {
 	}
 	require.NoError(t, store.CreateAlertRule(ctx, rule))
 	assert.NotEmpty(t, rule.ID, "CreateAlertRule should mint an id")
+	assert.LessOrEqual(t, len(rule.ID), 36, "alert rule id must fit varchar(36) on Postgres")
 	assert.False(t, rule.CreatedAt.IsZero(), "CreatedAt should be stamped")
 	assert.Equal(t, rule.UpdatedAt, rule.CreatedAt, "UpdatedAt starts equal to CreatedAt")
 
@@ -528,6 +529,80 @@ func TestAlertEventStateFilterAndCombinedFilters(t *testing.T) {
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }
+
+// TestAlertScopeNameResolutionAllScopes covers V2/R7: events and rules expose
+// readable names for every scope type (team / virtual key / customer / user /
+// model), falling back gracefully when the lookup row is missing.
+func TestAlertScopeNameResolutionAllScopes(t *testing.T) {
+	store := newAlertingTestStore(t)
+	ctx := context.Background()
+	stmts := []string{
+		"CREATE TABLE governance_teams (id varchar(255) PRIMARY KEY, name varchar(255))",
+		"CREATE TABLE governance_virtual_keys (id varchar(255) PRIMARY KEY, name varchar(255))",
+		"CREATE TABLE governance_customers (id varchar(255) PRIMARY KEY, name varchar(255))",
+		"CREATE TABLE users (id varchar(255) PRIMARY KEY, display_name varchar(255), email varchar(255))",
+		"CREATE TABLE governance_model_configs (id varchar(255) PRIMARY KEY, model_name varchar(255))",
+		"INSERT INTO governance_teams (id, name) VALUES ('t1', 'Team One')",
+		"INSERT INTO governance_virtual_keys (id, name) VALUES ('vk1', 'Key One')",
+		"INSERT INTO governance_customers (id, name) VALUES ('c1', 'Customer One')",
+		"INSERT INTO users (id, display_name, email) VALUES ('u1', 'User One', 'u1@example.com')",
+		"INSERT INTO governance_model_configs (id, model_name) VALUES ('mc1', 'gpt-test')",
+	}
+	for _, stmt := range stmts {
+		require.NoError(t, store.DB().Exec(stmt).Error)
+	}
+
+	scopes := []struct {
+		scopeType string
+		scopeID   string
+		wantName  string
+	}{
+		{tables.AlertScopeTeam, "t1", "Team One"},
+		{tables.AlertScopeVirtualKey, "vk1", "Key One"},
+		{tables.AlertScopeCustomer, "c1", "Customer One"},
+		{tables.AlertScopeUser, "u1", "User One"},
+		{tables.AlertScopeModel, "mc1", "gpt-test"},
+	}
+	for _, s := range scopes {
+		rule := &tables.TableAlertRule{
+			Name:            "rule " + s.scopeType,
+			ScopeType:       s.scopeType,
+			ScopeID:         s.scopeID,
+			Metric:          tables.AlertMetricBudgetUsagePercent,
+			Comparison:      tables.AlertComparisonGTE,
+			Threshold:       80,
+			CooldownMinutes: 60,
+			Status:          tables.AlertStatusEnabled,
+		}
+		require.NoError(t, store.CreateAlertRule(ctx, rule))
+		require.NoError(t, store.CreateAlertEvent(ctx, &tables.TableAlertEvent{
+			RuleID:      rule.ID,
+			ScopeType:   s.scopeType,
+			ScopeID:     s.scopeID,
+			Event:       string(tables.WebhookEventAlertBudgetThreshold),
+			MetricValue: 85,
+			Threshold:   80,
+			TriggeredAt: time.Now().UTC(),
+		}))
+	}
+
+	events, _, err := store.ListAlertEvents(ctx, AlertEventsQueryParams{Limit: 50})
+	require.NoError(t, err)
+	eventNames := map[string]string{}
+	for _, ev := range events {
+		eventNames[ev.ScopeType] = ev.ScopeName
+	}
+	rules, _, err := store.ListAlertRules(ctx, AlertRulesQueryParams{Limit: 50})
+	require.NoError(t, err)
+	ruleNames := map[string]string{}
+	for _, rule := range rules {
+		ruleNames[rule.ScopeType] = rule.ScopeName
+	}
+	for _, s := range scopes {
+		assert.Equal(t, s.wantName, eventNames[s.scopeType], "event scope_name for %s", s.scopeType)
+		assert.Equal(t, s.wantName, ruleNames[s.scopeType], "rule scope_name for %s", s.scopeType)
+	}
+}
 
 // TestAlertEventReadableFieldsAndOrphan covers rule_name/channels/scope_name
 // enrichment and ensures events survive rule deletion as readable orphans.

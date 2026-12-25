@@ -48,6 +48,8 @@ import {
 	formatMetricValue,
 	isSnapshotStale,
 	localizeProjectionReason,
+	localizeTestWarning,
+	localizedEventMessage,
 	recoveryState,
 	recoveryVariant,
 	scopeDisplayName,
@@ -79,6 +81,7 @@ export default function AlertRuleDetailView() {
 		isLoading: eventsLoading,
 		isError: eventsError,
 		error: eventsQueryError,
+		refetch: refetchEvents,
 	} = useListAlertEventsQuery({
 		rule_id: ruleId,
 		limit: PAGE_SIZE,
@@ -92,7 +95,13 @@ export default function AlertRuleDetailView() {
 	const { data: endpointsData } = useGetWebhookEndpointsQuery({ limit: 100 });
 	const linkedBudget = useMemo(() => findBudgetForRule(rule, budgetsData?.budgets), [rule, budgetsData]);
 
-	const { data: projection, isLoading: projectionLoading } = useGetBudgetProjectionQuery(linkedBudget?.id ?? "", {
+	const {
+		data: projection,
+		isLoading: projectionLoading,
+		isError: projectionError,
+		error: projectionQueryError,
+		refetch: refetchProjection,
+	} = useGetBudgetProjectionQuery(linkedBudget?.id ?? "", {
 		skip: !linkedBudget,
 	});
 
@@ -117,10 +126,14 @@ export default function AlertRuleDetailView() {
 	}
 
 	if (ruleError || !rule) {
+		const rawError = getErrorMessage(ruleError);
+		const notFound = !ruleError || /not found|404/i.test(rawError);
 		return (
 			<div className="mx-auto max-w-3xl space-y-4 p-8" data-testid="alerting-detail-error">
-				<h1 className="text-foreground text-xl font-semibold">{t("ruleNotFound")}</h1>
-				<p className="text-muted-foreground text-sm">{getErrorMessage(ruleError) || t("loadFailed")}</p>
+				<h1 className="text-foreground text-xl font-semibold">{notFound ? t("ruleNotFound") : t("loadFailed")}</h1>
+				<p className="text-muted-foreground text-sm" title={rawError}>
+					{rawError ? localizeAlertError(rawError, t) : t("loadFailed")}
+				</p>
 				<Button asChild variant="outline">
 					<Link to="/workspace/alerting">
 						<ArrowLeft className="mr-2 h-4 w-4" /> {t("backToList")}
@@ -248,13 +261,21 @@ export default function AlertRuleDetailView() {
 										{testResultStatusLabel(channel.status, t)}
 									</Badge>
 									{channel.status_code !== undefined && <span className="text-muted-foreground">HTTP {channel.status_code}</span>}
-									{channel.error && <span className="text-destructive break-words">{channel.error}</span>}
+									{channel.status === "failed" && channel.error && (
+										<span className="text-destructive break-words" title={channel.error}>
+											{channel.error}
+										</span>
+									)}
 								</div>
 							))
 						)}
-						{testResult.warning && (
-							<p className="text-xs text-amber-600 dark:text-amber-400" data-testid="alerting-detail-test-warning">
-								{testResult.warning}
+						{localizeTestWarning(testResult.warning, testResult, t) && (
+							<p
+								className="text-xs text-amber-600 dark:text-amber-400"
+								title={testResult.warning}
+								data-testid="alerting-detail-test-warning"
+							>
+								{localizeTestWarning(testResult.warning, testResult, t)}
 							</p>
 						)}
 					</CardContent>
@@ -327,6 +348,15 @@ export default function AlertRuleDetailView() {
 								<Loader2 className="mr-1 inline h-3 w-3 animate-spin" />
 								{t("loading")}
 							</p>
+						) : projectionError ? (
+							<div className="space-y-2" data-testid="alerting-detail-projection-error">
+								<p className="text-destructive text-sm" title={getErrorMessage(projectionQueryError)}>
+									{t("budgetProjection.loadFailed")}
+								</p>
+								<Button variant="outline" size="sm" onClick={() => refetchProjection?.()} data-testid="alerting-detail-projection-retry">
+									{t("retry")}
+								</Button>
+							</div>
 						) : projection ? (
 							<div className="space-y-3">
 								<div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -446,8 +476,18 @@ export default function AlertRuleDetailView() {
 								</TableRow>
 							) : eventsError ? (
 								<TableRow>
-									<TableCell colSpan={9} className="text-destructive py-8 text-center text-sm" data-testid="alerting-events-error">
-										{t("eventsLoadFailed")} · {getErrorMessage(eventsQueryError)}
+									<TableCell
+										colSpan={9}
+										className="text-destructive py-8 text-center text-sm"
+										title={getErrorMessage(eventsQueryError)}
+										data-testid="alerting-events-error"
+									>
+										<div className="space-y-2">
+											<div>{t("eventsLoadFailed")}</div>
+											<Button variant="outline" size="sm" onClick={() => refetchEvents?.()} data-testid="alerting-events-retry">
+												{t("retry")}
+											</Button>
+										</div>
 									</TableCell>
 								</TableRow>
 							) : eventsList.length === 0 ? (
@@ -488,7 +528,9 @@ export default function AlertRuleDetailView() {
 												{ev.resolved_at ? new Date(ev.resolved_at).toLocaleString() : "—"}
 											</TableCell>
 											<TableCell className="max-w-[260px] text-xs break-words">
-												{ev.message}
+												<div data-testid={`alerting-event-message-${ev.id}`} title={ev.message}>
+													{localizedEventMessage({ ...ev, metric }, t)}
+												</div>
 												{ev.resolved_at && (
 													<span className="text-muted-foreground block">{formatDuration(ev.triggered_at, ev.resolved_at, t)}</span>
 												)}

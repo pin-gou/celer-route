@@ -40,6 +40,7 @@ import {
 	deliveryResultVariant,
 	deliveryStatusVariant,
 	isCooldownActive,
+	localizeTestWarning,
 	ruleStatusVariant,
 	testResultStatusLabel,
 	thresholdWithUnit,
@@ -227,9 +228,22 @@ export default function AlertRulesTable() {
 										{testResultStatusLabel(channel.status, t)}
 									</Badge>
 									{channel.status_code !== undefined && <span className="text-muted-foreground">HTTP {channel.status_code}</span>}
-									{channel.error && <span className="text-destructive break-words">{channel.error}</span>}
+									{channel.status === "failed" && channel.error && (
+										<span className="text-destructive break-words" title={channel.error}>
+											{channel.error}
+										</span>
+									)}
 								</div>
 							))
+						)}
+						{localizeTestWarning(testResult.response.warning, testResult.response, t) && (
+							<p
+								className="text-xs text-amber-600 dark:text-amber-400"
+								title={testResult.response.warning}
+								data-testid="alerting-test-warning"
+							>
+								{localizeTestWarning(testResult.response.warning, testResult.response, t)}
+							</p>
 						)}
 						{testResult.response.event_id && (
 							<p className="text-muted-foreground font-mono text-xs">{t("testResult_eventId", { id: testResult.response.event_id })}</p>
@@ -299,6 +313,9 @@ export default function AlertRulesTable() {
 					{t("totalCount", { count: total })}
 				</div>
 			</div>
+			<p className="text-muted-foreground text-xs" data-testid="alerting-timezone-note">
+				{t("timezoneNote")}
+			</p>
 
 			<div className="border-border bg-card rounded-sm border">
 				<Table>
@@ -324,8 +341,18 @@ export default function AlertRulesTable() {
 							</TableRow>
 						) : error ? (
 							<TableRow>
-								<TableCell colSpan={9} className="text-destructive py-8 text-center text-sm">
-									{localizeAlertError(getErrorMessage(error), t)}
+								<TableCell
+									colSpan={9}
+									className="text-destructive py-8 text-center text-sm"
+									title={getErrorMessage(error)}
+									data-testid="alerting-error"
+								>
+									<div className="space-y-2">
+										<div>{localizeAlertError(getErrorMessage(error), t)}</div>
+										<Button variant="outline" size="sm" onClick={() => refetch()} data-testid="alerting-error-retry">
+											{t("retry")}
+										</Button>
+									</div>
 								</TableCell>
 							</TableRow>
 						) : rules.length === 0 ? (

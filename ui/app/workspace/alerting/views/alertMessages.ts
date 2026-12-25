@@ -22,6 +22,10 @@ export function localizeAlertError(raw: string | null | undefined, t: AlertTrans
 	if (text.includes("webhook") && text.includes("webhook_id")) return t("error_channelWebhookRequired");
 	if (text.includes("channel type") || text.includes("not implemented")) return t("error_channelTypeUnsupported");
 	if (text.includes("alert rule not found")) return t("error_ruleNotFound");
-	if (text.includes("failed to")) return t("error_requestFailed");
-	return original;
+	if (text.includes("failed to") || text.includes("invalid request payload") || text.includes("request payload")) {
+		return t("error_requestFailed");
+	}
+	// Never surface an unmapped raw backend string as the primary message;
+	// callers keep the raw text in a title attribute for debugging.
+	return t("error_requestFailed");
 }

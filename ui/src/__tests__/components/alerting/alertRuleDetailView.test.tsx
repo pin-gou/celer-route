@@ -29,6 +29,9 @@ const mocks = vi.hoisted(() => ({
 		owner_name?: string;
 	}>,
 	projection: undefined as unknown,
+	projectionIsError: false,
+	projectionError: undefined as unknown,
+	refetchProjection: vi.fn(),
 	lastEventsParams: undefined as unknown,
 	lastProjectionBudgetId: undefined as unknown,
 	navigate: vi.fn(),
@@ -64,8 +67,9 @@ vi.mock("@/lib/store", () => ({
 		return {
 			data: mocks.projection,
 			isLoading: false,
-			isError: false,
-			error: undefined,
+			isError: mocks.projectionIsError,
+			error: mocks.projectionError,
+			refetch: mocks.refetchProjection,
 		};
 	},
 	useUpdateAlertRuleMutation: () => [mocks.updateRule, { isLoading: false }],
@@ -199,6 +203,9 @@ describe("AlertRuleDetailView (Phase 4)", () => {
 		};
 		mocks.budgets = [];
 		mocks.projection = undefined;
+		mocks.projectionIsError = false;
+		mocks.projectionError = undefined;
+		mocks.refetchProjection.mockReset();
 		mocks.lastEventsParams = undefined;
 		mocks.lastProjectionBudgetId = undefined;
 		mocks.navigate.mockReset();
@@ -222,7 +229,9 @@ describe("AlertRuleDetailView (Phase 4)", () => {
 		expect(firingRow.textContent).toContain("500");
 		expect(firingRow.textContent).toContain("delivery_delivered");
 		expect(firingRow.textContent).toContain("status_firing");
-		expect(firingRow.textContent).toContain("Budget usage reached 600%");
+		const messageCell = screen.getByTestId("alerting-event-message-ev-1");
+		expect(messageCell.textContent).toContain("eventMessage_alert_budget_threshold");
+		expect(messageCell.getAttribute("title")).toBe("Budget usage reached 600%");
 		expect(firingRow.textContent).not.toContain("undefined");
 
 		const resolvedRow = screen.getByTestId("alerting-event-ev-2");
@@ -272,7 +281,9 @@ describe("AlertRuleDetailView (Phase 4)", () => {
 
 		const errorRow = screen.getByTestId("alerting-events-error");
 		expect(errorRow.textContent).toContain("eventsLoadFailed");
-		expect(errorRow.textContent).toContain("events exploded");
+		expect(errorRow.textContent).not.toContain("events exploded");
+		expect(errorRow.getAttribute("title")).toContain("events exploded");
+		expect(screen.getByTestId("alerting-events-retry")).toBeTruthy();
 		expect(screen.queryByTestId("alerting-events-empty")).toBeNull();
 		expect(screen.queryByText("noEvents")).toBeNull();
 	});
@@ -343,6 +354,31 @@ describe("AlertRuleDetailView (Phase 4)", () => {
 		expect(forecastLink?.getAttribute("href")).toContain("budget_id=budget-team-1");
 	});
 
+	it("shows a retryable error state when the projection query fails", () => {
+		mocks.budgets = [
+			{
+				id: "budget-team-1",
+				max_limit: 100,
+				reset_duration: "1d",
+				current_usage: 60,
+				last_reset: "2026-01-01T00:00:00Z",
+				owner_type: "team",
+				owner_id: "team-1",
+			},
+		];
+		mocks.ruleDetail = { rule: { ...baseRule, scope_type: "team", scope_id: "team-1" }, recent_events: [] };
+		mocks.eventsResult.data = eventsResponse([]);
+		mocks.projectionIsError = true;
+		mocks.projectionError = new Error("projection exploded");
+		render(<AlertRuleDetailView />);
+
+		const errorBox = screen.getByTestId("alerting-detail-projection-error");
+		expect(errorBox.textContent).toContain("budgetProjection.loadFailed");
+		expect(errorBox.querySelector("p")?.getAttribute("title")).toContain("projection exploded");
+		fireEvent.click(screen.getByTestId("alerting-detail-projection-retry"));
+		expect(mocks.refetchProjection).toHaveBeenCalled();
+	});
+
 	it("hides the projection card when no budget matches the rule scope", () => {
 		render(<AlertRuleDetailView />);
 		expect(screen.queryByTestId("alerting-detail-budget-projection")).toBeNull();
@@ -367,8 +403,12 @@ describe("AlertRuleDetailView (Phase 4)", () => {
 		fireEvent.click(screen.getByTestId("alerting-detail-test"));
 		await waitFor(() => expect(screen.getByTestId("alerting-detail-test-results")).toBeTruthy());
 		expect(screen.getByTestId("alerting-detail-test-result-0").textContent).toContain("testStatus_delivered");
-		expect(screen.getByTestId("alerting-detail-test-result-1").textContent).toContain("testStatus_endpoint_not_found");
-		expect(screen.getByTestId("alerting-detail-test-warning").textContent).toContain("1 of 2");
+		const missingResult = screen.getByTestId("alerting-detail-test-result-1");
+		expect(missingResult.textContent).toContain("testStatus_endpoint_not_found");
+		expect(missingResult.textContent).not.toContain("webhook endpoint not found");
+		const warning = screen.getByTestId("alerting-detail-test-warning");
+		expect(warning.textContent).toContain("testResult_partial");
+		expect(warning.getAttribute("title")).toContain("1 of 2");
 	});
 
 	it("offers edit, enable/disable and delete operations", async () => {

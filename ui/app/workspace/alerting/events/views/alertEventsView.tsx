@@ -309,11 +309,14 @@ export default function AlertEventsView() {
 							</TableRow>
 						) : isError ? (
 							<TableRow>
-								<TableCell colSpan={10} className="text-destructive py-8 text-center text-sm" data-testid="alert-events-error">
+								<TableCell
+									colSpan={10}
+									className="text-destructive py-8 text-center text-sm"
+									title={getErrorMessage(error)}
+									data-testid="alert-events-error"
+								>
 									<div className="space-y-2">
-										<div>
-											{t("events_error")} · {getErrorMessage(error)}
-										</div>
+										<div>{t("events_error")}</div>
 										<Button variant="outline" size="sm" onClick={() => refetch()} data-testid="alert-events-retry">
 											{t("events_retry")}
 										</Button>

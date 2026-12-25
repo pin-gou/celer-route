@@ -9,6 +9,7 @@ import {
 	buildAlertRulesListParams,
 	normalizeAlertRuleDetailResponse,
 } from "@/lib/store/apis/alertingApi";
+import { localizeAlertError } from "@/app/workspace/alerting/views/alertMessages";
 
 describe("alerting API params (Phase 3)", () => {
 	it("builds event filters with delivery_status or state and drops empty values", () => {
@@ -97,5 +98,20 @@ describe("alerting API params (Phase 3)", () => {
 		const flat = normalizeAlertRuleDetailResponse(rule);
 		expect(flat?.rule).toEqual(rule);
 		expect(flat?.recent_events).toEqual([]);
+	});
+
+	it("maps disabled-metric, comparison and unknown backend errors to localized messages", () => {
+		const t = (key: string, opts?: Record<string, unknown>) =>
+			opts && Object.keys(opts).length > 0 ? `${key}:${Object.values(opts).join("/")}` : key;
+
+		expect(
+			localizeAlertError(
+				'alert rule metric "cache_miss_rate" is not available; supported metrics are budget_usage_percent, budget_usage_amount, spend_rate and error_rate',
+				t,
+			),
+		).toBe("error_metricUnavailable");
+		expect(localizeAlertError('alert rule comparison "gt" is not supported', t)).toBe("error_comparisonUnsupported");
+		expect(localizeAlertError("some internal database stacktrace", t)).toBe("error_requestFailed");
+		expect(localizeAlertError("", t)).toBe("error_requestFailed");
 	});
 });

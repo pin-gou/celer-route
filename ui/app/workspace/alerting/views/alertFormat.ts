@@ -25,6 +25,52 @@ export function eventLabel(eventName: string | undefined, t: AlertTranslate): st
 	return suffix ? t(`event_${suffix}`) : (eventName ?? "—");
 }
 
+/**
+ * Builds a localized event message from the structured event/metric fields so
+ * the UI never depends on the backend's English message string. Falls back to
+ * the backend message only when the event shape is unknown or incomplete; the
+ * raw message is still kept by callers for debugging.
+ */
+export function localizedEventMessage(
+	ev: Pick<AlertEvent, "event" | "metric" | "metric_value" | "threshold" | "message">,
+	t: AlertTranslate,
+): string {
+	const eventName = (ev.event ?? "").toLowerCase();
+	const suffix = EVENT_I18N_SUFFIX[eventName];
+	const rawMessage = ev.message?.trim() ? ev.message : "—";
+	if (!suffix) return rawMessage;
+	if (eventName === "budget.exceeded") {
+		if (!Number.isFinite(ev.metric_value)) return rawMessage;
+		return t(`eventMessage_${suffix}`, { value: formatMetricValue(ev.metric, ev.metric_value) });
+	}
+	if (!ev.metric || !Number.isFinite(ev.metric_value) || !Number.isFinite(ev.threshold)) {
+		return rawMessage;
+	}
+	return t(`eventMessage_${suffix}`, {
+		value: formatMetricValue(ev.metric, ev.metric_value),
+		threshold: formatMetricValue(ev.metric, ev.threshold),
+	});
+}
+
+export function localizeTestWarning(
+	warning: string | undefined,
+	response: { channels?: Array<{ status?: string }>; summary?: { total?: number; delivered?: number } },
+	t: AlertTranslate,
+): string | null {
+	if (!warning || !warning.trim()) return null;
+	const channels = response.channels ?? [];
+	const total = response.summary?.total ?? channels.length;
+	const delivered = response.summary?.delivered ?? channels.filter((c) => c.status === "delivered").length;
+	const lower = warning.toLowerCase();
+	if (lower.includes("no webhook channels")) return t("testResult_noChannels");
+	const partial = delivered < total ? t("testResult_partial", { failed: total - delivered, total }) : "";
+	if (lower.includes("not persisted")) {
+		return partial ? `${t("testResult_notPersisted")} ${partial}` : t("testResult_notPersisted");
+	}
+	if (partial) return partial;
+	return warning;
+}
+
 export function recoveryState(ev: Pick<AlertEvent, "resolved_at">): "firing" | "resolved" {
 	return ev.resolved_at ? "resolved" : "firing";
 }

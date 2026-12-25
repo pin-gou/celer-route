@@ -110,6 +110,9 @@ describe("AlertEventDetailView (Phase 8)", () => {
 		expect(delivery.textContent).toContain("receiver responded 500");
 		expect(delivery.textContent).toContain("HTTP 500");
 		expect(screen.getByTestId("alert-event-detail").textContent).not.toContain("undefined");
+		expect(screen.getByTestId("alert-event-detail-message").textContent).toContain("eventMessage_alert_spend_rate");
+		expect(screen.getByTestId("alert-event-detail-raw-message").textContent).toBe("Spend rate too high");
+		expect(screen.getByText("timezoneNote")).toBeTruthy();
 	});
 
 	it("keeps orphan events readable after their rule is deleted", () => {
@@ -127,7 +130,10 @@ describe("AlertEventDetailView (Phase 8)", () => {
 		render(<AlertEventDetailView />);
 
 		const err = screen.getByTestId("alert-event-detail-error");
-		expect(err.textContent).toContain("eventDetail_notFound");
-		expect(err.textContent).toContain("boom");
+		expect(err.textContent).toContain("eventDetail_loadFailed");
+		expect(err.textContent).toContain("error_requestFailed");
+		expect(err.textContent).not.toContain("boom");
+		expect(err.querySelector("p")?.getAttribute("title")).toContain("boom");
+		expect(screen.getByTestId("alert-event-detail-retry")).toBeTruthy();
 	});
 });

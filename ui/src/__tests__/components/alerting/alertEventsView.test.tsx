@@ -277,7 +277,8 @@ describe("AlertEventsView (Phase 8)", () => {
 
 		const errorRow = screen.getByTestId("alert-events-error");
 		expect(errorRow.textContent).toContain("events_error");
-		expect(errorRow.textContent).toContain("events exploded");
+		expect(errorRow.textContent).not.toContain("events exploded");
+		expect(errorRow.getAttribute("title")).toContain("events exploded");
 		expect(screen.getByTestId("alert-events-retry")).toBeTruthy();
 		expect(screen.queryByTestId("alert-events-empty")).toBeNull();
 	});

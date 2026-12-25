@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -272,6 +273,88 @@ func TestAlertRuleHandlerRejectsUnavailableMetrics(t *testing.T) {
 		assert.Equal(t, "user", payload["scope_type"])
 		assert.Equal(t, "u-1", payload["scope_id"])
 	})
+}
+
+// TestAlertRuleHandlersCRUDListFiltersAndDelete covers the admin CRUD
+// contract end to end: create, filter by search/scope/metric/status, fetch
+// the {rule, recent_events} wrapper, update and delete (then 404).
+func TestAlertRuleHandlersCRUDListFiltersAndDelete(t *testing.T) {
+	store := newAlertingHandlerTestStore(t)
+	h := NewAlertingHandler(store, nil, nil)
+
+	create := func(name, scopeType, scopeID, metric, status string, threshold float64) string {
+		body := fmt.Sprintf(
+			`{"name":%q,"scope_type":%q,"scope_id":%q,"metric":%q,"threshold":%v,"comparison":"gte","cooldown_minutes":60,"status":%q,"channels":[{"type":"webhook","webhook_id":"wh-test"}]}`,
+			name, scopeType, scopeID, metric, threshold, status,
+		)
+		reqCtx := newWebhookRequestCtx(body, nil)
+		h.createAlertRule(reqCtx)
+		require.EqualValues(t, fasthttp.StatusOK, reqCtx.Response.StatusCode(), "body: %s", reqCtx.Response.Body())
+		payload := decodeJSONResponse(t, reqCtx)
+		id, _ := payload["id"].(string)
+		require.NotEmpty(t, id)
+		return id
+	}
+
+	teamRuleID := create("Team Alpha budget", tables.AlertScopeTeam, "team-1", tables.AlertMetricBudgetUsageAmount, tables.AlertStatusEnabled, 500)
+	errorRuleID := create("Global error spike", tables.AlertScopeGlobal, "", tables.AlertMetricErrorRate, tables.AlertStatusDisabled, 10)
+
+	listRules := func(query string) ([]any, int64) {
+		reqCtx := newAlertingRequestCtx(http.MethodGet, "/api/alert-rules"+query, "", nil)
+		h.listAlertRules(reqCtx)
+		require.Equal(t, fasthttp.StatusOK, reqCtx.Response.StatusCode(), "body: %s", reqCtx.Response.Body())
+		payload := decodeJSONResponse(t, reqCtx)
+		rules, _ := payload["rules"].([]any)
+		total, _ := payload["total"].(float64)
+		return rules, int64(total)
+	}
+
+	rules, total := listRules("?search=Alpha")
+	require.Equal(t, int64(1), total)
+	require.Len(t, rules, 1)
+	assert.Equal(t, teamRuleID, rules[0].(map[string]any)["id"])
+
+	rules, total = listRules("?scope_type=team&scope_id=team-1")
+	require.Equal(t, int64(1), total)
+	require.Len(t, rules, 1)
+	assert.Equal(t, teamRuleID, rules[0].(map[string]any)["id"])
+
+	rules, total = listRules("?metric=error_rate&status=disabled")
+	require.Equal(t, int64(1), total)
+	require.Len(t, rules, 1)
+	assert.Equal(t, errorRuleID, rules[0].(map[string]any)["id"])
+
+	// Detail response is the {rule, recent_events} wrapper.
+	detailCtx := newAlertingRequestCtx(http.MethodGet, "/api/alert-rules/"+teamRuleID, "", map[string]string{"id": teamRuleID})
+	h.getAlertRule(detailCtx)
+	require.Equal(t, fasthttp.StatusOK, detailCtx.Response.StatusCode())
+	detail := decodeJSONResponse(t, detailCtx)
+	ruleObj, ok := detail["rule"].(map[string]any)
+	require.True(t, ok, "detail must wrap rule under rule key")
+	assert.Equal(t, "Team Alpha budget", ruleObj["name"])
+	assert.Contains(t, detail, "recent_events")
+
+	// Update persists new threshold/status.
+	updateBody := fmt.Sprintf(
+		`{"name":"Team Alpha budget","scope_type":"team","scope_id":"team-1","metric":"budget_usage_amount","threshold":750,"comparison":"gte","cooldown_minutes":60,"status":"disabled","channels":[{"type":"webhook","webhook_id":"wh-test"}]}`,
+	)
+	updateCtx := newWebhookRequestCtx(updateBody, map[string]string{"id": teamRuleID})
+	h.updateAlertRule(updateCtx)
+	require.EqualValues(t, fasthttp.StatusOK, updateCtx.Response.StatusCode(), "body: %s", updateCtx.Response.Body())
+	updated := decodeJSONResponse(t, updateCtx)
+	assert.EqualValues(t, 750, updated["threshold"])
+	assert.Equal(t, tables.AlertStatusDisabled, updated["status"])
+
+	// Delete removes the row and a subsequent GET returns 404.
+	deleteCtx := newAlertingRequestCtx(http.MethodDelete, "/api/alert-rules/"+teamRuleID, "", map[string]string{"id": teamRuleID})
+	h.deleteAlertRule(deleteCtx)
+	require.Equal(t, fasthttp.StatusOK, deleteCtx.Response.StatusCode(), "body: %s", deleteCtx.Response.Body())
+	missingCtx := newAlertingRequestCtx(http.MethodGet, "/api/alert-rules/"+teamRuleID, "", map[string]string{"id": teamRuleID})
+	h.getAlertRule(missingCtx)
+	assert.Equal(t, fasthttp.StatusNotFound, missingCtx.Response.StatusCode())
+
+	_, total = listRules("?scope_type=team&scope_id=team-1")
+	assert.Equal(t, int64(0), total)
 }
 
 func newAlertingRequestCtx(method, uri, body string, pathParams map[string]string) *fasthttp.RequestCtx {

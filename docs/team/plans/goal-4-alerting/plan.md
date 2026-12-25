@@ -541,21 +541,21 @@
 
 ### Phase 9：P2 打磨与回归护栏——文案/时区/可读性、过时用例修正与全面回归（P2 · S4/V1–V5/R9/R10/R11）
 
-- [ ] 9.1 **清理虚假能力与文案收口（S4/V1/R10）**：
+- [x] 9.1 **清理虚假能力与文案收口（S4/V1/R10）**：
   - 确认后端/UI 无 `severity`、`gt/lt/eq`、`draft`、Slack/SMTP 可选项与虚假列/文案残留；`ui/locales/en/alerting.json`、`zh-CN/alerting.json` 与 `alertRulesTable.tsx`/`alertRuleDetailView.tsx` 对齐真实能力（仅 webhook、gte/lte、enabled/disabled、resolved_at 推导状态）；事件/规则文案、通道/状态/范围/比较符全部本地化，不再显示原始 `gte`/`high/medium/low`/`webhook` 等技术枚举（必要时映射）
   - `cache_miss_rate` 及任何禁用指标提示去掉内部阶段代号（P1/reserved for a future release），改为面向用户的中文/英文统一说明（后端消息与 UI 映射一致）；异常错误消息不直接裸露英文技术术语（映射或补充可读 message）
-- [ ] 9.2 **可读归属/单位与时间口径（V2/V3/R9/V4/K7）**：
+- [x] 9.2 **可读归属/单位与时间口径（V2/V3/R9/V4/K7）**：
   - 列表/详情/事件中心展示 team/VK/customer/user/model 可读名称（后端 additive 字段或前端按 id 查询 + fallback），阈值带单位（% / USD / 金额每小时等按 metric 标注）；通道展示真实 endpoint 名称而非 `type · target`
   - 时间展示统一 UTC/本地说明，预算预测 `window_ends_at` 展示时分（复用目标 3 的 UTC 窗口说明习惯）；事件时间窗口控件说明 UTC；空态/错误态区分（查询错误显示可重试错误而非常驻空态；投影 reason 本地化映射）
   - 后端事件 `message` 本地化策略：UI 优先展示结构化/本地化文案，保留后端 message 作调试/详情；价/resume 文案不误导
-- [ ] 9.3 **过时测试与目录预期修正（R11）**：
+- [x] 9.3 **过时测试与目录预期修正（R11）**：
   - 更新 `tests/e2e/features/placeholders/placeholders.spec.ts` 中已过时的 `alert-rules-title/read-more` 断言（alerting 已为真实页面，不再作为占位页；保留其他占位断言）；检查 `tests/e2e/features/` 其它引用 alerting testid 的用例并同步
   - 处理 `ui/lib/enterprise-stripping.test.ts` 中把 `alerting` 列为应移除目录的过时预期（该目录已在仓库存在），更新断言使其反映真实目录关系且不引入新的失败
-- [ ] 9.4 **回归测试补齐（R11 Go + vitest）**：
+- [x] 9.4 **回归测试补齐（R11 Go + vitest）**：
   - 后端：`transports/celer-route-http/handlers/alerting_test.go` 补 CRUD/列表过滤/事件列表 `state`/时间/测试发送/投影/采样/`cache_miss_rate` 422 等契约回归（覆盖 Phase 1–6 关键行为）；`framework/configstore/alerting_rdb_test.go` 补冷却查询排除 skipped、事件恢复/过滤/可读字段/投递结果、投影最新窗口/风险/重置、Postgres 兼容长度（sqlite + 字段长度/唯一约束）；`framework/sidekiq/jobs` 补 snapshot/notification(dead)/spend_rate/error_rate 任务测试；`framework/webhooks` 补订阅过滤与投递；`plugins/governance` 补金额/百分比/冷却/恢复/硬阈值去重/订阅/user-model scope/spend_rate/error_rate
   - 前端：`ui/src/__tests__/components/alerting/` 覆盖规则 sheet 校验/payload、列表、详情解包/事件读取/操作、事件中心/详情、投影/测试反馈；webhook 订阅；预算预测采样；升级受影响 mock/testid
   - 确认所有新增测试使用既有 fixture/helper，不新增测试基础设施/依赖
-- [ ] 9.5 收尾：检查 `ui/locales/zh-CN/` 无 LLM token 误译「令牌」（`grep 令牌 ui/locales/zh-CN/` 仅 auth 语境），en/zh 键集一致；确认无遗留调试日志/临时文件；全模块定向/完整测试通过（需要时先 `docker compose -f tests/docker-compose.yml up -d`）
+- [x] 9.5 收尾：检查 `ui/locales/zh-CN/` 无 LLM token 误译「令牌」（`grep 令牌 ui/locales/zh-CN/` 仅 auth 语境），en/zh 键集一致；确认无遗留调试日志/临时文件；全模块定向/完整测试通过（需要时先 `docker compose -f tests/docker-compose.yml up -d`）
 
 **涉及文件**：
 - `ui/app/workspace/alerting/**`（views/列表/详情/事件中心微调）、`ui/locales/en/alerting.json`、`zh-CN/alerting.json`、`en/reports.json`、`zh-CN/reports.json`、`en/common.json`、`zh-CN/common.json`

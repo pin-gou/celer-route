@@ -118,8 +118,8 @@ const (
 )
 
 // AlertChannelType is the channel shape that receives the notification. Only
-// webhook is implemented in P0; slack / smtp are reserved for a future phase
-// but their union shape is declared now so the JSON column stays stable.
+// webhook is implemented today; slack / smtp stay reserved so the JSON column
+// shape remains stable and existing rows keep decoding.
 const (
 	AlertChannelTypeWebhook = "webhook"
 	AlertChannelTypeSlack   = "slack"
@@ -127,9 +127,8 @@ const (
 )
 
 // AlertChannel is one delivery destination attached to a rule. webhook_id is
-// only meaningful for type=webhook; slack url / smtp fields are reserved
-// for the corresponding channel types so the JSON shape does not change
-// when they go live.
+// only meaningful for type=webhook; slack url / smtp fields remain reserved
+// so the JSON shape does not change when those channels are added later.
 type AlertChannel struct {
 	Type      string `json:"type"`
 	WebhookID string `json:"webhook_id,omitempty"`
@@ -207,7 +206,7 @@ func (r *TableAlertRule) ShouldFire(value float64) bool {
 }
 
 // BeforeSave validates scope / metric / status / comparison, enforces the
-// P1 (cache_miss_rate) block, and serializes Channels into the JSON column.
+// disabled-metric block (cache_miss_rate), and serializes Channels into JSON.
 // Normalisation matches the existing migration safety rules: trim + lowercase
 // is enough; everything stricter lives at the handler layer.
 func (r *TableAlertRule) BeforeSave(tx *gorm.DB) error {

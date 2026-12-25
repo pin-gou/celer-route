@@ -68,8 +68,8 @@ type AlertDeliveryLookupFunc func(ctx context.Context, asyncJobIDs []string) (ma
 
 // CreateAlertRule persists a new alert rule. The id is minted server-side
 // if missing so callers do not need to know about the uuid machinery; the
-// BeforeSave hook normalises string fields and rejects the cache_miss_rate
-// P1 metric, so most validation happens before the row reaches the database.
+// BeforeSave hook normalises string fields and rejects the disabled
+// cache_miss_rate metric, so most validation happens before the database.
 func (s *RDBConfigStore) CreateAlertRule(ctx context.Context, rule *tables.TableAlertRule) error {
 	if rule == nil {
 		return errors.New("alert rule is required")

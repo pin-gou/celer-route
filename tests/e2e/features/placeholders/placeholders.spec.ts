@@ -6,15 +6,14 @@ test.describe('Placeholder and Enterprise Pages', () => {
     await expect(page.getByText(/Prompt repository is coming soon/i)).toBeVisible({ timeout: 10000 })
   })
 
-  test('should load alerting page', async ({ page }) => {
+  test('should load alerting rules page', async ({ page }) => {
     await page.goto('/workspace/alerting')
     await page.waitForLoadState('networkidle')
-    await expect(page.getByTestId('alert-rules-title')).toBeVisible()
-    const readMore = page.getByTestId('alert-rules-read-more')
-    await expect(readMore).toBeVisible()
-    const [popup] = await Promise.all([page.waitForEvent('popup'), readMore.click()])
-    await expect(popup).toHaveURL(/^https:\/\/docs\.getbifrost\.ai\/enterprise\/alerting\/alert-rules(\?|$)/)
-    await popup.close()
+    await expect(page).toHaveURL(/\/workspace\/alerting(?:\?.*)?$/)
+    await expect(page.getByTestId('alerting-page')).toBeVisible()
+    await expect(page.getByTestId('alerting-tabs')).toBeVisible()
+    await expect(page.getByTestId('alerting-tab-rules')).toHaveAttribute('aria-current', 'page')
+    await expect(page.getByTestId('alerting-create')).toBeVisible()
   })
 
   test('should load guardrails page', async ({ page }) => {
