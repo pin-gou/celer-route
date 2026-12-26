@@ -29,6 +29,7 @@ export * from "./sessionApi";
 export * from "./skillsApi";
 export * from "./keyRequestsApi";
 export * from "./memberTeamWorkspaceApi";
+export * from "./memberTeamBillingApi";
 export * from "./memberLogsApi";
 export * from "./auditLogsApi";
 export * from "./notificationsApi";

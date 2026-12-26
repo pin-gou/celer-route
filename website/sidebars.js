@@ -22,6 +22,7 @@ export default {
         'features/provider-cooldown',
         'features/rtk',
         'features/team-workspace',
+        'features/team-billing',
         'features/notifications',
         'features/member-troubleshooting',
       ],

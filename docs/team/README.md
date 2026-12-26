@@ -135,14 +135,18 @@ LLM 预算通常按团队采购（一份套餐 / 一个团队 provider key 池�
 /member/keys         → active 密钥列表 + 只读「已停用 / 已过期」分区（inactive_virtual_keys；不可在成员端重启用）
                         + 每行「测试密钥」Sheet（短期一次性 temp token 经网关发起固定最小 chat 自测，不回显 VK 值/token）
 /member/home         → 团队与角色列表 + 退出团队按钮（确认弹窗）；最后一名 active owner 退出返回 409
-团队工作台 /member/teams/{team_id} → 新增「日志」Tab（团队 owner/admin 可读本团队日志安全元数据 + 7 天健康概览卡片；
+团队工作台 /member/teams/{team_id} → 「日志」Tab（团队 owner/admin 可读本团队日志安全元数据 + 7 天健康概览卡片；
                         普通成员 403、非成员/跨团队 404；日志归属过滤与团队成本报表共用 SearchFilters.TeamIDs 语义）
+                        + 「账单」Tab（P4a 只读账单：期间选择、standard/actual/billed/delta 卡片、趋势图、
+                        按成员/模型/供应商拆分、分页明细、周期对账单月份选择 + CSV 下载、预算/成员额度水位；
+                        预算仍按 actual 扣减，账单按标准价簿 × 定价档 margin，USD；接口同挂 D1/D2 团队授权）
 ```
 
 > 自助排障的安全边界：日志只返回白名单元数据（错误仅 status_code + 固定 category + 通用 message），
 > 不触达 payload/provider key 元数据；临时 token 复用 `temp_tokens`，只绑定 VK ID 不含 VK 明文，60s 一次性，
 > VK 轮换/停用/退出团队/被移除时联动撤销，签发/使用/失败只写安全审计（无 token/VK 明文）。
-> 团队账单/对账与 playground 模型对比不在本阶段范围。
+> 团队只读账单/周期对账单（P4a）已落地，详见 [`./status.md`](./status.md) 地雷 #32 与官网「团队只读账单与周期对账单」；
+> 对账 apply 仍仅平台管理员，playground 模型对比与外部通道/团队审计只读不在本阶段范围。
 
 ⑤ 请求时的治理链（每个 LLM 请求）：
 
@@ -210,8 +214,12 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 
 ### 业务边界（仍未实现 / 刻意延后）
 
-- **预算 vs 账单**：治理热路径预算与成员额度继续按 **网关实际成本（actual）** 扣减；标准账单只在管理端报表按团队定价档展示，
-  成员/团队侧保持只读 actual 并显式标注；团队 owner 标准账单只读视图留待目标 5 一起评审。
+- **预算 vs 账单**：治理热路径预算与成员额度继续按 **网关实际成本（actual）** 扣减；管理端报表与团队 owner/admin 只读账单/周期对账单
+  都按标准价簿 × 团队定价档（mode=standard|actual + margin）展示并显式区分 `cost_standard`/`cost_billed`/`cost_actual`/`delta`；
+  普通成员的 `/member/usage` 仍只读本人 actual 与额度水位，不开放团队标准账单。
+- **团队只读账单边界**：团队作用域端点只复用既有 cost 查询/取价逻辑（SQL 层强制 `TeamIDs=[team_id]`），不返回 provider key 元数据、
+  payload 或他团队记录；周期对账单按 UTC 自然月（默认上月），CSV 导出做公式前缀转义；不做外部供应商 usage API 自动拉取/定时对账、
+  多币种/FX、退款/信用额度，也不迁移价簿 actor/reason 审计字段（留后续）。
 - **对账只校准 actual 侧**：不静默修改 `standard_prices`；apply 后运行时取价缓存立即刷新，但历史日志成本由既有 cost-recalc 重算。
 - **未实现项**：外部 usage API 凭据客户端/自动拉取（当前 capabilities 明确 `usage_api_available=false`）、后台定时对账 ticker、
   价簿 actor/reason 审计字段与对账结构化快照表（需新增迁移，显式延后）、多币种/FX 换算。
@@ -300,7 +308,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 | 安全操作缺统一结构化日志与持久审计 | 保留结构化进程日志 + 新增 `audit_logs` 持久化审计（P1）：团队 owner 工作台写操作与 provider rotate、成员 VK rotate/disable、管理员 VK rotate/disable/delete、用户停用/重置令牌/角色状态、标准价簿/定价档/对账 apply、告警规则 CRUD、预算相关写入均写审计；白名单 diff 绝不记录密钥/令牌/密码；admin `/workspace/audit` 与 `GET /api/audit-logs` 查询；**团队审计只读/CSV 导出/留存清理留后续** |
 | 官网缺安全专题与事实错误 | 官网新增静态加密、Provider 凭证轮换、成员安全、unsafe 团队密钥、MCP 严格 SSRF 文档；`dashboard-auth` 修正为 bcrypt 与 cookie/Bearer/Basic/temp token 认证方式；部署文档补齐必配加密字段与迁移流程 |
 
-**后续未实现边界**（显式延后，不阻塞前四条业务流程）：key/salt 轮换工具、MCP 内网放行字段、2FA/TOTP、登录失败锁定/限流、多管理员/RBAC 新资源、团队 owner 标准账单只读视图、成员端/团队 owner 告警中心；团队内成员额度（P2a）已落地，仍待做的有团队日志投影（P2b）、团队只读账单（P3）、通知（P4）、团队审计只读/导出/留存清理（P5）。公网部署建议先在反向代理层做登录接口限流、网络隔离与 TLS 终止。
+**后续未实现边界**（显式延后，不阻塞前四条业务流程）：key/salt 轮换工具、MCP 内网放行字段、2FA/TOTP、登录失败锁定/限流、多管理员/RBAC 新资源、成员端/团队 owner 告警中心；团队内成员额度（P2a）、团队日志投影（P2b）、站内通知（P4）与团队只读账单/周期对账单（P4a）已落地，仍待做的有外部通知通道、团队审计只读/导出/留存清理与价簿 actor/reason 审计字段（后续阶段）。公网部署建议先在反向代理层做登录接口限流、网络隔离与 TLS 终止。
 
 多团队多成员之后，攻击面和误配置面都放大了；这些加固是前四条业务流程能上生产的前提。
 
@@ -342,6 +350,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 | 阶段 10 | 目标 4 告警闭环收口：金额/百分比/消费速率/错误率评估与冷却零写入、`resolved_at` 恢复、硬阈值 `budget.exceeded` 订阅+去重、Webhook 告警事件订阅表单、规则 CRUD 实体选择器与详情修复、全局事件中心/详情/真实投递结果/测试发送反馈、预算投影最新窗口/风险口径/手动采样、`user`/`model` scope 与团队预算只读互链、过时文案清理、E2E alerting smoke + local 运行时验证与文档同步 |
 | 阶段 11 | 目标 5 安全与资产防护收口：SecretVar 全 fmt 脱敏、MCP/后台 goroutine panic 恢复、存储加密姿态 API 与安全页只读卡片/明文警示、加密语义护栏与 re-encrypt 流程对齐、成员密码策略与重置/停用会话撤销、成员创建 VK 201 响应裁剪、unsafe 团队密钥 UI 修复闭环、Provider 凭证轮换来源/刷新结果/后果提示、Cookie Secure 统一、结构化 actor 日志与 MCP SSRF 运维指引、官网安全专题/文档修正、E2E 扩展 + local 运行时验证与文档同步（默认零新增配置/迁移） |
 | 阶段 12 | 团队自治 P1/P2a：团队 owner/admin 工作台（成员/邀请/审批/模型策略）+ 持久化审计底座；**团队内成员额度（D5）**：`team_member_quotas` 自管用量/窗口、治理 Step 3.5 检查与 usage 回写/周期 reset/dump、成员/团队 reload 热刷新、成员只读水位、前端配额 Tab 与成员用量卡片、i18n 与文档同步 |
+| 阶段 13 | 团队只读账单与周期对账单（P4a）：`/api/member/teams/{team_id}/billing/{summary,trend,details,by-member,by-vk,by-provider,by-model,forecast,statement,statement.csv}` 复用 cost 价簿/定价档逻辑、SQL 级团队过滤、UTC 月账单与安全 CSV、团队工作台「账单」Tab、Go 测试 + i18n/构建验证 |
 | 阶段 13 | 站内通知 P2b（D4）：`notifications` 表 + 幂等可回滚迁移；成员/管理员 audience 隔离端点（列表/未读数/单条已读/全部已读）；审批/邀请/成员变更/团队额度/告警事件 best-effort 通知接线；密钥到期提醒 sidekiq job（每日扫描 7 天内/已过期 active VK，keyset 分页 + 按 kind/user/target 去重）；成员端与管理端铃铛（未读徽标、分页、已读、站内 link 白名单跳转）；哨兵脱敏/隔离/事件集成/到期提醒测试与文档同步；不做外部通道（SMTP/Slack/usage API）与留存清理 job |
 
 ## 刻意取舍
@@ -364,7 +373,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 
 仍未纳入本目标的边界：成员创建 VK 的 201 响应**已裁剪**为一次性 `value` + 基础归属字段（移除 provider key 元数据，见目标 5）；
 存量 `allow_all_keys=true` 团队 VK 仍只提供只读排查端点 + UI 逐键修复闭环，不提供批量自动修复；
-成员/团队 owner 标准账单视图、价簿 actor/reason 审计字段、对账结构化快照、外部 usage API 客户端与定时对账 ticker 留待后续目标/迁移评审。
+价簿 actor/reason 审计字段、对账结构化快照、外部 usage API 客户端与定时对账 ticker 留待后续目标/迁移评审；团队 owner/admin 只读账单与周期对账单已在 P4a 落地（普通成员仍只读本人 actual）。
 目标 4 的未实现边界：Slack/SMTP 通道、严重度分级、成员/团队 owner 告警中心与新 RBAC 资源暂不实现；
 告警事件不提供自动重投。**P2b 已落地站内通知中心**（`notifications` 表、成员/管理员隔离端点、审批/邀请/成员/额度/告警事件接线、密钥到期提醒 job、双端铃铛）；仍未做外部通知通道（SMTP/Slack/邮件/usage API）、通知留存清理 job、通知重发与团队自定义订阅。
 目标 5 的未实现边界：key/salt 轮换工具、MCP `allow_private_network` 字段、2FA/登录限流/多管理员、

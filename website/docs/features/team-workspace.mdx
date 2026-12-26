@@ -26,6 +26,7 @@ sidebar_position: 5
 | `extend_quota` 申请 | ❌ 403（平台管理员专属） | ❌ 403 | ❌ 403 | ❌ 404 |
 | 团队模型策略读写 | ✅ | ✅ | ❌ 403 | ❌ 404 |
 | 团队内成员额度（读取 / 设置 / 删除） | ✅ 仅本团队有效成员 | ✅ 仅本团队有效成员 | ❌ 403（本人额度在 `/api/member/quota` 只读） | ❌ 404 |
+| 团队只读账单与周期对账单（见 [团队只读账单](/features/team-billing)） | ✅ 仅本团队（含 CSV 导出） | ✅ 仅本团队（含 CSV 导出） | ❌ 403（仅本人 `/member/usage` actual） | ❌ 404 |
 | 团队预算 / 定价档 / 共享模板密钥 | 仅只读安全摘要 | 仅只读安全摘要 | ❌ | ❌ 404 |
 
 - **404 折叠**：团队不存在、调用者无成员记录、成员状态为 `invited/removed`、或跨团队
@@ -52,6 +53,11 @@ sidebar_position: 5
   `max_limit` 与 `reset_duration`（仅在本团队生效）；删除额度后回退到个人总额与团队预算
   规则。写入立即热加载到治理热路径，并写入持久化审计（`team_member_quota.upsert` /
   `team_member_quota.delete`）。
+- **日志**：团队日志安全元数据投影与 7 天健康概览（无 payload/provider key 元数据）。
+- **账单**（只读）：所选 UTC 窗口的 standard/actual/billed/delta 卡片、趋势图、按成员/模型/供应商
+  拆分、分页明细、UTC 月周期对账单与 CSV 下载、预算/成员额度水位；显式标注
+  「预算按 actual 扣减、账单按标准价簿 × 定价档 margin 展示、USD」。详见
+  [团队只读账单与周期对账单](/features/team-billing)。
 
 ### 额度边界：个人总额 vs 团队内额度
 
@@ -76,5 +82,7 @@ sidebar_position: 5
 - 既有的成员自助端点（`/api/member/me`、`/member/keys`、`/member/requests`、
   `DELETE /api/member/teams/{team_id}` 等）保持兼容。
 - `extend_quota` 仍只由平台管理员审批；团队 owner/admin 不可通过团队额度影响成员在其他团队的总额。
-- 本期不包含团队日志/账单与团队审计只读（后续阶段）；站内通知中心已落地（见 [站内通知中心](/features/notifications)），
-  不包含 SMTP/Slack 等外部通道。
+- 团队日志安全投影、团队健康概览、团队只读账单/周期对账单与站内通知中心已落地
+  （见 [成员排障](/features/member-troubleshooting)、[团队只读账单](/features/team-billing)、
+  [站内通知中心](/features/notifications)）；仍不包含团队审计只读/导出、SMTP/Slack 等外部通道、
+  外部供应商 usage API 自动拉取/定时对账与团队对账 apply。

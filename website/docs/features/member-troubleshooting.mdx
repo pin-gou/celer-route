@@ -85,6 +85,6 @@ sidebar_position: 7
 ## 明确边界
 
 - 不做 playground 模型对比或任意 prompt 注入自测（仅固定最小请求）。
-- 不开放团队只读账单/对账、外部通知通道或新的 RBAC/SSO。
+- 不开放外部通知通道、新的 RBAC/SSO 或团队对账 apply；团队 owner/admin 只读账单与周期对账单见 [团队只读账单](/features/team-billing)。
 - 不改 `framework/logstore` 表结构或迁移；仅在查询过滤层 additive 增加 `LogIDs`/`MemberProjection`。
 - 温度/并发/频次等自测限流未引入独立配额，仍受 VK/用户/团队既有预算与限流约束。

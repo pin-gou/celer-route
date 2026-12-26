@@ -1,0 +1,104 @@
+---
+title: "团队只读账单与周期对账单"
+description: "团队 owner/admin 在成员门户查看本团队标准/实际/已计费/差额账单、趋势、拆分、分页明细、预算水位与 UTC 月对账单 CSV"
+sidebar_position: 6
+---
+
+# 团队只读账单与周期对账单
+
+团队 `owner` / `admin` 可在成员门户团队工作台 `/member/teams/{team_id}` 的 **账单** Tab 查看本团队账单。
+所有接口位于 `/api/member/teams/{team_id}/billing/*`，只接受成员会话（`bf_member_session`），
+沿用团队工作台统一授权：
+
+| 角色 | 访问结果 |
+|---|---|
+| 团队 owner / admin | ✅ 200（仅本团队） |
+| 普通成员 | ❌ 403（个人用量仍在 `/member/usage`，仅本人 actual） |
+| 非成员 / 跨团队 / 不存在的团队 | ❌ 404 折叠（不泄露团队是否存在） |
+| 未登录 / 非成员会话 | ❌ 401 |
+
+- 身份**只**取自成员会话 `BifrostContextKeyMemberUserID`；路径 `{team_id}` 经成员关系校验后才生效。
+- 查询参数/请求体中的 `team_id`、`team_ids`、`user_id`（操作者）不会被信任；所有日志查询在
+  `SearchFilters.TeamIDs=[team_id]` 层强制过滤，客户端无法通过参数绕过团队范围。
+- 不返回 provider key 元数据（`selected_key_id/name`、`attempt_trail`、provider configs、metadata）
+  或请求/响应 payload；细节明细仅投影白名单字段。
+
+## 端点
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/member/teams/{team_id}/billing/summary` | 所选窗口汇总：`cost_standard` / `cost_billed` / `cost_actual` / `delta`、请求数、词元（prompt/completion/tokens）、`price_mode`、`pricing_profile`、`pricing_as_of`、`standard_price_fallback`、口径说明 |
+| GET | `/api/member/teams/{team_id}/billing/trend` | 按 UTC 时间桶的趋势（`series.buckets[]` 含 `cost_standard` / `cost_billed` / `cost_actual` / `delta` / 请求数 / 词元） |
+| GET | `/api/member/teams/{team_id}/billing/details` | 明细分页（`limit` 默认 100、最大 1000、`offset`）；白名单投影含成员/虚拟密钥/供应商/模型可读归属与成本；可按 `user_id` / `provider` / `model` / `virtual_key_id` / `status` 在本团队内继续收窄 |
+| GET | `/api/member/teams/{team_id}/billing/by-member` | 按成员拆分（可读成员名，仅本团队） |
+| GET | `/api/member/teams/{team_id}/billing/by-vk` | 按虚拟密钥拆分（仅名称/ID，无 provider key 元数据） |
+| GET | `/api/member/teams/{team_id}/billing/by-provider` | 按供应商拆分 |
+| GET | `/api/member/teams/{team_id}/billing/by-model` | 按 `provider/model` 拆分 |
+| GET | `/api/member/teams/{team_id}/billing/forecast` | 复用 `budget_snapshots` 投影展示本团队预算耗尽风险 + 成员额度当前水位；无数据/无快照/加载失败显式降级 |
+| GET | `/api/member/teams/{team_id}/billing/statement?month=YYYY-MM` | UTC 自然月周期对账单（默认上一个完整 UTC 月）：周期、汇总、按成员/供应商/模型拆分、只读定价档快照、预算水位、`generated_at`、口径说明 |
+| GET | `/api/member/teams/{team_id}/billing/statement.csv?month=YYYY-MM` 或 `?start_time=&end_time=` | 周期对账单 CSV 导出（见下方内容安全） |
+
+窗口参数与其它报表一致：`start_time`/`end_time`（RFC3339 或 `YYYY-MM-DD`，兼容 `start`/`end` 别名）；
+省略时默认最近 30 天。前端与后端统一按 UTC 解析与展示。
+
+## 账单口径（Important）
+
+- **美元单币种（USD）**；不做多币种/FX。
+- **标准成本 `cost_standard`**：同一用量按窗口末 `effective_from ≤ end` 生效的标准价簿重新定价
+  （精确 `(provider, model)` 行优先，无则回退 provider 的 `*` 通配行），并应用团队定价档 margin。
+- **已计费 `cost_billed`**：`standard` 模式团队 = `cost_standard`（标准价 × margin）；
+  `actual` 模式团队 = 网关实际成本 `actual`（且 standard 视图不乘 margin）。无团队定价档默认 `standard × 1.0`。
+- **实际成本 `cost_actual`**：网关日志记录的成本（actual）；即预算与成员额度扣减口径。
+- **差额 `delta`** = `cost_actual − cost_standard`（不是 actual − billed）。
+- **无标准价回退**：用量没有匹配的标准价行时，按既有语义回退网关实际成本（团队定价档仍生效）；
+  响应 `standard_price_fallback=true` 且带 `unpriced_requests`，界面显式提示。
+- **预算/额度不变量**：治理热路径的团队预算与成员额度始终按 **actual** 扣减，不随标准账单改变；
+  UI 与响应 `billing_basis` 均显式标注「预算按 actual 扣减；团队账单按标准价簿 × 定价档展示；USD」。
+- 窗口标准账单是「按窗口末费率对整段窗口重算」的口径（与 admin 成本报表一致），不是逐请求历史快照；
+  修改标准价簿会改变同一历史窗口的重算结果，财务归档请以周期对账单/CSV 为准。
+
+## 周期对账单与 CSV
+
+- `month` 必须为 `YYYY-MM`（UTC），非法格式返回 400；缺省为**上一个完整 UTC 月**。
+- 周期边界为 `[当月 1 日 00:00:00Z, 当月最后一日 23:59:59Z]`（含两端）。
+- 响应包含：`period`、`total`、`by_member`、`by_provider`、`by_model`、只读 `pricing_profile` 快照、
+  `budget_watermarks`（团队预算 + 成员额度水位，复用 forecast 降级语义）、`generated_at`、`billing_basis`。
+- `statement.csv` 支持 `month=YYYY-MM` 或显式 `start_time`/`end_time`；`Content-Type: text/csv; charset=utf-8`，
+  `Content-Disposition: attachment; filename="team-billing-statement-<label>.csv"`。
+- **内容安全**：CSV 使用标准转义（引号/逗号/换行），并对以 `= + - @`、tab、回车（含前导空白后）开头的单元格
+  加 `'` 前缀，防止电子表格公式注入；不含任何凭证、provider key 元数据或请求 payload。
+  为严格满足公式防护，负数值（如负差额）也会带 `'` 前缀。
+- 日志持久化未配置时：`statement` JSON 降级 `available:false`；CSV 返回 503。
+
+## 预算预测（水位）与降级
+
+`billing/forecast` 返回本团队 `budgets[]` 与 `member_quotas[]`：
+
+- 团队预算复用 `budget_snapshots` 的线性拟合与风险阈值（high ≥90% 或 ≤24h；medium ≥75% 或 ≤72h）；
+  无快照时回退当前 `current_usage / effective_max` 并返回 `reason_code=no_snapshots`，不编造预测。
+- 成员额度没有 `budget_snapshots` 历史，只按当前使用百分比判定风险并显式标注无预测。
+- 无任何团队预算且无成员额度时返回 `available:false` + `reason_code=no_budgets`；
+  快照/额度读取失败时 `degraded:true` 且保留可用水位。
+- 可读成员名称会 join 用户资料，但不返回他团队额度或成员记录。
+
+## 前端工作台
+
+团队工作台 `/member/teams/{team_id}` 的「账单」Tab 提供：
+
+- 与 admin 报表一致的 UTC 期间选择控件（最近 30 天 / 本月 UTC / 自定义），自定义日期按 UTC 解释；
+- 标准成本 / 实际成本 / 已计费 / 差额四张卡片 + 请求数与词元；
+- 基于 recharts 的趋势图（标准/已计费/实际三条线）；
+- 按成员、按供应商、按模型拆分表；
+- 请求明细分页表（成员/虚拟密钥/供应商模型/词元/四项成本）；
+- 周期对账单月份选择（UTC）与 CSV 下载按钮；预算/成员额度水位卡片；
+- 显式口径说明与无标准价回退提示；加载/空/错误/降级态完整，中英文 locale 同步。
+
+## 明确边界
+
+- 这是**只读**视图：团队 owner/admin 不能修改标准价簿、团队定价档、团队预算或对账批次；
+  这些仍由平台管理员在管理端维护。
+- 不改 admin `/api/reports/*` 既有字段语义与权限；不修改 `core/` 或 provider wire 行为。
+- 不包含外部供应商 usage API 自动拉取/定时对账（后续 P4c）、对账 apply、退款/信用额度、多币种/FX，
+  也不迁移标准价簿 actor/reason 审计字段（留后续/P5）。
+- 已知边界：若日志同时归属多个团队（Postgres 多值 `team_ids`），会按既有团队成本报表语义计入每个匹配团队；
+  日志列表 `cost_accuracy` 投影的已知问题沿用既有报表说明。

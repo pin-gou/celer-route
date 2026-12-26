@@ -85,6 +85,8 @@ func (h *TeamWorkspaceHandler) RegisterRoutes(r *router.Router, memberMW ...sche
 	r.GET("/api/member/teams/{team_id}/quotas", lib.ChainMiddlewares(h.listMemberQuotas, memberMW...))
 	r.PUT("/api/member/teams/{team_id}/quotas/{user_id}", lib.ChainMiddlewares(h.upsertMemberQuota, memberMW...))
 	r.DELETE("/api/member/teams/{team_id}/quotas/{user_id}", lib.ChainMiddlewares(h.deleteMemberQuota, memberMW...))
+	// P4a read-only team billing + monthly statement endpoints (owner/admin).
+	h.registerTeamBillingRoutes(r, memberMW...)
 }
 
 func teamIDFromWorkspaceCtx(ctx *fasthttp.RequestCtx) string {
