@@ -246,6 +246,7 @@ export const baseApi = createApi({
 		"CatalogBundles",
 		"LogsStorage",
 		"KeyRequests",
+		"MemberTeamWorkspace",
 	],
 	endpoints: () => ({}),
 });

@@ -77,7 +77,8 @@
 		"extensions": "Extensions",
 		"keyRequests": "Key Requests",
 		"alertingRules": "Alert rules",
-		"alertingEvents": "Event center"
+		"alertingEvents": "Event center",
+		"auditLogs": "Audit logs"
 	},
 	"action": {
 		"save": "Save",

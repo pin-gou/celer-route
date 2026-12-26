@@ -1,0 +1,259 @@
+import { baseApi } from "./baseApi";
+import type { KeyRequest, KeyRequestKind, KeyRequestListParams, KeyRequestListResponse, KeyRequestStatus } from "./keyRequestsApi";
+import type { TeamInvitation, TeamInvitationListResponse, TeamMember, TeamMemberListResponse, TeamRole } from "./teamsApi";
+import type { TeamModelPolicy, UpsertTeamModelPolicyRequest } from "./teamModelPoliciesApi";
+
+// Team-scoped member workspace (P1): /api/member/teams/{team_id}/...
+// The member session cookie identifies the caller; non-members fold to 404
+// and ordinary members get 403 on owner/admin actions server-side.
+
+export interface MemberTeamWorkspaceBudget {
+	id: string;
+	max_limit: number;
+	current_usage: number;
+	reset_duration: string;
+	last_reset: string;
+	effective_max: number;
+}
+
+export interface MemberTeamWorkspaceSharedKey {
+	id: string;
+	name: string;
+	is_active: boolean;
+	status: "active" | "disabled" | "expired";
+	expires_at: string | null;
+}
+
+export interface MemberTeamWorkspacePricingProfile {
+	team_id: string;
+	mode: "standard" | "actual";
+	margin_multiplier: number;
+	configured: boolean;
+}
+
+export interface MemberTeamWorkspaceOverview {
+	id: string;
+	name: string;
+	description: string;
+	my_role: TeamRole;
+	member_count: number;
+	invited_count: number;
+	budgets: MemberTeamWorkspaceBudget[];
+	rate_limit?: {
+		id: string;
+		token_max_limit?: number | null;
+		token_reset_duration?: string | null;
+		request_max_limit?: number | null;
+		request_reset_duration?: string | null;
+	} | null;
+	model_policies: TeamModelPolicy[];
+	model_policy_summary: {
+		policy_count: number;
+		restricted_provider_count: number;
+	};
+	shared_template_virtual_keys: MemberTeamWorkspaceSharedKey[];
+	team_pricing_profile: MemberTeamWorkspacePricingProfile;
+}
+
+export interface MemberTeamWorkspaceOverviewResponse {
+	overview: MemberTeamWorkspaceOverview;
+}
+
+export interface MemberTeamInvitationCreateRequest {
+	email: string;
+	role?: TeamRole;
+	ttl_seconds?: number;
+}
+
+export interface MemberTeamInvitationCreateResponse {
+	invitation: TeamInvitation;
+	link: string;
+	token: string;
+}
+
+export interface MemberTeamInvitationResendResponse {
+	token: string;
+	link: string;
+	expires_at: string;
+}
+
+export interface MemberTeamKeyRequestListParams extends Pick<KeyRequestListParams, "status" | "kind" | "limit" | "offset"> {}
+
+export interface MemberTeamKeyRequestDecisionRequest {
+	decision_note?: string;
+	virtual_key_id?: string;
+}
+
+export interface MemberTeamKeyRequestDecisionResponse {
+	key_request: KeyRequest;
+	message: string;
+	member_quota_applied?: boolean;
+}
+
+const teamPath = (teamID: string) => `/member/teams/${encodeURIComponent(teamID)}`;
+
+export const memberTeamWorkspaceApi = baseApi.injectEndpoints({
+	overrideExisting: false,
+	endpoints: (builder) => ({
+		getMemberTeamOverview: builder.query<MemberTeamWorkspaceOverviewResponse, string>({
+			query: (teamID) => ({ url: `${teamPath(teamID)}/overview`, method: "GET" }),
+			providesTags: (_r, _e, teamID) => [{ type: "MemberTeamWorkspace", id: teamID }],
+		}),
+		listMemberTeamMembers: builder.query<TeamMemberListResponse, string>({
+			query: (teamID) => ({ url: `${teamPath(teamID)}/members`, method: "GET" }),
+			providesTags: (_r, _e, teamID) => [
+				{ type: "MemberTeamWorkspace", id: teamID },
+				{ type: "TeamMembers", id: `member:${teamID}` },
+			],
+		}),
+		updateMemberTeamMemberRole: builder.mutation<
+			{ message: string; member: TeamMember },
+			{ teamID: string; userID: string; role_in_team: TeamRole }
+		>({
+			query: ({ teamID, userID, role_in_team }) => ({
+				url: `${teamPath(teamID)}/members/${encodeURIComponent(userID)}`,
+				method: "PUT",
+				body: { role_in_team },
+			}),
+			invalidatesTags: (_r, _e, { teamID }) => [
+				{ type: "MemberTeamWorkspace", id: teamID },
+				{ type: "TeamMembers", id: `member:${teamID}` },
+			],
+		}),
+		removeMemberTeamMember: builder.mutation<{ message: string; disabled_virtual_keys: string[] }, { teamID: string; userID: string }>({
+			query: ({ teamID, userID }) => ({
+				url: `${teamPath(teamID)}/members/${encodeURIComponent(userID)}`,
+				method: "DELETE",
+			}),
+			invalidatesTags: (_r, _e, { teamID }) => [
+				{ type: "MemberTeamWorkspace", id: teamID },
+				{ type: "TeamMembers", id: `member:${teamID}` },
+				{ type: "VirtualKeys" },
+			],
+		}),
+		listMemberTeamInvitations: builder.query<TeamInvitationListResponse, { teamID: string; status?: string }>({
+			query: ({ teamID, status }) => ({
+				url: `${teamPath(teamID)}/invitations`,
+				method: "GET",
+				params: status ? { status } : {},
+			}),
+			providesTags: (_r, _e, { teamID }) => [{ type: "TeamInvitations", id: `member:${teamID}` }],
+		}),
+		createMemberTeamInvitation: builder.mutation<
+			MemberTeamInvitationCreateResponse,
+			{ teamID: string; body: MemberTeamInvitationCreateRequest }
+		>({
+			query: ({ teamID, body }) => ({
+				url: `${teamPath(teamID)}/invitations`,
+				method: "POST",
+				body,
+			}),
+			invalidatesTags: (_r, _e, { teamID }) => [
+				{ type: "TeamInvitations", id: `member:${teamID}` },
+				{ type: "MemberTeamWorkspace", id: teamID },
+			],
+		}),
+		resendMemberTeamInvitation: builder.mutation<MemberTeamInvitationResendResponse, { teamID: string; invitationID: string }>({
+			query: ({ teamID, invitationID }) => ({
+				url: `${teamPath(teamID)}/invitations/${encodeURIComponent(invitationID)}/resend`,
+				method: "POST",
+			}),
+			invalidatesTags: (_r, _e, { teamID }) => [{ type: "TeamInvitations", id: `member:${teamID}` }],
+		}),
+		revokeMemberTeamInvitation: builder.mutation<{ invitation: TeamInvitation }, { teamID: string; invitationID: string }>({
+			query: ({ teamID, invitationID }) => ({
+				url: `${teamPath(teamID)}/invitations/${encodeURIComponent(invitationID)}/revoke`,
+				method: "POST",
+			}),
+			invalidatesTags: (_r, _e, { teamID }) => [{ type: "TeamInvitations", id: `member:${teamID}` }],
+		}),
+		listMemberTeamKeyRequests: builder.query<
+			KeyRequestListResponse,
+			{ teamID: string; status?: KeyRequestStatus; kind?: KeyRequestKind; limit?: number; offset?: number }
+		>({
+			query: ({ teamID, status, kind, limit, offset }) => {
+				const params: Record<string, string | number> = {};
+				if (status) params.status = status;
+				if (kind) params.kind = kind;
+				if (limit !== undefined) params.limit = limit;
+				if (offset !== undefined) params.offset = offset;
+				return { url: `${teamPath(teamID)}/key-requests`, method: "GET", params };
+			},
+			providesTags: (_r, _e, { teamID }) => [{ type: "KeyRequests", id: `member-team:${teamID}` }],
+		}),
+		approveMemberTeamKeyRequest: builder.mutation<
+			MemberTeamKeyRequestDecisionResponse,
+			{ teamID: string; reqID: string; body?: MemberTeamKeyRequestDecisionRequest }
+		>({
+			query: ({ teamID, reqID, body }) => ({
+				url: `${teamPath(teamID)}/key-requests/${encodeURIComponent(reqID)}/approve`,
+				method: "POST",
+				body: body ?? {},
+			}),
+			invalidatesTags: (_r, _e, { teamID }) => [
+				{ type: "KeyRequests", id: `member-team:${teamID}` },
+				{ type: "TeamMembers", id: `member:${teamID}` },
+				{ type: "MemberTeamWorkspace", id: teamID },
+			],
+		}),
+		rejectMemberTeamKeyRequest: builder.mutation<
+			MemberTeamKeyRequestDecisionResponse,
+			{ teamID: string; reqID: string; body: { decision_note: string } }
+		>({
+			query: ({ teamID, reqID, body }) => ({
+				url: `${teamPath(teamID)}/key-requests/${encodeURIComponent(reqID)}/reject`,
+				method: "POST",
+				body,
+			}),
+			invalidatesTags: (_r, _e, { teamID }) => [
+				{ type: "KeyRequests", id: `member-team:${teamID}` },
+				{ type: "MemberTeamWorkspace", id: teamID },
+			],
+		}),
+		listMemberTeamModelPolicies: builder.query<TeamModelPolicy[], string>({
+			query: (teamID) => ({ url: `${teamPath(teamID)}/model-policies`, method: "GET" }),
+			providesTags: (_r, _e, teamID) => [{ type: "TeamModelPolicies", id: `member:${teamID}` }],
+		}),
+		upsertMemberTeamModelPolicy: builder.mutation<
+			TeamModelPolicy,
+			{ teamID: string; provider: string; body: UpsertTeamModelPolicyRequest }
+		>({
+			query: ({ teamID, provider, body }) => ({
+				url: `${teamPath(teamID)}/model-policies/${encodeURIComponent(provider)}`,
+				method: "PUT",
+				body,
+			}),
+			invalidatesTags: (_r, _e, { teamID }) => [
+				{ type: "TeamModelPolicies", id: `member:${teamID}` },
+				{ type: "MemberTeamWorkspace", id: teamID },
+			],
+		}),
+		deleteMemberTeamModelPolicy: builder.mutation<void, { teamID: string; provider: string }>({
+			query: ({ teamID, provider }) => ({
+				url: `${teamPath(teamID)}/model-policies/${encodeURIComponent(provider)}`,
+				method: "DELETE",
+			}),
+			invalidatesTags: (_r, _e, { teamID }) => [
+				{ type: "TeamModelPolicies", id: `member:${teamID}` },
+				{ type: "MemberTeamWorkspace", id: teamID },
+			],
+		}),
+	}),
+});
+
+export const {
+	useGetMemberTeamOverviewQuery,
+	useListMemberTeamMembersQuery,
+	useUpdateMemberTeamMemberRoleMutation,
+	useRemoveMemberTeamMemberMutation,
+	useListMemberTeamInvitationsQuery,
+	useCreateMemberTeamInvitationMutation,
+	useResendMemberTeamInvitationMutation,
+	useRevokeMemberTeamInvitationMutation,
+	useListMemberTeamKeyRequestsQuery,
+	useApproveMemberTeamKeyRequestMutation,
+	useRejectMemberTeamKeyRequestMutation,
+	useListMemberTeamModelPoliciesQuery,
+	useUpsertMemberTeamModelPolicyMutation,
+	useDeleteMemberTeamModelPolicyMutation,
+} = memberTeamWorkspaceApi;

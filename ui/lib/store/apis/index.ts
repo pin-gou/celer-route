@@ -28,6 +28,8 @@ export * from "./alertingApi";
 export * from "./sessionApi";
 export * from "./skillsApi";
 export * from "./keyRequestsApi";
+export * from "./memberTeamWorkspaceApi";
+export * from "./auditLogsApi";
 export * from "./invitationsApi";
 export * from "./teamsApi";
 export * from "./teamModelPoliciesApi";

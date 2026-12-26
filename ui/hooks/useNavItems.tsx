@@ -402,6 +402,13 @@ export function useNavItems() {
 				hasAccess: isDbConnected ? hasSettingsAccess : false,
 			},
 			{
+				title: t("nav.auditLogs"),
+				url: "/workspace/audit",
+				icon: ShieldCheck,
+				description: "Persistent security audit log center",
+				hasAccess: isDbConnected ? hasSettingsAccess : false,
+			},
+			{
 				title: t("nav.alerting"),
 				url: "/workspace/alerting",
 				icon: BellRing,

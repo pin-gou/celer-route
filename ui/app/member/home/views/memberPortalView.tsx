@@ -161,16 +161,25 @@ export default function MemberPortalView() {
 												<span className="text-muted-foreground text-xs">{t(`teams.role_${role}`, { defaultValue: role })}</span>
 											</div>
 											{teamID ? (
-												<Button
-													variant="ghost"
-													size="sm"
-													className="text-destructive hover:text-destructive"
-													onClick={() => setLeaveTarget({ teamID, teamName })}
-													data-testid={`member-team-leave-${teamID}`}
-												>
-													<UserMinus className="mr-1 h-3.5 w-3.5" />
-													{t("users.memberPortal.leaveTeam.action")}
-												</Button>
+												<div className="flex items-center gap-1">
+													{role === "owner" || role === "admin" ? (
+														<Button asChild variant="outline" size="sm">
+															<Link to="/member/teams/$teamId" params={{ teamId: teamID }} data-testid={`member-team-workspace-${teamID}`}>
+																{t("users.memberPortal.manageTeam")}
+															</Link>
+														</Button>
+													) : null}
+													<Button
+														variant="ghost"
+														size="sm"
+														className="text-destructive hover:text-destructive"
+														onClick={() => setLeaveTarget({ teamID, teamName })}
+														data-testid={`member-team-leave-${teamID}`}
+													>
+														<UserMinus className="mr-1 h-3.5 w-3.5" />
+														{t("users.memberPortal.leaveTeam.action")}
+													</Button>
+												</div>
 											) : null}
 										</li>
 									);

@@ -25,6 +25,7 @@ export const SIDEBAR_SEARCH_ALIASES: Record<string, string> = {
 	"/workspace/logs/timeline": "timeline gantt span 时间线 瀑布",
 	"/workspace/plugins": "plugin extension 扩展",
 	"/workspace/home": "home overview start 首页 概览",
+	"/workspace/audit": "audit audit log security trace 审计 审计日志 安全",
 	"/workspace/config": "system setting 系统 设置",
 };
 
