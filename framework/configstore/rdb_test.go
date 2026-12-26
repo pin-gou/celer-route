@@ -65,6 +65,7 @@ func setupRDBTestStore(t *testing.T) *RDBConfigStore {
 		&tables.TableWebhookEndpoint{},
 		&tables.TableWebhookJob{},
 		&tables.TableModelListCache{},
+		&tables.TableAdminUser{},
 	)
 	require.NoError(t, err, "Failed to migrate test database")
 

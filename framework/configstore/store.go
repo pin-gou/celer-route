@@ -236,6 +236,24 @@ type OAuth2SessionsQueryParams struct {
 	Offset        int
 }
 
+// AdminUserQueryParams filters and paginates admin_users rows.
+type AdminUserQueryParams struct {
+	Search string
+	Role   string
+	Status string
+	Limit  int
+	Offset int
+}
+
+// SessionsQueryParams filters and paginates sessions rows for the admin
+// session-management surface.
+type SessionsQueryParams struct {
+	Kind   string
+	UserID string
+	Limit  int
+	Offset int
+}
+
 // PricingOverrideFilters holds the filters for pricing overrides.
 type PricingOverrideFilters struct {
 	ScopeKind     *string
@@ -535,13 +553,43 @@ type ConfigStore interface {
 
 	// Session CRUD
 	GetSession(ctx context.Context, token string) (*tables.SessionsTable, error)
+	GetSessionByID(ctx context.Context, id int) (*tables.SessionsTable, error)
 	CreateSession(ctx context.Context, session *tables.SessionsTable) error
 	DeleteSession(ctx context.Context, token string) error
+	DeleteSessionByID(ctx context.Context, id int) (bool, error)
+	// ListSessions lists admin/member sessions newest-first with optional kind
+	// and user_id filters. Tokens are never returned by handlers; the store
+	// returns the row so callers can mask identifiers safely.
+	ListSessions(ctx context.Context, params SessionsQueryParams) ([]tables.SessionsTable, int64, error)
 	// DeleteMemberSessionsByUserID revokes every member-kind session row
 	// owned by userID (used by password change / sign-out-all-devices). Admin
 	// sessions and legacy member rows with user_id NULL are left untouched.
 	DeleteMemberSessionsByUserID(ctx context.Context, userID string) error
+	// DeleteAdminSessionsByAdminUserID revokes every admin-kind session row
+	// owned by an admin_users account (disable/reset-password/delete).
+	DeleteAdminSessionsByAdminUserID(ctx context.Context, adminUserID string) error
+	// RevokeAdminSessionsExcept deletes admin-kind sessions for the supplied
+	// owner (nil = legacy config-admin rows with user_id NULL), skipping
+	// keepSessionID. Used by "revoke other sessions".
+	RevokeAdminSessionsExcept(ctx context.Context, adminUserID *string, keepSessionID int) (int64, error)
 	FlushSessions(ctx context.Context) error
+
+	// Admin-user CRUD (P5a — multi-admin accounts + RBAC). Legacy AuthConfig
+	// single-admin credentials remain supported and are treated as
+	// platform-admin; these rows back the admin_users table.
+	GetAdminUserByID(ctx context.Context, id string) (*tables.TableAdminUser, error)
+	GetAdminUserByUsername(ctx context.Context, username string) (*tables.TableAdminUser, error)
+	ListAdminUsers(ctx context.Context, params AdminUserQueryParams) ([]tables.TableAdminUser, int64, error)
+	CreateAdminUser(ctx context.Context, user *tables.TableAdminUser) error
+	UpdateAdminUser(ctx context.Context, user *tables.TableAdminUser) error
+	// UpdateAdminUserWithPlatformAdminGuard saves user while guaranteeing at
+	// least one active platform-admin remains. Disabling an account also
+	// revokes its admin sessions inside the same transaction.
+	UpdateAdminUserWithPlatformAdminGuard(ctx context.Context, user *tables.TableAdminUser) error
+	// DeleteAdminUser deletes the row, guarding the last active platform-admin
+	// and revoking that account's admin sessions atomically.
+	DeleteAdminUser(ctx context.Context, id string) error
+	UpdateAdminUserLastLoginAt(ctx context.Context, id string, at time.Time) error
 
 	// User CRUD (Phase 1 /temp/team — member-only login path).
 	// Admin login continues to use AuthConfig.AdminUserName; this interface

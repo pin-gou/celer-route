@@ -247,6 +247,29 @@ func (h *ConfigHandler) getConfig(ctx *fasthttp.RequestCtx) {
 	// Read-only encryption posture (additive, deployment-derived). Never
 	// includes encryption_key/encryption_salt values.
 	mapConfig["storage_encryption"] = h.buildStorageEncryptionView(ctx)
+	// Additive authenticated-admin access projection for UI navigation hiding.
+	// Backend RBAC remains authoritative; this never exposes secrets.
+	if principal := currentAdminPrincipal(ctx); principal != nil {
+		access := map[string]any{
+			"role":          principal.Role,
+			"permissions":   adminPermissionsForRole(principal.Role),
+			"legacy_admin":  principal.Legacy,
+			"auth_bypassed": principal.AuthBypassed,
+			"username":      principal.Username,
+			"user_id":       principal.UserID,
+			"totp_enabled":  false,
+			"totp_available": !principal.Legacy && !principal.AuthBypassed && principal.UserID != "",
+		}
+		if principal.UserID != "" && h.store.ConfigStore != nil {
+			if user, err := getAdminUserByIDSafe(h.store.ConfigStore, ctx, principal.UserID); err == nil && user != nil {
+				access["totp_enabled"] = user.TOTPEnabled
+				access["display_name"] = user.DisplayName
+				access["role"] = user.Role
+				access["permissions"] = adminPermissionsForRole(user.Role)
+			}
+		}
+		mapConfig["admin_access"] = access
+	}
 	// Effective application log level/output style (persisted override applied
 	// over the boot-time default). Omitted when the config manager doesn't expose
 	// them (e.g. tests with a stub manager) so the UI can fall back to the values

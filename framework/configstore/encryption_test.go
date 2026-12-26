@@ -56,6 +56,7 @@ func setupEncryptionTestStore(t *testing.T) (*RDBConfigStore, *gorm.DB) {
 		&tables.TableModel{},
 		&tables.TempToken{},
 		&tables.TableModelListCache{},
+		&tables.TableAdminUser{},
 	)
 	require.NoError(t, err)
 

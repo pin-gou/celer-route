@@ -2706,6 +2706,12 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 	if sessionHandler != nil {
 		sessionHandler.RegisterRoutes(s.Router, middlewares...)
 	}
+	// Multi-admin account management (platform-admin only via RBAC) and
+	// session listing/revocation (platform-admin all; other roles self-only).
+	adminUsersHandler := handlers.NewAdminUsersHandler(s.Config.ConfigStore)
+	adminUsersHandler.RegisterRoutes(s.Router, middlewares...)
+	sessionsHandler := handlers.NewSessionsHandler(s.Config.ConfigStore)
+	sessionsHandler.RegisterRoutes(s.Router, middlewares...)
 	if s.MemberAuthMiddleware != nil {
 		// Member routes share no middleware with the admin path. Login +
 		// auth-status are public; logout + me are guarded by the member

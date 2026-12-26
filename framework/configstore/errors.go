@@ -37,6 +37,11 @@ var ErrUserDisabled = errors.New("user account is disabled")
 // the admin promotes another owner before demoting or removing the last one.
 var ErrLastTeamOwner = errors.New("cannot demote or remove the last active team owner")
 
+// ErrLastPlatformAdmin is returned when a role/status update or deletion would
+// leave the gateway with no active platform-admin. Handlers map it to 409
+// Conflict so the last administrator cannot lock everyone out.
+var ErrLastPlatformAdmin = errors.New("cannot disable, demote or delete the last active platform-admin")
+
 // ErrReconciliationAlreadyApplied is returned by ApplyReconciliationTx when
 // the batch has already been applied. Applying is one-way: the correction is
 // a multiplicative scale on the datasheet, so a second pass compounds it.

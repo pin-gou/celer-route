@@ -914,6 +914,24 @@ func (m *AuthMiddleware) UpdateAuthConfig(authConfig *configstore.AuthConfig) {
 	m.authConfig.Store(authConfig)
 }
 
+// completeAdminAuth stores the authenticated admin principal, enforces RBAC
+// (centralized method+path mapping, default-deny for unknown endpoints on
+// non-platform-admin roles) and continues the chain. Legacy AuthConfig and
+// auth-disabled principals are platform-admin and therefore allowed through.
+func (m *AuthMiddleware) completeAdminAuth(ctx *fasthttp.RequestCtx, next fasthttp.RequestHandler, principal *adminPrincipal) {
+	ctx.SetUserValue(schemas.IsLocalAdminContextKey, true)
+	setAdminPrincipalOnContext(ctx, principal)
+	if !adminRequestAllowed(principal.Role, string(ctx.Method()), string(ctx.Path())) {
+		if logger != nil {
+			logger.Warn("rbac: admin request denied role=%s actor=%s method=%s path=%s",
+				principal.Role, principal.Username, string(ctx.Method()), string(ctx.Path()))
+		}
+		SendError(ctx, fasthttp.StatusForbidden, "Forbidden: insufficient permissions for this role")
+		return
+	}
+	next(ctx)
+}
+
 // CheckBootstrapToken reports whether token matches the configured setup token.
 // It returns true (no token required) once an admin account already exists, so
 // this only ever gates the very first admin account. When no admin exists yet and
@@ -1004,6 +1022,7 @@ func (m *AuthMiddleware) APIMiddleware() schemas.BifrostHTTPMiddleware {
 	systemWhitelistedRoutes := []string{
 		"/api/session/is-auth-enabled",
 		"/api/session/login",
+		"/api/session/login/2fa",
 		"/api/oauth/callback",
 		"/health",
 		"/login",
@@ -1087,6 +1106,8 @@ var sensitiveWhitelistedPrefixes = []string{
 	"/api/mcp/",
 	"/api/skills/",
 	"/api/users",
+	"/api/admin-users/",
+	"/api/sessions/",
 }
 
 // wildcardOpensSensitiveRoute reports whether a "*"-suffixed whitelist route
@@ -1147,12 +1168,17 @@ func (m *AuthMiddleware) middleware(shouldSkip func(*configstore.AuthConfig, str
 				// can still demand real authentication even while the rest of
 				// the API is intentionally open.
 				ctx.SetUserValue(schemas.BifrostContextKeySessionToken, "")
-				// Mark as local admin so downstream RBAC bypasses cleanly when
-				// auth is fully disabled; otherwise RBAC 401s and the UI enters
-				// a logout/login redirect loop.
-				ctx.SetUserValue(schemas.IsLocalAdminContextKey, true)
 				ctx.SetUserValue(schemas.BifrostContextKeyAuthBypassed, true)
-				next(ctx)
+				username := legacyAdminUsername(authConfig)
+				if username == "" {
+					username = "local-admin"
+				}
+				m.completeAdminAuth(ctx, next, &adminPrincipal{
+					Username:     username,
+					Role:         tables.AdminRolePlatformAdmin,
+					Legacy:       true,
+					AuthBypassed: true,
+				})
 				return
 			}
 			// Match the whitelist against the path only
@@ -1182,14 +1208,17 @@ func (m *AuthMiddleware) middleware(shouldSkip func(*configstore.AuthConfig, str
 						// If no Authorization header, fall through to return 401 below
 						// (or the shouldSkip check above already passed them through).
 					} else {
+						legacyUser := legacyAdminUsername(authConfig)
 						// Prefer short-lived ticket-based auth (from POST /api/session/ws-ticket)
 						ticket := string(ctx.Request.URI().QueryArgs().Peek("ticket"))
 						if ticket != "" && m.wsTicketStore != nil {
 							sessionToken := m.wsTicketStore.Consume(ticket)
-							if sessionToken != "" && validateSession(ctx, m.store, sessionToken) {
-								ctx.SetUserValue(schemas.BifrostContextKeySessionToken, sessionToken)
-								next(ctx)
-								return
+							if sessionToken != "" {
+								if principal, _, ok := resolveAdminSession(ctx, m.store, sessionToken, legacyUser); ok {
+									ctx.SetUserValue(schemas.BifrostContextKeySessionToken, sessionToken)
+									m.completeAdminAuth(ctx, next, principal)
+									return
+								}
 							}
 							SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")
 							return
@@ -1197,9 +1226,9 @@ func (m *AuthMiddleware) middleware(shouldSkip func(*configstore.AuthConfig, str
 						// Fallback: legacy ?token= param (for backward compatibility)
 						token := string(ctx.Request.URI().QueryArgs().Peek("token"))
 						if token != "" {
-							if validateSession(ctx, m.store, token) {
+							if principal, _, ok := resolveAdminSession(ctx, m.store, token, legacyUser); ok {
 								ctx.SetUserValue(schemas.BifrostContextKeySessionToken, token)
-								next(ctx)
+								m.completeAdminAuth(ctx, next, principal)
 								return
 							}
 							SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")
@@ -1207,10 +1236,12 @@ func (m *AuthMiddleware) middleware(shouldSkip func(*configstore.AuthConfig, str
 						}
 						// Fallback: cookie-based WS auth
 						cookieToken := string(ctx.Request.Header.Cookie("token"))
-						if cookieToken != "" && validateSession(ctx, m.store, cookieToken) {
-							ctx.SetUserValue(schemas.BifrostContextKeySessionToken, cookieToken)
-							next(ctx)
-							return
+						if cookieToken != "" {
+							if principal, _, ok := resolveAdminSession(ctx, m.store, cookieToken, legacyUser); ok {
+								ctx.SetUserValue(schemas.BifrostContextKeySessionToken, cookieToken)
+								m.completeAdminAuth(ctx, next, principal)
+								return
+							}
 						}
 						SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")
 						return
@@ -1219,11 +1250,12 @@ func (m *AuthMiddleware) middleware(shouldSkip func(*configstore.AuthConfig, str
 				// Cookie-based auth fallback: if no Authorization header, check for the HTTPOnly session cookie.
 				// This supports the dashboard which relies on cookies instead of localStorage tokens.
 				cookieToken := string(ctx.Request.Header.Cookie("token"))
-				if cookieToken != "" && validateSession(ctx, m.store, cookieToken) {
-					ctx.SetUserValue(schemas.BifrostContextKeySessionToken, cookieToken)
-					ctx.SetUserValue(schemas.IsLocalAdminContextKey, true)
-					next(ctx)
-					return
+				if cookieToken != "" {
+					if principal, _, ok := resolveAdminSession(ctx, m.store, cookieToken, legacyAdminUsername(authConfig)); ok {
+						ctx.SetUserValue(schemas.BifrostContextKeySessionToken, cookieToken)
+						m.completeAdminAuth(ctx, next, principal)
+						return
+					}
 				}
 				// Last-resort: a scoped temp token (e.g. for the MCP per-user
 				// OAuth auth page accessed by a non-admin browser) can rescue
@@ -1269,57 +1301,57 @@ func (m *AuthMiddleware) middleware(shouldSkip func(*configstore.AuthConfig, str
 					SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")
 					return
 				}
-				// Continue with the next handler
-				next(ctx)
+				// Basic auth is legacy AuthConfig credentials: platform-admin.
+				m.completeAdminAuth(ctx, next, &adminPrincipal{
+					Username: legacyAdminUsername(authConfig),
+					Role:     tables.AdminRolePlatformAdmin,
+					Legacy:   true,
+				})
 				return
 			}
 			// Checking bearer auth for dashboard calls
 			if scheme == "Bearer" {
-				// We are checking for API keys first; it it seems like a valid Bifrost API key
-
-				// Verify the session
-				if !validateSession(ctx, m.store, token) {
-					// Here we will check if its the base64 of username:password
-					// This is for backward compatibility with the old auth system
-					decodedBytes, err := base64.StdEncoding.DecodeString(token)
-					if err != nil {
-						SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")
-						return
-					}
-					username, password, ok := strings.Cut(string(decodedBytes), ":")
-					if !ok {
-						SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")
-						return
-					}
-					// Verify the username and password
-					if authConfig.AdminUserName == nil || username != authConfig.AdminUserName.GetValue() {
-						SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")
-						return
-					}
-					if authConfig.AdminPassword == nil {
-						SendError(ctx, fasthttp.StatusInternalServerError, "Authentication not properly configured")
-						return
-					}
-					compare, err := encrypt.CompareHash(authConfig.AdminPassword.GetValue(), password)
-					if err != nil {
-						SendError(ctx, fasthttp.StatusInternalServerError, "Internal Server Error")
-						return
-					}
-					if !compare {
-						SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")
-						return
-					}
-					// Mark as local admin for RBAC bypass
-					ctx.SetUserValue(schemas.IsLocalAdminContextKey, true)
-					// Continue with the next handler
-					next(ctx)
+				// Verify the session first (admin_users session or legacy session).
+				if principal, _, ok := resolveAdminSession(ctx, m.store, token, legacyAdminUsername(authConfig)); ok {
+					ctx.SetUserValue(schemas.BifrostContextKeySessionToken, token)
+					m.completeAdminAuth(ctx, next, principal)
 					return
 				}
-				// setting up session in the request
-				ctx.SetUserValue(schemas.BifrostContextKeySessionToken, token)
-				ctx.SetUserValue(schemas.IsLocalAdminContextKey, true)
-				// Continue with the next handler
-				next(ctx)
+				// Here we will check if its the base64 of username:password
+				// This is for backward compatibility with the old auth system
+				decodedBytes, err := base64.StdEncoding.DecodeString(token)
+				if err != nil {
+					SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")
+					return
+				}
+				username, password, ok := strings.Cut(string(decodedBytes), ":")
+				if !ok {
+					SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")
+					return
+				}
+				// Verify the username and password
+				if authConfig.AdminUserName == nil || username != authConfig.AdminUserName.GetValue() {
+					SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")
+					return
+				}
+				if authConfig.AdminPassword == nil {
+					SendError(ctx, fasthttp.StatusInternalServerError, "Authentication not properly configured")
+					return
+				}
+				compare, err := encrypt.CompareHash(authConfig.AdminPassword.GetValue(), password)
+				if err != nil {
+					SendError(ctx, fasthttp.StatusInternalServerError, "Internal Server Error")
+					return
+				}
+				if !compare {
+					SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")
+					return
+				}
+				m.completeAdminAuth(ctx, next, &adminPrincipal{
+					Username: legacyAdminUsername(authConfig),
+					Role:     tables.AdminRolePlatformAdmin,
+					Legacy:   true,
+				})
 				return
 			}
 			SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")

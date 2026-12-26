@@ -20,13 +20,22 @@ import (
 // the existing SessionHandler (admin login) so future contributors can
 // reason about both paths side-by-side.
 type MemberSessionHandler struct {
-	store configstore.ConfigStore
+	store   configstore.ConfigStore
+	limiter *LoginRateLimiter
 }
 
 // NewMemberSessionHandler creates a new member session handler. store must
 // be non-nil and support the user / session CRUD added in Phase 1.
 func NewMemberSessionHandler(store configstore.ConfigStore) *MemberSessionHandler {
-	return &MemberSessionHandler{store: store}
+	return &MemberSessionHandler{
+		store:   store,
+		limiter: NewLoginRateLimiter(LoginLimiterOptions{}),
+	}
+}
+
+// SetLoginRateLimiter swaps the in-memory login failure limiter (tests/tuning).
+func (h *MemberSessionHandler) SetLoginRateLimiter(l *LoginRateLimiter) {
+	h.limiter = l
 }
 
 // RegisterRoutes wires the four member endpoints onto the supplied router.
@@ -74,6 +83,15 @@ func (h *MemberSessionHandler) login(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "Email and password are required")
 		return
 	}
+	limiterKey := loginLimiterKey("member", email, ctx)
+	if allowed, retryAfter := h.limiter.Allowed(limiterKey); !allowed {
+		if retryAfter > 0 {
+			ctx.Response.Header.Set("Retry-After", fmt.Sprintf("%d", int(retryAfter.Seconds()+0.999)))
+		}
+		h.logMemberSecurity(ctx, "member login rate limited", email)
+		SendError(ctx, fasthttp.StatusTooManyRequests, "Too many failed login attempts. Please try again later.")
+		return
+	}
 	user, err := h.store.GetUserByEmail(ctx, email)
 	if err != nil {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to look up user: %v", err))
@@ -83,6 +101,11 @@ func (h *MemberSessionHandler) login(ctx *fasthttp.RequestCtx) {
 		// We deliberately collapse "no such user", "disabled user", and
 		// "pending user" into a single 401 so an attacker can't probe the
 		// user table by status. The same applies to a wrong password.
+		if user == nil {
+			dummyPasswordCompare(payload.Password)
+		}
+		h.limiter.RecordFailure(limiterKey)
+		h.logMemberSecurity(ctx, "member login failed", email)
 		SendError(ctx, fasthttp.StatusUnauthorized, "Invalid email or password")
 		return
 	}
@@ -92,9 +115,12 @@ func (h *MemberSessionHandler) login(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	if !ok {
+		h.limiter.RecordFailure(limiterKey)
+		h.logMemberSecurity(ctx, "member login failed", email)
 		SendError(ctx, fasthttp.StatusUnauthorized, "Invalid email or password")
 		return
 	}
+	h.limiter.Reset(limiterKey)
 
 	// Compose the cookie token: "<user_id>:<random>". The random half is
 	// what we persist in the sessions table (the BeforeSave hook hashes
@@ -125,6 +151,13 @@ func (h *MemberSessionHandler) login(ctx *fasthttp.RequestCtx) {
 		"message": "Login successful",
 		"user":    memberUserView(user),
 	})
+}
+
+func (h *MemberSessionHandler) logMemberSecurity(ctx *fasthttp.RequestCtx, event, email string) {
+	if logger == nil {
+		return
+	}
+	logger.Warn("security: %s identifier=%s ip=%s", event, email, loginClientIP(ctx))
 }
 
 // logout handles POST /api/member/logout. It deletes the underlying

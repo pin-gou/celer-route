@@ -125,6 +125,15 @@ var auditAllowedFields = map[string]struct{}{
 	"period_start":            {},
 	"period_end":              {},
 	"trigger":                 {},
+	"username":                {},
+	"actor_role":              {},
+	"totp_enabled":            {},
+	"admin_user_id":           {},
+	"revoked_count":           {},
+	"session_kind":            {},
+	"session_id":              {},
+	"password_generated":      {},
+	"legacy":                  {},
 }
 
 func truncateAuditString(v string, max int) string {
@@ -377,10 +386,17 @@ func auditRequestActor(ctx *fasthttp.RequestCtx, store configstore.ConfigStore) 
 	return auditActorAdmin, auditAdminActor(ctx, store)
 }
 
-// auditAdminActor resolves the admin operator name from the store. It mirrors
-// adminActorFromStore but accepts the *fasthttp.RequestCtx used by handlers.
+// auditAdminActor resolves the admin operator name from the request context
+// (admin_users principal when present) or falls back to the legacy AuthConfig
+// admin username.
 func auditAdminActor(ctx *fasthttp.RequestCtx, store configstore.ConfigStore) (actor string) {
-	if ctx == nil || store == nil {
+	if ctx == nil {
+		return ""
+	}
+	if p := currentAdminPrincipal(ctx); p != nil && strings.TrimSpace(p.Username) != "" {
+		return strings.TrimSpace(p.Username)
+	}
+	if store == nil {
 		return ""
 	}
 	defer func() {
@@ -396,4 +412,24 @@ func auditAdminActor(ctx *fasthttp.RequestCtx, store configstore.ConfigStore) (a
 		return ""
 	}
 	return strings.TrimSpace(cfg.AdminUserName.GetValue())
+}
+
+// auditAdminActorIdentity returns the acting admin's stable ID (admin user ID
+// when present, else username), display username and role for audit rows.
+func auditAdminActorIdentity(ctx *fasthttp.RequestCtx, store configstore.ConfigStore) (actorID, username, role string, legacy bool) {
+	if p := currentAdminPrincipal(ctx); p != nil {
+		actorID = p.UserID
+		if actorID == "" {
+			actorID = p.Username
+		}
+		username = p.Username
+		role = p.Role
+		legacy = p.Legacy
+		return
+	}
+	username = auditAdminActor(ctx, store)
+	actorID = username
+	role = tables.AdminRolePlatformAdmin
+	legacy = true
+	return
 }

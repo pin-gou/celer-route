@@ -31,6 +31,7 @@ const (
 	sensitiveFilterProviderProxy   = "proxy_config_json != '' AND proxy_config_json IS NOT NULL"
 	sensitiveFilterVectorStoreCfg  = "config IS NOT NULL AND config != ''"
 	sensitiveFilterPluginCfg       = "config_json != '' AND config_json != '{}'"
+	sensitiveFilterAdminTOTPSecret = "totp_secret_encrypted != ''"
 )
 
 // sensitiveTableSpec pairs a table with the predicate that identifies its
@@ -57,6 +58,7 @@ var sensitiveTables = []sensitiveTableSpec{
 	{"config_providers", &tables.TableProvider{}, sensitiveFilterProviderProxy},
 	{"config_vector_store", &tables.TableVectorStoreConfig{}, sensitiveFilterVectorStoreCfg},
 	{"config_plugins", &tables.TablePlugin{}, sensitiveFilterPluginCfg},
+	{"admin_users", &tables.TableAdminUser{}, sensitiveFilterAdminTOTPSecret},
 }
 
 // plaintextWhere builds the WHERE clause selecting rows that still need
@@ -154,6 +156,13 @@ func (s *RDBConfigStore) EncryptPlaintextRows(ctx context.Context) error {
 	count, err = s.encryptPlaintextPlugins(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to encrypt plugin configs: %w", err)
+	}
+	totalEncrypted += count
+
+	// admin_users (TOTP secrets)
+	count, err = s.encryptPlaintextAdminUsers(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to encrypt admin user TOTP secrets: %w", err)
 	}
 	totalEncrypted += count
 
@@ -349,6 +358,36 @@ func (s *RDBConfigStore) encryptPlaintextSessions(ctx context.Context) (int, err
 			return count, err
 		}
 		count += len(sessions)
+	}
+	return count, nil
+}
+
+// encryptPlaintextAdminUsers encrypts pending/active admin_users TOTP secrets
+// stored in plaintext. The TableAdminUser.BeforeSave hook handles encryption.
+func (s *RDBConfigStore) encryptPlaintextAdminUsers(ctx context.Context) (int, error) {
+	var count int
+	for {
+		var rows []tables.TableAdminUser
+		if err := s.DB().WithContext(ctx).
+			Where(plaintextWhere(sensitiveFilterAdminTOTPSecret), encryptionStatusPlainText).
+			Limit(encryptionBatchSize).
+			Find(&rows).Error; err != nil {
+			return count, err
+		}
+		if len(rows) == 0 {
+			break
+		}
+		if err := s.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			for i := range rows {
+				if err := tx.Save(&rows[i]).Error; err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return count, err
+		}
+		count += len(rows)
 	}
 	return count, nil
 }

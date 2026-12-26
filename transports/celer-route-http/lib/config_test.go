@@ -1255,6 +1255,58 @@ func (m *MockConfigStore) DeleteMemberSessionsByUserID(ctx context.Context, user
 	return nil
 }
 
+func (m *MockConfigStore) GetSessionByID(ctx context.Context, id int) (*tables.SessionsTable, error) {
+	return nil, nil
+}
+
+func (m *MockConfigStore) DeleteSessionByID(ctx context.Context, id int) (bool, error) {
+	return false, nil
+}
+
+func (m *MockConfigStore) ListSessions(ctx context.Context, params configstore.SessionsQueryParams) ([]tables.SessionsTable, int64, error) {
+	return nil, 0, nil
+}
+
+func (m *MockConfigStore) DeleteAdminSessionsByAdminUserID(ctx context.Context, adminUserID string) error {
+	return nil
+}
+
+func (m *MockConfigStore) RevokeAdminSessionsExcept(ctx context.Context, adminUserID *string, keepSessionID int) (int64, error) {
+	return 0, nil
+}
+
+func (m *MockConfigStore) GetAdminUserByID(ctx context.Context, id string) (*tables.TableAdminUser, error) {
+	return nil, nil
+}
+
+func (m *MockConfigStore) GetAdminUserByUsername(ctx context.Context, username string) (*tables.TableAdminUser, error) {
+	return nil, nil
+}
+
+func (m *MockConfigStore) ListAdminUsers(ctx context.Context, params configstore.AdminUserQueryParams) ([]tables.TableAdminUser, int64, error) {
+	return nil, 0, nil
+}
+
+func (m *MockConfigStore) CreateAdminUser(ctx context.Context, user *tables.TableAdminUser) error {
+	return nil
+}
+
+func (m *MockConfigStore) UpdateAdminUser(ctx context.Context, user *tables.TableAdminUser) error {
+	return nil
+}
+
+func (m *MockConfigStore) UpdateAdminUserWithPlatformAdminGuard(ctx context.Context, user *tables.TableAdminUser) error {
+	return nil
+}
+
+func (m *MockConfigStore) DeleteAdminUser(ctx context.Context, id string) error {
+	return nil
+}
+
+func (m *MockConfigStore) UpdateAdminUserLastLoginAt(ctx context.Context, id string, at time.Time) error {
+	return nil
+}
+
 // Phase 1 /temp/team — user + team-member CRUD stubs. Real tests in
 // transports/celer-route-http/handlers/member_auth_test.go exercise these
 // via a focused fake; this mock just satisfies the interface so other
