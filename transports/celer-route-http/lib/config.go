@@ -41,6 +41,7 @@ import (
 	"github.com/pin-gou/celer-route/framework/oauth2"
 	"github.com/pin-gou/celer-route/framework/objectstore"
 	plugins "github.com/pin-gou/celer-route/framework/plugins"
+	"github.com/pin-gou/celer-route/framework/reconciliation"
 	"github.com/pin-gou/celer-route/framework/vectorstore"
 	"github.com/pin-gou/celer-route/plugins/compat"
 	"github.com/pin-gou/celer-route/plugins/governance"
@@ -218,6 +219,7 @@ type ConfigData struct {
 	MCP               *schemas.MCPConfig                    `json:"mcp,omitempty"`
 	Webhooks          []*WebhookEndpointConfig              `json:"webhooks,omitempty"`
 	Notifications     *extnotify.Config                     `json:"notifications,omitempty"`
+	Reconciliation    *reconciliation.Config                `json:"reconciliation,omitempty"`
 	Governance        *configstore.GovernanceConfig         `json:"governance,omitempty"`
 	VectorStoreConfig *vectorstore.Config                   `json:"vector_store,omitempty"`
 	ConfigStoreConfig *configstore.Config                   `json:"config_store,omitempty"`
@@ -525,6 +527,7 @@ func (cd *ConfigData) UnmarshalJSON(data []byte) error {
 		MCP                   *schemas.MCPConfig                    `json:"mcp,omitempty"`
 		Webhooks              []*WebhookEndpointConfig              `json:"webhooks,omitempty"`
 		Notifications         *extnotify.Config                     `json:"notifications,omitempty"`
+		Reconciliation        *reconciliation.Config                `json:"reconciliation,omitempty"`
 		Governance            *configstore.GovernanceConfig         `json:"governance,omitempty"`
 		VectorStoreConfig     json.RawMessage                       `json:"vector_store,omitempty"`
 		ConfigStoreConfig     json.RawMessage                       `json:"config_store,omitempty"`
@@ -556,6 +559,7 @@ func (cd *ConfigData) UnmarshalJSON(data []byte) error {
 	cd.MCP = temp.MCP
 	cd.Webhooks = temp.Webhooks
 	cd.Notifications = temp.Notifications
+	cd.Reconciliation = temp.Reconciliation
 	cd.Governance = temp.Governance
 	cd.Plugins = temp.Plugins
 	cd.WebSocket = temp.WebSocket
@@ -677,6 +681,11 @@ type Config struct {
 	// config (SMTP/Slack). Defaults to all channels disabled; never persisted
 	// or serialized by GET /api/config.
 	Notifications *extnotify.Config
+
+	// Reconciliation holds the config.json-only provider usage API clients
+	// and default-disabled schedule metadata (P4c). Credentials are SecretVar
+	// values; nothing here is persisted or serialized by GET /api/config.
+	Reconciliation *reconciliation.Config
 
 	// SetupToken is the resolved operator-provisioned bootstrap secret (see
 	// ConfigData.SetupToken / resolveSetupToken). Empty when the operator hasn't
@@ -1078,6 +1087,13 @@ func LoadConfig(ctx context.Context, configDirPath string) (*Config, error) {
 	// email, TLS mode or missing required field fails startup loudly without
 	// ever echoing credentials.
 	if err := loadNotificationsConfig(config, &configData); err != nil {
+		return nil, err
+	}
+	// 7b. Provider usage API reconciliation config (config.json-only, default
+	// disabled). Enabled providers/schedules are validated strictly here so
+	// missing credentials, non-https/private base URLs or invalid schedule
+	// settings fail startup loudly without echoing credentials.
+	if err := loadReconciliationConfig(config, &configData); err != nil {
 		return nil, err
 	}
 	// 8. Governance config
@@ -2741,6 +2757,22 @@ func loadNotificationsConfig(config *Config, configData *ConfigData) error {
 		return fmt.Errorf("invalid notifications configuration: %w", err)
 	}
 	config.Notifications = cfg
+	return nil
+}
+
+// loadReconciliationConfig normalizes and validates the opt-in provider usage
+// API reconciliation config (config.json-only; never persisted or returned by
+// GET /api/config). Absent config => all providers/schedule disabled.
+func loadReconciliationConfig(config *Config, configData *ConfigData) error {
+	var cfg *reconciliation.Config
+	if configData != nil {
+		cfg = configData.Reconciliation
+	}
+	cfg = cfg.Normalize()
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("invalid reconciliation configuration: %w", err)
+	}
+	config.Reconciliation = cfg
 	return nil
 }
 

@@ -1866,3 +1866,54 @@ func TestSchemaExternalNotificationChannels(t *testing.T) {
 		})
 	}
 }
+
+func TestSchemaReconciliationUsageAPIAndSchedule(t *testing.T) {
+	compiled := compileSchema(t)
+
+	valid := []struct {
+		name string
+		cfg  string
+	}{
+		{name: "absent reconciliation defaults disabled", cfg: `{}`},
+		{
+			name: "disabled reconciliation with staged fields",
+			cfg:  `{"reconciliation":{"usage_api":{"enabled":false,"openai":{"enabled":true,"api_key":"env.OPENAI_USAGE_KEY","base_url":"https://api.openai.com"}},"schedule":{"enabled":false,"interval_seconds":3600,"period":"previous_month"}}}`,
+		},
+		{
+			name: "enabled openai with secret object and schedule",
+			cfg:  `{"reconciliation":{"usage_api":{"enabled":true,"openai":{"enabled":true,"api_key":{"ref":"env.OPENAI_USAGE_KEY","type":"env"}}},"schedule":{"enabled":true,"interval_seconds":21600,"period":"previous_month"}}}`,
+		},
+		{
+			name: "enabled anthropic and deepseek",
+			cfg:  `{"reconciliation":{"usage_api":{"enabled":true,"anthropic":{"enabled":true,"api_key":"env.ANTHROPIC_ADMIN_KEY"},"deepseek":{"enabled":true,"api_key":"vault.recon/deepseek"}}}}`,
+		},
+	}
+	for _, tc := range valid {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateConfig(t, compiled, tc.cfg); err != nil {
+				t.Fatalf("config should be valid: %v", err)
+			}
+		})
+	}
+
+	invalid := []struct {
+		name string
+		cfg  string
+	}{
+		{name: "unknown reconciliation field", cfg: `{"reconciliation":{"pager":{"enabled":true}}}`},
+		{name: "unknown usage_api provider field", cfg: `{"reconciliation":{"usage_api":{"enabled":false,"openai":{"enabled":false,"organization":"x"}}}}`},
+		{name: "unknown provider field allow_private_network", cfg: `{"reconciliation":{"usage_api":{"enabled":false,"openai":{"enabled":false,"allow_private_network":true}}}}`},
+		{name: "unknown schedule field", cfg: `{"reconciliation":{"schedule":{"enabled":false,"cron":"0 0 * * *"}}}`},
+		{name: "invalid schedule period", cfg: `{"reconciliation":{"schedule":{"enabled":false,"period":"current_month"}}}`},
+		{name: "schedule interval below min", cfg: `{"reconciliation":{"schedule":{"enabled":false,"interval_seconds":30}}}`},
+		{name: "schedule interval above max", cfg: `{"reconciliation":{"schedule":{"enabled":false,"interval_seconds":700000}}}`},
+		{name: "secret object unknown field", cfg: `{"reconciliation":{"usage_api":{"enabled":false,"openai":{"enabled":false,"api_key":{"value":"x","extra":1}}}}}`},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateConfig(t, compiled, tc.cfg); err == nil {
+				t.Fatalf("config should be invalid: %s", tc.cfg)
+			}
+		})
+	}
+}

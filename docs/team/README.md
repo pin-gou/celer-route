@@ -185,7 +185,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 |---|---|
 | `standard_prices` | 版本化标准价簿：按 `(provider, model, effective_from)`，改价只新增不覆盖（旧 id 复用/重复版本返回 409）；仅未来生效行可删除；`model="*"` 为 provider 默认行；USD 单币种（`fx_rate` 仅历史兼容 no-op）；Sync 支持倍率 + 预览/确认并按 `(provider, model)` 去重跳过已生效版本 |
 | `team_pricing_profiles` | 团队特例：`mode` = standard（按价簿 × margin 计费）/ actual（自备账号按实际成本），`margin_multiplier ≥ 1`；无 profile 默认 standard × 1.0；团队详情提供配置 UI，cost 报表按窗口末 `effective_from ≤ end` 取价应用该定价档 |
-| `billing_reconciliations` | 对账批次：供应商 usage API（首批 openai / anthropic / deepseek；当前未接入凭据客户端）、上传发票 CSV 或手工录入；对比供应商账单与网关 Σactual 算 delta 修正系数；能力状态由运行时推导，无 usage API 时页面降级为发票/手工并隐藏 run |
+| `billing_reconciliations` | 对账批次：供应商 usage API（首批 openai / anthropic / deepseek；P4c 默认关闭、config.json SecretVar 凭据、USD-only、SSRF-safe HTTP client）、上传发票 CSV 或手工录入；对比供应商账单与网关 Σactual 算 delta 修正系数；能力状态由运行时推导，无可用 usage API 时页面仍降级为发票/手工并隐藏 run；配置后展示客户端/凭据来源/定时任务安全状态 |
 
 ### 业务流程
 
@@ -199,8 +199,9 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
            →  budget-forecast（每小时 budget_snapshots 拟合耗尽时间；展示预算归属与范围筛选）
            →  idle-keys（N 天未用 VK，服务端分页/搜索/仅 active，展示 team/user 归属）
                 ↓ 发现偏差
-对账校准  →  reconciliation：capabilities（无 usage API 时上传发票 CSV / 手工录入，按 (provider, period)
-           │                复用同期 pending/error/unsupported usage_api 批次，避免重复批次）
+对账校准  →  reconciliation：capabilities（无可用 usage API 时上传发票 CSV / 手工录入，按 (provider, period)
+           │                复用同期 pending/error/unsupported usage_api 批次，避免重复批次；
+           │                配置 reconciliation.usage_api 后 run 真实拉取 USD 账单，失败写脱敏 error 批次）
            │   → preview（看差异、修正比例、受影响日志）→ apply（事务；按 provider/gateway 比例校准 actual 侧
            │                 datasheet，不改 standard_prices；刷新运行时 pricing cache；24h sync 保留校准系数；
            │                历史日志需运行既有 cost-recalc 重算）
@@ -208,8 +209,8 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
            校准后的实际成本回到价本；标准价簿需由管理员另行新建版本调整（对账不会静默改写客户账单）
 ```
 
-后台任务（sidekiq）：`reconciliationjob` 为可按需内联执行的 run（`POST /api/reports/reconciliations/run`）并提供可注册/入队接口，
-**没有后台定时对账 ticker**（不会隐式批量拉账单）；`budgetsnapshotjob`（每小时采样）、
+后台任务（sidekiq）：`reconciliationjob` 为可按需内联执行的 run（`POST /api/reports/reconciliations/run`）并提供可注册/入队接口；
+`reconciliation_schedule` 定时对账仅在 `reconciliation.schedule.enabled=true` 且存在可用 provider 时注册/运行（默认关闭，无 ticker、无启动同步网络调用；默认上一个完整 UTC 自然月、按 provider+period 幂等、写 system actor 审计）；`budgetsnapshotjob`（每小时采样）、
 `idlevkjob`（每 30 分钟扫日志刷新 `last_used_at`）。
 
 ### 业务边界（仍未实现 / 刻意延后）
@@ -218,11 +219,9 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
   都按标准价簿 × 团队定价档（mode=standard|actual + margin）展示并显式区分 `cost_standard`/`cost_billed`/`cost_actual`/`delta`；
   普通成员的 `/member/usage` 仍只读本人 actual 与额度水位，不开放团队标准账单。
 - **团队只读账单边界**：团队作用域端点只复用既有 cost 查询/取价逻辑（SQL 层强制 `TeamIDs=[team_id]`），不返回 provider key 元数据、
-  payload 或他团队记录；周期对账单按 UTC 自然月（默认上月），CSV 导出做公式前缀转义；不做外部供应商 usage API 自动拉取/定时对账、
-  多币种/FX、退款/信用额度，也不迁移价簿 actor/reason 审计字段（留后续）。
+  payload 或他团队记录；周期对账单按 UTC 自然月（默认上月），CSV 导出做公式前缀转义；不做多币种/FX、退款/信用额度，也不迁移价簿 actor/reason 审计字段（留后续）；外部供应商 usage API 自动拉取与默认关闭定时对账已由 P4c 落地（仅平台管理员 config.json 管理）。
 - **对账只校准 actual 侧**：不静默修改 `standard_prices`；apply 后运行时取价缓存立即刷新，但历史日志成本由既有 cost-recalc 重算。
-- **未实现项**：外部 usage API 凭据客户端/自动拉取（当前 capabilities 明确 `usage_api_available=false`）、后台定时对账 ticker、
-  价簿 actor/reason 审计字段与对账结构化快照表（需新增迁移，显式延后）、多币种/FX 换算。
+- **未实现项**：价簿 actor/reason 审计字段与对账结构化快照表（需新增迁移，显式延后）、多币种/FX 换算；外部 usage API 凭据客户端/自动拉取与默认关闭定时对账已由 P4c 落地（见阶段 16）。
 - **兼容边界**：旧日志 `cost_accuracy=unknown` 保持历史真实默认值不回填；默认零新增配置/环境变量/数据库迁移。
 
 ### 业务价值
@@ -314,7 +313,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 | 安全操作缺统一结构化日志与持久审计 | 保留结构化进程日志 + 新增 `audit_logs` 持久化审计（P1）：团队 owner 工作台写操作与 provider rotate、成员 VK rotate/disable、管理员 VK rotate/disable/delete、用户停用/重置令牌/角色状态、标准价簿/定价档/对账 apply、告警规则 CRUD、预算相关写入均写审计；白名单 diff 绝不记录密钥/令牌/密码；admin `/workspace/audit` 与 `GET /api/audit-logs` 查询；**团队审计只读/CSV 导出/留存清理留后续** |
 | 官网缺安全专题与事实错误 | 官网新增静态加密、Provider 凭证轮换、成员安全、unsafe 团队密钥、MCP 严格 SSRF 文档；`dashboard-auth` 修正为 bcrypt 与 cookie/Bearer/Basic/temp token 认证方式；部署文档补齐必配加密字段与迁移流程 |
 
-**后续未实现边界**（显式延后，不阻塞前四条业务流程）：key/salt 轮换工具、MCP 内网放行字段、2FA/TOTP、登录失败锁定/限流、多管理员/RBAC 新资源、成员端/团队 owner 告警中心；团队内成员额度（P2a）、团队日志投影（P2b）、站内通知（P4）、团队只读账单/周期对账单（P4a）、团队告警中心（P4b1）与默认关闭的 SMTP/Slack 外部通知通道（P4b2）已落地，仍待做的有外部 usage API 对账（P4c）、团队审计只读/导出/留存清理与价簿 actor/reason 审计字段（后续阶段）。公网部署建议先在反向代理层做登录接口限流、网络隔离与 TLS 终止。
+**后续未实现边界**（显式延后，不阻塞前四条业务流程）：key/salt 轮换工具、MCP 内网放行字段、2FA/TOTP、登录失败锁定/限流、多管理员/RBAC 新资源、成员端/团队 owner 告警中心；团队内成员额度（P2a）、团队日志投影（P2b）、站内通知（P4）、团队只读账单/周期对账单（P4a）、团队告警中心（P4b1）、默认关闭的 SMTP/Slack 外部通知通道（P4b2）与默认关闭的供应商 usage API 对账/定时对账（P4c）已落地，仍待做的有团队审计只读/导出/留存清理与价簿 actor/reason 审计字段（后续阶段）。公网部署建议先在反向代理层做登录接口限流、网络隔离与 TLS 终止。
 
 多团队多成员之后，攻击面和误配置面都放大了；这些加固是前四条业务流程能上生产的前提。
 
@@ -360,6 +359,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 | 阶段 13 | 站内通知 P2b（D4）：`notifications` 表 + 幂等可回滚迁移；成员/管理员 audience 隔离端点（列表/未读数/单条已读/全部已读）；审批/邀请/成员变更/团队额度/告警事件 best-effort 通知接线；密钥到期提醒 sidekiq job（每日扫描 7 天内/已过期 active VK，keyset 分页 + 按 kind/user/target 去重）；成员端与管理端铃铛（未读徽标、分页、已读、站内 link 白名单跳转）；哨兵脱敏/隔离/事件集成/到期提醒测试与文档同步；不做外部通道（SMTP/Slack/usage API）与留存清理 job |
 | 阶段 14 | 告警运营化与团队告警中心（P4b1）：alert_rules/alert_events additive severity/created_by_user_id/ack/silence 列与幂等可回滚迁移；`rate_limit_rate`（429 比例）与 `latency_p95_ms` 指标及新增 webhook 事件枚举；ack 幂等、事件静默仅抑制通知/投递且保持冷却/恢复语义不变；管理员 ack/静默端点与 severity/acknowledged 过滤；团队 `/api/member/teams/{team_id}/alert-events*` + 只读 `alert-rules`（D1/D2 授权/404 折叠/跨团队隔离）；触发/恢复/ack/静默审计与团队 owner 告警站内通知；前端 admin severity/ack/静默展示与操作 + 团队工作台「告警」Tab；Go/日志/治理/迁移测试、i18n/build 与文档同步；不做 SMTP/Slack/usage API 对账/多管理员 RBAC/留存清理 |
 | 阶段 15 | 外部通知通道 P4b2（SMTP/Slack，默认关闭）：`notifications.{smtp,slack,delivery}` config.json schema + SecretVar（env/vault）校验；告警 firing 扇出（admin_recipients + team active owner/admin 邮箱去重；静默不投递）；`external_notification_deliveries` 表 + 幂等可回滚迁移；sidekiq 异步投递有界重试/指数退避/超时；SMTP net/smtp 强制 TLS 证书校验与模板头注入防护；Slack https + 严格 SSRF 拨号/重定向拒绝/错误脱敏；管理员状态/测试发送/投递历史端点与 `/workspace/config/notifications` UI、告警事件详情外部投递展示；不做 usage API 对账/多管理员 RBAC/自定义 webhook 新协议/手动重投界面/P2b 通知外部扇出 |
+| 阶段 16 | 供应商 usage API 对账 P4c（默认关闭）：`reconciliation.usage_api`/`schedule` config.json schema + SecretVar 凭据/SSRF-safe base_url 校验；`framework/reconciliation` openai/anthropic/deepseek adapter（超时/有限重试/4xx/5xx 分类/响应上限/USD-only 拒绝非 USD/错误日志脱敏）；capabilities additive 客户端/来源/schedule 安全状态；run 配置可用时真实拉取并支持 error 批次复用/幂等跳过/脱敏错误反馈，run 写审计；`reconciliation_schedule` sidekiq job 默认不注册，启用后按上一完整 UTC 月串行/幂等/多节点确定性 job id 去重/partial success/system actor 审计；前端对账页状态/定时任务/边界说明；不做多币种/FX、价簿 actor/reason/对账快照表、UI 写凭据、不改 `core/` |
 
 ## 刻意取舍
 
@@ -381,8 +381,8 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 
 仍未纳入本目标的边界：成员创建 VK 的 201 响应**已裁剪**为一次性 `value` + 基础归属字段（移除 provider key 元数据，见目标 5）；
 存量 `allow_all_keys=true` 团队 VK 仍只提供只读排查端点 + UI 逐键修复闭环，不提供批量自动修复；
-价簿 actor/reason 审计字段、对账结构化快照、外部 usage API 客户端与定时对账 ticker 留待后续目标/迁移评审；团队 owner/admin 只读账单与周期对账单已在 P4a 落地（普通成员仍只读本人 actual）。
-目标 4 的未实现边界：外部 usage API 对账（P4c）暂不实现；多管理员 RBAC 留待 P5；
+价簿 actor/reason 审计字段与对账结构化快照留待后续迁移评审；外部 usage API 客户端与默认关闭的定时对账已在 P4c 落地；团队 owner/admin 只读账单与周期对账单已在 P4a 落地（普通成员仍只读本人 actual）。
+目标 4 的未实现边界：多管理员 RBAC 留待 P5；外部 usage API 对账已由 P4c 落地（默认关闭、仅 USD、SecretVar 凭据、SSRF-safe、定时对账默认关闭）；
 告警事件不提供自动重投或告警/快照/通知留存清理。**P4b2 已落地默认关闭的 SMTP / Slack 外部通知通道**（告警事件扇出、SecretVar 凭据不回显、SMTP TLS 证书校验与模板注入防护、Slack 严格 SSRF、sidekiq 有界重试与投递历史、管理员状态/测试发送/历史端点与 UI）；**P4b1 已落地告警运营化与团队告警中心**（严重度、ack/事件级静默、429 比例与延迟 p95 指标、团队工作台告警 Tab、审计与团队 owner 告警通知）；**P2b 已落地站内通知中心**（`notifications` 表、成员/管理员隔离端点、审批/邀请/成员/额度/告警事件接线、密钥到期提醒 job、双端铃铛）；仍未做 P2b 站内通知事件的外部投递、通知留存清理 job、通知重发、团队自定义订阅与任意自定义 webhook 新协议。
 目标 5 的未实现边界：key/salt 轮换工具、MCP `allow_private_network` 字段、2FA/登录限流/多管理员、
 团队审计只读/CSV 导出/审计留存清理 job（持久化审计表/管理员审计中心已落地）。

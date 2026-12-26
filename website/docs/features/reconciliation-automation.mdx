@@ -1,0 +1,164 @@
+---
+title: "供应商 Usage API 对账与定时任务"
+description: "默认关闭、config.json SecretVar 凭据、USD-only 与 SSRF 防护的供应商账单自动拉取：配置、手动运行、定时对账、审计与排障"
+sidebar_position: 8
+---
+
+# 供应商 Usage API 对账与定时任务
+
+celer-route 的账单对账（`/workspace/reports/reconciliation`）支持从供应商 **usage API**
+拉取供应商账单，与网关实际成本（Σactual）对比并生成校准批次。本功能为 **P4c** 能力：
+
+- **默认关闭**：不配置 `reconciliation` 段时，capabilities 仍返回 `usage_api_available=false`，
+  对账页面隐藏「运行对账」并引导上传发票 CSV / 手工录入；不会发起任何供应商网络请求，也不会注册
+  后台任务或 ticker。
+- **首批适配器**：`openai`、`anthropic`、`deepseek`；其他供应商继续走发票 CSV / 手工录入。
+- **仅 USD**：当前只支持 USD 账单；供应商返回非 USD 币种会直接报错拒绝（不做多币种/FX 换算）。
+- **凭据只走 `config.json` / 环境变量 / vault**：不提供 API/UI 写入凭据或回显明文。
+- **不阻塞启动与请求热路径**：手动 run 为管理员显式触发；定时任务仅在启用后由 sidekiq 异步执行；
+  首个 tick 在调度间隔之后触发，不在启动同步路径联网。
+
+## 配置（仅 `config.json`）
+
+配置位于 `config.json` 顶层 `reconciliation` 段，修改后需重启生效：
+
+```json
+{
+  "reconciliation": {
+    "usage_api": {
+      "enabled": true,
+      "openai": {
+        "enabled": true,
+        "api_key": "env.OPENAI_ADMIN_USAGE_KEY"
+      },
+      "anthropic": {
+        "enabled": false,
+        "api_key": "env.ANTHROPIC_ADMIN_KEY"
+      },
+      "deepseek": {
+        "enabled": false,
+        "api_key": "vault.recon/deepseek",
+        "base_url": "https://api.deepseek.com"
+      }
+    },
+    "schedule": {
+      "enabled": false,
+      "interval_seconds": 21600,
+      "period": "previous_month"
+    }
+  }
+}
+```
+
+### 字段说明
+
+| 字段 | 说明 |
+|---|---|
+| `reconciliation.usage_api.enabled` | 全局主开关，默认 `false`。为 `false` 时所有 provider 均为 disabled，不发起任何请求 |
+| `reconciliation.usage_api.{openai,anthropic,deepseek}.enabled` | provider 开关，默认 `false`。需与全局开关同时为 `true` 才可用 |
+| `...api_key` | 供应商 API key（`SecretVar`）：字符串字面量、`"env.VAR_NAME"` 或 `"vault.path"`，也支持 `{"ref":"env.VAR","type":"env"}` 对象形式 |
+| `...base_url` | 可选基地址覆盖（测试/等价公网端点）。必须 `https`、无 userinfo/query/fragment、公网主机；loopback/私有/CGNAT/link-local/元数据地址会被拒绝 |
+| `reconciliation.schedule.enabled` | 定时对账开关，默认 `false`。启用要求 `usage_api.enabled=true` 且至少一个可用 provider |
+| `reconciliation.schedule.interval_seconds` | ticker 间隔秒数，范围 60–604800，默认 21600（6 小时）。幂等跳过使高频 tick 成本很低 |
+| `reconciliation.schedule.period` | 仅支持 `previous_month`（默认）：上一个完整 UTC 自然月 `[上月1日00:00Z, 当月1日00:00Z)` |
+
+### 启动校验
+
+- 全局启用但没有任何 provider 启用会校验失败。
+- 已启用的 provider 必须提供可解析的 `api_key`（env/vault 引用必须已解析出非空值）。
+- 启用状态下的 `base_url` 必须是 `https` + 公网主机；未知字段（例如 `allow_private_network`）
+  会被 JSON schema 拒绝。
+- 启用 `schedule` 但未启用 `usage_api` / 无可用 provider、`interval_seconds` 越界、`period`
+  非法都会使启动失败。
+- 禁用状态下允许保留字段以便暂存配置。校验错误只包含字段/供应商名，不回显凭据值、环境变量名或完整 URL。
+
+### SecretVar 与脱敏
+
+- `api_key` 永不出现于 `GET /api/config`、capabilities、日志、审计、批次 notes 或错误响应。
+  `GET /api/config` 不序列化 `reconciliation` 配置段。
+- capabilities 只暴露安全元数据：`status`（`enabled` / `disabled` / `not_configured`）、
+  `configured`、`credential_source`（`config` / `env` / `vault`）、`custom_base_url`。
+- 错误摘要入库/返回前会脱敏（`Authorization`/`Bearer`/`api_key`/`sk-` 模式），且不回显供应商响应体。
+
+### SSRF 与 HTTP 安全
+
+- 默认分别访问官方公网域名：
+  - OpenAI：`https://api.openai.com/v1/organization/costs`（`Authorization: Bearer`，unix `start_time`/`end_time`）
+  - Anthropic：`https://api.anthropic.com/v1/organizations/cost_report`（`x-api-key` + `anthropic-version`，RFC3339 `starting_at`/`ending_at`）
+  - DeepSeek：`https://api.deepseek.com/v1/billing/usage`（`Authorization: Bearer`，`start_date`/`end_date`）
+- 生产 HTTP 客户端使用 `core/network.SSRFSafeDialContext` 严格拨号（每次拨号重新解析并校验全部 IP，
+  阻断 loopback/私有/CGNAT/link-local/元数据且防 DNS rebinding）、TLS ≥ 1.2 证书校验、拒绝重定向、
+  不继承环境代理；不提供 `allow_private_network` 放宽字段。内网等价端点需运维评审的代理/公网方案。
+- 单次请求超时 15 秒；可重试错误（超时/网络/408/429/5xx）最多重试 2 次并指数退避；4xx 认证/权限/
+  不存在/请求错误不重试；响应体上限 1 MiB。
+- 测试可通过注入 `http.Client` 访问 loopback mock server，不削弱生产默认。
+
+## 手动运行（`POST /api/reports/reconciliations/run`）
+
+- 仅管理员会话可访问。body `{"provider":"openai","period":"2026-09"}`，或
+  `period_start` + `period_end`（RFC3339 / `YYYY-MM-DD`）。
+- 未配置可用 client 时行为与旧版一致：非首批 provider 写 `unsupported` 批次；首批 provider
+  写 `pending` 批次（仅捕获网关侧），响应 `requires_invoice_upload=true` 并引导发票/手工。
+- 配置可用时真实调用 provider client 并按 (provider, period) 处理批次：
+  - 成功：写 `matched` 批次（金额/模型明细/`delta = provider_cost - gateway_cost`），
+    与既有对账语义一致；preview/apply 语义不变（仅校准 actual 侧 datasheet、不改 `standard_prices`）。
+  - 已有 `matched`/`applied` 批次：幂等跳过，不再调用 provider API（响应 `skipped=true`）。
+  - 已有 `pending`/`error`/`unsupported` usage_api 批次：复用既有 batch id 与已捕获网关侧，
+    不产生重复批次（响应 `reused=true`）。
+  - 真实 client 失败：写/更新 `status=error` 批次（保留网关侧、`provider_cost=0`、
+    `delta=-gateway`、notes 为脱敏错误摘要），响应 `error_summary` 与脱敏 `message`，
+    `requires_invoice_upload=true`；可直接重跑（复用同一 error 批次重试）或用发票/手工补齐。
+  - 非首批 provider 始终 `unsupported`；首批但该 provider 未配置凭据时 `pending` 并提示配置
+    `reconciliation.usage_api`。
+- 运行写持久化审计 `reconciliation.run`（admin actor，目标类型 `billing_reconciliation`，
+  仅 provider/status/source/batch id/outcome 等白名单字段，无凭据/原始账单明细）。
+
+## 定时对账（默认关闭）
+
+- 仅当 `reconciliation.schedule.enabled=true`、`usage_api.enabled=true` 且至少一个可用 provider、
+  sidekiq runner/store/log store 可用时，server 才注册 `reconciliation_schedule` sidekiq job 与周期
+  ticker；默认配置零注册、零 goroutine、零网络。
+- 默认账期：上一个完整 UTC 自然月；按 `schedule.interval_seconds` 周期检查，同一进程同一账期只
+  入队一次，首个 tick 在间隔后触发（不阻塞启动）。
+- 多节点去重与串行：任务 ID 固定为 `reconciliation-schedule-YYYY-MM`（同账期多节点竞争入库，
+  仅一个成功）+ sidekiq 分区键 `reconciliation_schedule` 串行执行 + runner claim 在集群内唯一持有。
+- 幂等：同一 `(provider, period)` 已有 `matched`/`applied`/`pending` 批次时跳过且不调用 provider API；
+  已有 error/unsupported 批次复用并在原地重试（不会新增重复批次）。
+- 小批量串行处理所有已配置 provider；单个 provider 失败写 error 批次/结果摘要，不阻塞其他 provider，
+  任务返回 `partial_success=true` 而不是整体失败；不会终止进程。
+- 审计：每个 provider 尝试写 system actor 审计 `reconciliation.schedule_run`（含脱敏错误摘要，
+  无凭据/原始账单明细）。capabilities 的 `schedule.last_run` 为进程内安全元数据（重启清空）。
+
+## capabilities 与页面
+
+`GET /api/reports/reconciliations/capabilities` 保持既有字段兼容，并新增：
+
+- `configured_usage_api_providers`：当前可用（全局+provider 启用且凭据可解析）的 provider 列表
+- `usage_api_clients[]`：每个 provider 的 `provider/enabled/configured/status/credential_source/custom_base_url/detail`
+- `usage_api_global_enabled`、`usage_api_config_source`（`config.json`）、`usage_api_config_editable`（`false`）、`usage_api_default_disabled`（`true`）
+- `schedule`：`enabled/period/interval_seconds/default_disabled/last_run`
+
+对账页面展示客户端状态徽标、凭据来源、自定义 base URL 标记、定时任务状态/账期/间隔/最近运行摘要，
+以及「仅 USD / 凭据走 config.json / 默认关闭」说明；默认为禁用时仍保留原有降级提示并隐藏 run 表单。
+真实 run 失败时页面给出脱敏错误提示与详情；不提供 UI/API 写凭据或修改 schedule 的表单。
+
+## 排障
+
+| 现象 | 排查 |
+|---|---|
+| capabilities `usage_api_available=false` | 检查 `reconciliation.usage_api.enabled`、对应 provider `enabled`、`api_key` 是否解析（env/vault 引用可用） |
+| 启动失败提示 invalid reconciliation configuration | 按提示检查缺失字段/非法 `base_url`/schedule 参数；错误不会显示凭据 |
+| provider 状态 `not_configured` | provider 已启用但 `api_key` 为空或 env/vault 引用未解析；检查环境/SecretVar |
+| run 返回 401/403 error 批次 | 供应商凭据权限不足（如 OpenAI 需要 organization costs 权限、Anthropic 需要 Admin API key）；修复后重跑同一批次 |
+| run 返回 unsupported currency | 供应商账单非 USD；本功能不做 FX，请上传 USD 发票或手工录入 |
+| run 返回超时/5xx/限流 | 已自动有限重试；仍失败可稍后重跑（复用 error 批次）或改走发票/手工 |
+| 定时任务未执行 | 确认 `schedule.enabled=true` 且至少一个可用 provider；首个 tick 在 `interval_seconds` 后触发；同账期已有 matched/applied/pending 会跳过 |
+| 页面看不到 run 表单 | 默认未配置时按设计隐藏；配置并重启后 capabilities 返回 `usage_api_available=true` 后显示 |
+
+## 明确边界
+
+- 不做多币种 / FX 换算（USD-only，非 USD 直接拒绝）。
+- 不做价簿 actor/reason 迁移与对账结构化快照表（仍存 `notes` 文本，留后续迁移）。
+- 不提供 UI/API 写凭据或 schedule 配置（仅 `config.json` / env / vault）；不默认启用任何定时任务。
+- 不改变 `standard_prices`；apply 仍只校准 actual 侧 datasheet 并刷新运行时 pricing cache，历史日志需 cost-recalc。
+- 团队 owner/admin 只读账单与对账批次 apply 语义不变（apply 仍仅平台管理员）。

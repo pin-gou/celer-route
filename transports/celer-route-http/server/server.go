@@ -31,6 +31,7 @@ import (
 	"github.com/pin-gou/celer-route/framework/modelcatalog"
 	"github.com/pin-gou/celer-route/framework/modelcatalog/live"
 	dynamicPlugins "github.com/pin-gou/celer-route/framework/plugins"
+	"github.com/pin-gou/celer-route/framework/reconciliation"
 	"github.com/pin-gou/celer-route/framework/sidekiq"
 	"github.com/pin-gou/celer-route/framework/sidekiq/jobs"
 	"github.com/pin-gou/celer-route/framework/temptoken"
@@ -284,6 +285,9 @@ type BifrostHTTPServer struct {
 	// externalNotificationJobOnce guards the one-time registration + periodic
 	// ticker for the opt-in external notification delivery drain job.
 	externalNotificationJobOnce sync.Once
+	// reconciliationScheduleJobOnce guards the one-time registration + periodic
+	// ticker for the opt-in reconciliation schedule job (default disabled).
+	reconciliationScheduleJobOnce sync.Once
 
 	// Background live model catalog refresher. Guarded because the framework
 	// config handler can restart it from a request goroutine while the boot
@@ -2933,14 +2937,65 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 	if s.Config != nil && s.Config.ModelCatalog != nil {
 		pricingReloader = s.Config.ModelCatalog
 	}
+	reconciliationClient := reconciliation.NewClient(s.Config.Reconciliation, logger)
 	reconciliationHandler := handlers.NewReportsReconciliationHandler(
 		reconciliationStore,
 		reportsLogStore,
 		reconciliationDatasheet,
-		nil, // usage API client: wired per provider once the credentials land (Phase 5 ships the data path)
+		nil, // legacy usage client seam; the P4c rich client is wired via SetUsageClient
 		pricingReloader,
 	)
+	reconciliationHandler.SetUsageClient(reconciliationClient)
 	reconciliationHandler.RegisterRoutes(s.Router, middlewares...)
+
+	// Opt-in periodic reconciliation (P4c). Default disabled: no job
+	// registration and no ticker goroutine unless reconciliation.schedule.enabled
+	// is true with at least one usable provider client. The first tick fires
+	// after the configured interval (never on the startup sync path).
+	if reconciliationClient.HasEnabledProviders() &&
+		s.Config.Reconciliation != nil && s.Config.Reconciliation.ScheduleEnabled() &&
+		s.SidekiqRunner != nil && s.Config.ConfigStore != nil &&
+		reconciliationStore != nil && reportsLogStore != nil {
+		s.reconciliationScheduleJobOnce.Do(func() {
+			scheduleJob := jobs.NewReconciliationScheduleJob(
+				reconciliationStore,
+				reportsLogStore,
+				reconciliationClient,
+				*s.Config.Reconciliation.Schedule,
+				logger,
+			)
+			s.SidekiqRunner.Register(scheduleJob.Kind(), scheduleJob.Handle)
+			tickerCtx := ctx
+			if tickerCtx == nil {
+				tickerCtx = context.Background()
+			}
+			interval := reconciliationClient.Config().ScheduleInterval()
+			go func() {
+				defer recoverServerGoroutinePanic("reconciliation-schedule")
+				ticker := time.NewTicker(interval)
+				defer ticker.Stop()
+				lastPeriod := ""
+				for {
+					select {
+					case <-tickerCtx.Done():
+						return
+					case <-ticker.C:
+						start, end := jobs.PreviousMonthPeriod(time.Now().UTC())
+						periodKey := start.Format("2006-01")
+						if periodKey == lastPeriod {
+							continue
+						}
+						lastPeriod = periodKey
+						if _, err := jobs.EnqueueReconciliationScheduleNow(tickerCtx, s.SidekiqRunner, scheduleJob, start, end); err != nil {
+							if logger != nil {
+								logger.Warn("failed to enqueue periodic reconciliation schedule for %s: %v", periodKey, err)
+							}
+						}
+					}
+				}
+			}()
+		})
+	}
 
 	cacheStatsHandler := handlers.NewCacheStatsHandler(s.resolveCacheStats)
 	cacheStatsHandler.RegisterRoutes(s.Router, middlewares...)

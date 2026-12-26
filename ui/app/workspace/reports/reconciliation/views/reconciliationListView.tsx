@@ -49,6 +49,17 @@ function sourceVariant(source: string): "default" | "secondary" | "outline" {
 	return "default";
 }
 
+function clientStatusVariant(status: string): "default" | "secondary" | "success" | "warning" | "outline" {
+	switch (status) {
+		case "enabled":
+			return "success";
+		case "not_configured":
+			return "warning";
+		default:
+			return "secondary";
+	}
+}
+
 export default function ReconciliationListView() {
 	const { t } = useTranslation("reports");
 	const [filters, setFilters] = useQueryStates({
@@ -82,6 +93,14 @@ export default function ReconciliationListView() {
 
 	const uploadSupported = capabilities?.invoice_upload_supported !== false;
 	const manualSupported = capabilities?.manual_supported !== false;
+	const clients = capabilities?.usage_api_clients ?? [];
+	const configuredProviders =
+		capabilities?.configured_usage_api_providers && capabilities.configured_usage_api_providers.length > 0
+			? capabilities.configured_usage_api_providers
+			: capabilities?.usage_api_available
+				? (capabilities?.usage_api_providers ?? [])
+				: [];
+	const schedule = capabilities?.schedule;
 
 	type FilterPatch = Partial<{
 		provider: string | null;
@@ -169,7 +188,80 @@ export default function ReconciliationListView() {
 								<p className="text-sm font-medium">{t("reconciliation.runTitle")}</p>
 								<p className="text-muted-foreground text-xs">{t("reconciliation.runDesc")}</p>
 							</div>
-							<RunReconciliationForm providers={capabilities.usage_api_providers} />
+							<RunReconciliationForm providers={configuredProviders} />
+						</div>
+					)}
+
+					{capabilities && (
+						<div className="border-border space-y-3 rounded-sm border p-4" data-testid="reconciliation-usage-clients-card">
+							<div>
+								<p className="text-sm font-medium">{t("reconciliation.clientsTitle")}</p>
+								<p className="text-muted-foreground text-xs">{t("reconciliation.clientsDesc")}</p>
+							</div>
+							{clients.length > 0 && (
+								<div className="flex flex-wrap gap-2" data-testid="reconciliation-usage-clients">
+									{clients.map((client) => (
+										<div
+											key={client.provider}
+											className="border-border flex items-center gap-2 rounded-sm border px-2 py-1 text-xs"
+											data-testid={`reconciliation-client-${client.provider}`}
+										>
+											<span className="font-mono">{client.provider}</span>
+											<Badge variant={clientStatusVariant(client.status)} data-testid={`reconciliation-client-${client.provider}-status`}>
+												{t(`reconciliation.clientStatus_${client.status}`)}
+											</Badge>
+											{client.credential_source && (
+												<span className="text-muted-foreground" data-testid={`reconciliation-client-${client.provider}-source`}>
+													{t("reconciliation.credentialSourceLabel")}: {t(`reconciliation.credentialSource_${client.credential_source}`)}
+												</span>
+											)}
+											{client.custom_base_url && (
+												<span className="text-muted-foreground" data-testid={`reconciliation-client-${client.provider}-custom-base`}>
+													{t("reconciliation.customBaseURL")}
+												</span>
+											)}
+										</div>
+									))}
+								</div>
+							)}
+							<p className="text-muted-foreground text-xs" data-testid="reconciliation-config-boundary-note">
+								{t("reconciliation.configBoundaryNote")}
+							</p>
+							{schedule && (
+								<div className="bg-muted/30 space-y-1 rounded-sm p-3 text-xs" data-testid="reconciliation-schedule-status">
+									<div className="flex flex-wrap items-center gap-2">
+										<span className="text-sm font-medium">{t("reconciliation.scheduleTitle")}</span>
+										<Badge variant={schedule.enabled ? "success" : "secondary"} data-testid="reconciliation-schedule-badge">
+											{schedule.enabled ? t("reconciliation.scheduleEnabled") : t("reconciliation.scheduleDisabled")}
+										</Badge>
+									</div>
+									<p className="text-muted-foreground">{t("reconciliation.scheduleDesc")}</p>
+									<p className="text-muted-foreground" data-testid="reconciliation-schedule-period">
+										{t("reconciliation.schedulePeriod")}:{" "}
+										{t(`reconciliation.schedulePeriod_${schedule.period}`, { defaultValue: schedule.period })}
+									</p>
+									<p className="text-muted-foreground" data-testid="reconciliation-schedule-interval">
+										{t("reconciliation.scheduleInterval")}:{" "}
+										{t("reconciliation.scheduleIntervalSeconds", { seconds: schedule.interval_seconds })}
+									</p>
+									{schedule.last_run ? (
+										<p className="text-muted-foreground" data-testid="reconciliation-schedule-last-run">
+											{t("reconciliation.scheduleLastRun")}:{" "}
+											{t("reconciliation.scheduleLastRunSummary", {
+												status: schedule.last_run.status,
+												succeeded: schedule.last_run.succeeded,
+												failed: schedule.last_run.failed,
+												skipped: schedule.last_run.skipped,
+											})}{" "}
+											({formatUtcDateTime(schedule.last_run.completed_at)})
+										</p>
+									) : (
+										<p className="text-muted-foreground" data-testid="reconciliation-schedule-no-run">
+											{t("reconciliation.scheduleNoRun")}
+										</p>
+									)}
+								</div>
+							)}
 						</div>
 					)}
 
@@ -441,14 +533,27 @@ function RunReconciliationForm({ providers }: { providers: string[] }) {
 			)}
 
 			{result && (
-				<Alert variant="default" data-testid="reconciliation-run-result">
-					<AlertTitle>{t("reconciliation.runSuccess")}</AlertTitle>
+				<Alert variant={result.status === "error" ? "destructive" : "default"} data-testid="reconciliation-run-result">
+					<AlertTitle>{result.status === "error" ? t("reconciliation.runFailed") : t("reconciliation.runSuccess")}</AlertTitle>
 					<AlertDescription className="space-y-2">
 						<p>
 							{t("reconciliation.runResultStatus", {
 								status: t(`reconciliation.status_${result.reconciliation?.status ?? result.status}`),
 							})}
 						</p>
+						{result.status === "error" && result.message && (
+							<p data-testid="reconciliation-run-error-message">{localizeReconciliationError(result.message, t)}</p>
+						)}
+						{result.status === "error" && result.error_summary && (
+							<p className="font-mono text-xs" title={result.error_summary} data-testid="reconciliation-run-error-detail">
+								{result.error_summary}
+							</p>
+						)}
+						{result.status !== "error" && result.message && !result.usage_api_configured && (
+							<p className="text-muted-foreground text-xs" data-testid="reconciliation-run-hint">
+								{localizeReconciliationError(result.message, t)}
+							</p>
+						)}
 						{result.id && (
 							<Button asChild variant="outline" size="sm">
 								<Link

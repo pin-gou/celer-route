@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -13,6 +14,19 @@ import (
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/valyala/fasthttp"
 )
+
+// auditLogStore is the narrow write surface persistAuditEvent needs. Any
+// configstore.ConfigStore satisfies it, and test fakes can implement just
+// CreateAuditLog without the full store interface.
+type auditLogStore interface {
+	CreateAuditLog(ctx context.Context, entry *tables.TableAuditLog) error
+}
+
+// auditUserLookup is the optional user lookup used to enrich member actor
+// rows with the actor's email snapshot.
+type auditUserLookup interface {
+	GetUserByID(ctx context.Context, id string) (*tables.TableUser, error)
+}
 
 // Persistent audit trail helpers.
 //
@@ -107,6 +121,10 @@ var auditAllowedFields = map[string]struct{}{
 	"outcome":                 {},
 	"status_code":             {},
 	"channel":                 {},
+	"source":                  {},
+	"period_start":            {},
+	"period_end":              {},
+	"trigger":                 {},
 }
 
 func truncateAuditString(v string, max int) string {
@@ -213,11 +231,15 @@ func auditClientIP(ctx *fasthttp.RequestCtx) string {
 	return truncateAuditString(addr, 64)
 }
 
-func auditActorEmail(ctx *fasthttp.RequestCtx, store configstore.ConfigStore, actorType, actorID string) string {
+func auditActorEmail(ctx *fasthttp.RequestCtx, store auditLogStore, actorType, actorID string) string {
 	if actorType != auditActorMember || actorID == "" || store == nil {
 		return ""
 	}
-	user, err := store.GetUserByID(ctx, actorID)
+	lookup, ok := store.(auditUserLookup)
+	if !ok {
+		return ""
+	}
+	user, err := lookup.GetUserByID(ctx, actorID)
 	if err != nil || user == nil || strings.TrimSpace(user.Email) == "" {
 		return ""
 	}
@@ -236,7 +258,7 @@ func stringPtrOrNil(s string) *string {
 // buildAuditLogRow converts an auditEvent into the persisted table row. It is
 // split out from persistAuditEvent so unit tests can assert the sanitization
 // and truncation rules directly.
-func buildAuditLogRow(ctx *fasthttp.RequestCtx, store configstore.ConfigStore, ev auditEvent) *tables.TableAuditLog {
+func buildAuditLogRow(ctx *fasthttp.RequestCtx, store auditLogStore, ev auditEvent) *tables.TableAuditLog {
 	now := time.Now().UTC()
 	actorType := strings.TrimSpace(ev.ActorType)
 	if actorType == "" {
@@ -282,7 +304,7 @@ func auditStoreFrom(v any) configstore.ConfigStore {
 // persistAuditEvent writes one audit row best-effort. Failures are logged and
 // never propagated to the caller; business handlers therefore stay unchanged
 // when the audit store is unavailable.
-func persistAuditEvent(ctx *fasthttp.RequestCtx, store configstore.ConfigStore, ev auditEvent) {
+func persistAuditEvent(ctx *fasthttp.RequestCtx, store auditLogStore, ev auditEvent) {
 	if store == nil {
 		return
 	}

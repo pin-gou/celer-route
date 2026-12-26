@@ -102,6 +102,18 @@ export function localizeReconciliationError(raw: string, t: ReportTranslate): st
 	if (text.includes("already applied")) return t("reconciliation.errors.batchAlreadyApplied");
 	if (text.includes("log store not configured")) return t("reconciliation.errors.logStoreMissing");
 	if (text.includes("reconciliation not found")) return t("reconciliation.errors.notFound");
+	if (text.includes("usage api")) {
+		if (text.includes("authentication") || text.includes("unauthorized") || text.includes("authorization failed")) {
+			return t("reconciliation.errors.usageApiAuthFailed");
+		}
+		if (text.includes("rate limited")) return t("reconciliation.errors.usageApiRateLimited");
+		if (text.includes("timed out")) return t("reconciliation.errors.usageApiTimeout");
+		if (text.includes("currency")) return t("reconciliation.errors.usageApiCurrency");
+		if (text.includes("not configured") || text.includes("credentials are not configured")) {
+			return t("reconciliation.errors.usageApiNotConfigured");
+		}
+		return t("reconciliation.errors.usageApiFailed");
+	}
 	return t("reconciliation.errors.requestFailed");
 }
 

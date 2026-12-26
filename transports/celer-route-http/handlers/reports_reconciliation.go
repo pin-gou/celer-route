@@ -41,6 +41,7 @@ import (
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/pin-gou/celer-route/framework/logstore"
 	"github.com/pin-gou/celer-route/framework/modelcatalog/datasheet"
+	"github.com/pin-gou/celer-route/framework/reconciliation"
 	"github.com/pin-gou/celer-route/framework/sidekiq/jobs"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
@@ -111,7 +112,10 @@ type ReportsReconciliationHandler struct {
 	logStore  logstore.LogStore
 	datasheet ReconciliationDatasheetStore
 	usage     jobs.UsageAPIClient
-	reloader  PricingReloader
+	// usageAPI is the P4c rich provider usage API client. Nil (or all
+	// providers disabled) preserves the legacy degraded behavior.
+	usageAPI *reconciliation.Client
+	reloader PricingReloader
 }
 
 // NewReportsReconciliationHandler builds the handler. logStore supplies the
@@ -135,6 +139,50 @@ func NewReportsReconciliationHandler(
 	}
 }
 
+// SetUsageClient wires the opt-in provider usage API client. Called by the
+// server with the config.json-backed client; tests may leave it nil.
+func (h *ReportsReconciliationHandler) SetUsageClient(client *reconciliation.Client) {
+	if h != nil {
+		h.usageAPI = client
+	}
+}
+
+func (h *ReportsReconciliationHandler) usageClientStatus() reconciliation.Status {
+	if h != nil && h.usageAPI != nil {
+		return h.usageAPI.Status()
+	}
+	// Legacy path (no config-backed client): synthesize additive status
+	// metadata while keeping usage_api_available driven by the legacy seam.
+	st := reconciliation.Status{
+		GlobalEnabled:   h != nil && h.usage != nil,
+		DefaultDisabled: true,
+		ConfigSource:    "config.json",
+		ConfigEditable:  false,
+		Currency:        datasheet.PricingCurrency,
+		Providers:       make([]reconciliation.ProviderStatus, 0, 3),
+		Schedule: reconciliation.ScheduleStatus{
+			Enabled:         false,
+			Period:          reconciliation.SchedulePeriodPreviousMonth,
+			IntervalSeconds: reconciliation.DefaultScheduleIntervalSeconds,
+			DefaultDisabled: true,
+		},
+	}
+	for _, provider := range reconciliation.SupportedProviders() {
+		ps := reconciliation.ProviderStatus{
+			Provider: provider,
+			Status:   "disabled",
+		}
+		if h != nil && h.usage != nil {
+			ps.Enabled = true
+			ps.Configured = true
+			ps.Status = "enabled"
+			st.EnabledProviders = append(st.EnabledProviders, provider)
+		}
+		st.Providers = append(st.Providers, ps)
+	}
+	return st
+}
+
 // RegisterRoutes mounts the reconciliation surface. All admin-only via the
 // router-level auth middleware.
 func (h *ReportsReconciliationHandler) RegisterRoutes(r *router.Router, middlewares ...schemas.BifrostHTTPMiddleware) {
@@ -155,11 +203,17 @@ func (h *ReportsReconciliationHandler) RegisterRoutes(r *router.Router, middlewa
 // can hide the run affordance and steer the operator to invoice upload or
 // manual entry instead of handing them an empty pending batch.
 func (h *ReportsReconciliationHandler) capabilities(ctx *fasthttp.RequestCtx) {
-	usageAvailable := h.usage != nil
+	status := h.usageClientStatus()
+	legacyUsageAvailable := h.usage != nil && (h.usageAPI == nil || !h.usageAPI.HasEnabledProviders())
+	usageAvailable := len(status.EnabledProviders) > 0 || legacyUsageAvailable
 	providers := []string{
 		tables.ReconciliationProviderOpenAI,
 		tables.ReconciliationProviderAnthropic,
 		tables.ReconciliationProviderDeepSeek,
+	}
+	configuredProviders := append([]string(nil), status.EnabledProviders...)
+	if legacyUsageAvailable && len(configuredProviders) == 0 {
+		configuredProviders = append(configuredProviders, providers...)
 	}
 	recommendedSources := []string{
 		tables.ReconciliationSourceInvoice,
@@ -173,14 +227,21 @@ func (h *ReportsReconciliationHandler) capabilities(ctx *fasthttp.RequestCtx) {
 		note = "usage API client is configured for the first-wave providers; invoice upload and manual entry remain available as fallbacks"
 	}
 	SendJSON(ctx, map[string]any{
-		"usage_api_available":      usageAvailable,
-		"usage_api_providers":      providers,
-		"invoice_upload_supported": true,
-		"manual_supported":         true,
-		"recommended_source":       recommendedSource,
-		"recommended_sources":      recommendedSources,
-		"currency":                 datasheet.PricingCurrency,
-		"note":                     note,
+		"usage_api_available":            usageAvailable,
+		"usage_api_providers":            providers,
+		"configured_usage_api_providers": configuredProviders,
+		"usage_api_clients":              status.Providers,
+		"usage_api_global_enabled":       status.GlobalEnabled,
+		"usage_api_config_source":        status.ConfigSource,
+		"usage_api_config_editable":      status.ConfigEditable,
+		"usage_api_default_disabled":     status.DefaultDisabled,
+		"schedule":                       status.Schedule,
+		"invoice_upload_supported":       true,
+		"manual_supported":               true,
+		"recommended_source":             recommendedSource,
+		"recommended_sources":            recommendedSources,
+		"currency":                       datasheet.PricingCurrency,
+		"note":                           note,
 	})
 }
 
@@ -253,7 +314,12 @@ func (h *ReportsReconciliationHandler) run(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	metaJSON, err := jobs.RunReconciliationNow(ctx, h.store, h.logStore, h.usage, provider, start, end)
+	var richClient reconciliation.UsageClient
+	if h.usageAPI != nil && h.usageAPI.HasEnabledProviders() {
+		richClient = h.usageAPI
+	}
+	jobCtx := context.Background()
+	metaJSON, err := jobs.RunReconciliationNowWithUsage(jobCtx, h.store, h.logStore, h.usage, richClient, provider, start, end)
 	if err != nil {
 		SendError(ctx, fasthttp.StatusInternalServerError, "run reconciliation: "+err.Error())
 		return
@@ -264,7 +330,19 @@ func (h *ReportsReconciliationHandler) run(ctx *fasthttp.RequestCtx) {
 	batch, _ := h.store.GetReconciliationByID(ctx, batchID)
 
 	status, _ := meta["status"].(string)
-	usageConfigured := h.usage != nil
+	usageConfigured := false
+	switch {
+	case richClient != nil:
+		usageConfigured = richClient.SupportsProvider(provider)
+	case h.usage != nil:
+		usageConfigured = true
+	}
+	errorSummary, _ := meta["error_summary"].(string)
+	if errorSummary != "" {
+		errorSummary = reconciliation.SanitizeErrorText(errorSummary)
+	}
+	reused, _ := meta["reused"].(bool)
+	skipped, _ := meta["skipped"].(bool)
 	resp := map[string]any{
 		"id":                      batchID,
 		"provider":                provider,
@@ -276,6 +354,8 @@ func (h *ReportsReconciliationHandler) run(ctx *fasthttp.RequestCtx) {
 		"reconciliation":          batch,
 		"usage_api_configured":    usageConfigured,
 		"requires_invoice_upload": false,
+		"reused":                  reused,
+		"skipped":                 skipped,
 	}
 	switch {
 	case status == tables.ReconciliationStatusUnsupported:
@@ -286,13 +366,63 @@ func (h *ReportsReconciliationHandler) run(ctx *fasthttp.RequestCtx) {
 		resp["message"] = fmt.Sprintf(
 			"provider %q has no usage API in the first wave; upload an invoice CSV via POST /api/reports/reconciliations or enter provider costs manually via POST /api/reports/reconciliations/manual",
 			provider)
+	case status == tables.ReconciliationStatusError && errorSummary != "":
+		// Real client failure: the gateway side is captured as an error batch
+		// with a sanitized summary that can be retried (run again) or
+		// completed via invoice/manual upload.
+		resp["requires_invoice_upload"] = true
+		resp["error_summary"] = errorSummary
+		resp["message"] = "usage API request failed: " + errorSummary + "; gateway side was captured — retry the run or upload an invoice CSV / enter provider costs manually to complete the calibration"
 	case !usageConfigured:
 		// First-wave provider, but this build has no usage client wired: the
 		// gateway half is captured as a pending batch. Say so explicitly so
 		// the operator knows to complete it via invoice/manual instead of
 		// mistaking the pending row for a finished calibration.
 		resp["requires_invoice_upload"] = true
-		resp["message"] = "usage API client is not configured in this build; the gateway side was captured — upload an invoice CSV or enter provider costs manually to complete the calibration"
+		if richClient != nil {
+			resp["message"] = fmt.Sprintf("usage API credentials are not configured for provider %q; the gateway side was captured — upload an invoice CSV, enter provider costs manually, or configure reconciliation.usage_api credentials to complete the calibration", provider)
+		} else {
+			resp["message"] = "usage API client is not configured in this build; the gateway side was captured — upload an invoice CSV or enter provider costs manually to complete the calibration"
+		}
+	}
+
+	// Audit the manual/API run trigger (credentials and raw provider bill
+	// details are never included). Scheduled runs write their own
+	// system-actor audit rows inside the sidekiq job.
+	if h.store != nil {
+		if writer, ok := any(h.store).(auditLogStore); ok && writer != nil {
+			fullStore := auditStoreFrom(h.store)
+			actor := ""
+			if fullStore != nil {
+				actor = auditAdminActor(ctx, fullStore)
+			}
+			outcome := auditOutcomeOK
+			if status == tables.ReconciliationStatusError || status == tables.ReconciliationStatusUnsupported {
+				outcome = auditOutcomeFail
+			}
+			logAudit("reconciliation.run", auditActorAdmin, actor, outcome,
+				"provider", provider, "status", status, "reconciliation_id", batchID)
+			persistAuditEvent(ctx, writer, auditEvent{
+				ActorType:  auditActorAdmin,
+				ActorID:    actor,
+				Action:     "reconciliation.run",
+				TargetType: "billing_reconciliation",
+				TargetID:   batchID,
+				Summary:    fmt.Sprintf("ran reconciliation for %s (%s): %s", provider, start.UTC().Format("2006-01"), status),
+				Before: map[string]any{
+					"provider":     provider,
+					"period_start": start.UTC().Format(time.RFC3339),
+					"period_end":   end.UTC().Format(time.RFC3339),
+				},
+				After: map[string]any{
+					"provider":          provider,
+					"status":            status,
+					"source":            tables.ReconciliationSourceUsageAPI,
+					"reconciliation_id": batchID,
+					"outcome":           outcome,
+				},
+			})
+		}
 	}
 	SendJSON(ctx, resp)
 }

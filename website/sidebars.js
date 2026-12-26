@@ -26,6 +26,7 @@ export default {
         'features/team-alerts',
         'features/notifications',
         'features/notification-channels',
+        'features/reconciliation-automation',
         'features/member-troubleshooting',
       ],
     },

@@ -453,9 +453,55 @@ export interface ReconciliationListResponse {
 	currency: string;
 }
 
+export interface ReconciliationUsageAPIClientStatus {
+	provider: string;
+	enabled: boolean;
+	configured: boolean;
+	status: "disabled" | "not_configured" | "enabled" | string;
+	credential_source?: string;
+	custom_base_url?: boolean;
+	detail?: string;
+}
+
+export interface ReconciliationScheduleProviderResult {
+	provider: string;
+	status: string;
+	reconciliation_id?: string;
+	skipped?: boolean;
+	error_summary?: string;
+}
+
+export interface ReconciliationScheduleRunSummary {
+	period_start: string;
+	period_end: string;
+	started_at: string;
+	completed_at: string;
+	status: string;
+	succeeded: number;
+	failed: number;
+	skipped: number;
+	results?: ReconciliationScheduleProviderResult[];
+	partial_success?: boolean;
+}
+
+export interface ReconciliationScheduleStatus {
+	enabled: boolean;
+	period: string;
+	interval_seconds: number;
+	default_disabled?: boolean;
+	last_run?: ReconciliationScheduleRunSummary;
+}
+
 export interface ReconciliationCapabilities {
 	usage_api_available: boolean;
 	usage_api_providers: string[];
+	configured_usage_api_providers?: string[];
+	usage_api_clients?: ReconciliationUsageAPIClientStatus[];
+	usage_api_global_enabled?: boolean;
+	usage_api_config_source?: string;
+	usage_api_config_editable?: boolean;
+	usage_api_default_disabled?: boolean;
+	schedule?: ReconciliationScheduleStatus;
 	invoice_upload_supported: boolean;
 	manual_supported: boolean;
 	recommended_source: string;
@@ -520,6 +566,9 @@ export interface ReconciliationRunResponse {
 	reconciliation?: ReconciliationBatch | null;
 	usage_api_configured?: boolean;
 	requires_invoice_upload?: boolean;
+	reused?: boolean;
+	skipped?: boolean;
+	error_summary?: string;
 	message?: string;
 }
 

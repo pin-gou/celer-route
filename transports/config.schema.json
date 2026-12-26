@@ -1635,6 +1635,202 @@
       },
       "additionalProperties": false
     },
+    "reconciliation": {
+      "type": "object",
+      "description": "Opt-in provider usage API clients and default-disabled periodic reconciliation (P4c). Absent/disabled means capabilities report usage_api unavailable, runs only capture the gateway side as pending/unsupported batches, invoice CSV/manual entry remain the fallback, and no schedule job/ticker is registered. Config is config.json-only (not persisted/editable through the API): credentials are SecretVar references (literal or \"env.VAR\" / \"vault.path\") and are never returned by GET /api/config, capabilities/status APIs, audit logs, process logs or error messages. Only USD is supported; non-USD provider bills are rejected (no FX conversion). Custom base_url overrides must be https + public host and outbound requests use strict SSRF-safe dialing with no redirects/proxy inheritance. No new environment variable is required by default.",
+      "properties": {
+        "usage_api": {
+          "type": "object",
+          "description": "Provider usage API client configuration. Default disabled. Both the global enabled flag and a provider enabled flag must be true (with a resolvable api_key) for that provider to be usable.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Global master switch for provider usage API clients. Default false; when false every provider reports disabled and no provider HTTP requests occur."
+            },
+            "openai": {
+              "type": "object",
+              "description": "OpenAI organization costs usage API credentials (default base https://api.openai.com). Enabled requires a resolvable api_key; optional base_url override must be https + public host.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Enable the OpenAI usage API client (requires global usage_api.enabled)."
+                },
+                "api_key": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "value": {
+                          "type": "string"
+                        },
+                        "ref": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "plain_text",
+                            "env",
+                            "vault"
+                          ]
+                        },
+                        "env_var": {
+                          "type": "string"
+                        },
+                        "from_env": {
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  ],
+                  "description": "OpenAI API key as a SecretVar (literal or \"env.VAR\" / \"vault.path\" reference). Never echoed by API/UI/status/logs/audit/errors."
+                },
+                "base_url": {
+                  "type": "string",
+                  "description": "Optional base URL override (tests or an equivalent public https endpoint). Must use https, no userinfo/query/fragment, and a public host (loopback/private/CGNAT/link-local/metadata blocked). There is intentionally no allow_private_network knob."
+                }
+              },
+              "additionalProperties": false
+            },
+            "anthropic": {
+              "type": "object",
+              "description": "Anthropic organization cost report API credentials (default base https://api.anthropic.com). Enabled requires a resolvable api_key; optional base_url override must be https + public host.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Enable the Anthropic usage API client (requires global usage_api.enabled)."
+                },
+                "api_key": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "value": {
+                          "type": "string"
+                        },
+                        "ref": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "plain_text",
+                            "env",
+                            "vault"
+                          ]
+                        },
+                        "env_var": {
+                          "type": "string"
+                        },
+                        "from_env": {
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  ],
+                  "description": "Anthropic admin API key as a SecretVar (literal or \"env.VAR\" / \"vault.path\" reference). Never echoed by API/UI/status/logs/audit/errors."
+                },
+                "base_url": {
+                  "type": "string",
+                  "description": "Optional base URL override. Must use https, no userinfo/query/fragment, and a public host; SSRF-safe dialing and redirect refusal always apply."
+                }
+              },
+              "additionalProperties": false
+            },
+            "deepseek": {
+              "type": "object",
+              "description": "DeepSeek usage API credentials (default base https://api.deepseek.com). Enabled requires a resolvable api_key; optional base_url override must be https + public host.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Enable the DeepSeek usage API client (requires global usage_api.enabled)."
+                },
+                "api_key": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "value": {
+                          "type": "string"
+                        },
+                        "ref": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "plain_text",
+                            "env",
+                            "vault"
+                          ]
+                        },
+                        "env_var": {
+                          "type": "string"
+                        },
+                        "from_env": {
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  ],
+                  "description": "DeepSeek API key as a SecretVar (literal or \"env.VAR\" / \"vault.path\" reference). Never echoed by API/UI/status/logs/audit/errors."
+                },
+                "base_url": {
+                  "type": "string",
+                  "description": "Optional base URL override. Must use https, no userinfo/query/fragment, and a public host; SSRF-safe dialing and redirect refusal always apply."
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "schedule": {
+          "type": "object",
+          "description": "Default-disabled periodic reconciliation job. When enabled (requires usage_api.enabled with at least one usable provider) the server registers the reconciliation_schedule sidekiq job and a ticker that reconciles the previous complete UTC calendar month; jobs are idempotent per (provider, period). Disabled/absent adds no job or ticker.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Enable periodic reconciliation. Default false."
+            },
+            "interval_seconds": {
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 604800,
+              "default": 21600,
+              "description": "Ticker cadence in seconds (default 21600 = 6h). Idempotency keeps repeated ticks cheap."
+            },
+            "period": {
+              "type": "string",
+              "enum": [
+                "previous_month"
+              ],
+              "default": "previous_month",
+              "description": "Period strategy. Only previous_month (previous complete UTC calendar month) is supported."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "mcp": {
       "type": "object",
       "description": "Model Context Protocol configuration",
