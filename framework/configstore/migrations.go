@@ -494,6 +494,7 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"add_audit_logs_table"}, run: migrationAddAuditLogsTable},
 	{IDs: []string{"add_team_member_quotas_table"}, run: migrationAddTeamMemberQuotasTable},
 	{IDs: []string{"add_notifications_table"}, run: migrationAddNotificationsTable},
+	{IDs: []string{"add_alert_event_operational_columns"}, run: migrationAddAlertEventOperationalColumns},
 }
 
 // quoteSQLiteIdentifier quotes a SQLite identifier, escaping any double quotes.
@@ -12959,6 +12960,69 @@ func notificationsTableMigration(ctx context.Context, logger schemas.Logger) *mi
 			if mg.HasTable(&tables.TableNotification{}) {
 				if err := mg.DropTable(&tables.TableNotification{}); err != nil {
 					return fmt.Errorf("drop notifications: %w", err)
+				}
+			}
+			return nil
+		},
+	}
+}
+
+// migrationAddAlertEventOperationalColumns adds the P4b1 operational columns
+// to alert_rules (severity, created_by_user_id) and alert_events (severity,
+// acknowledgement + silence fields). Every column is additive with a default
+// or nullable shape so legacy rows remain valid; repeated runs are no-ops and
+// rollback drops only these columns.
+func migrationAddAlertEventOperationalColumns(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_alert_event_operational_columns"
+	logger.Info("[configstore] starting migration %s", migrationName)
+	defer logger.Info("[configstore] finished migration %s", migrationName)
+	m := migrator.New(db, migrator.DefaultOptions, []*migrator.Migration{alertEventOperationalColumnsMigration(ctx, logger)})
+	if err := m.Migrate(); err != nil {
+		return fmt.Errorf("error while running %s migration: %s", migrationName, err.Error())
+	}
+	return nil
+}
+
+func alertEventOperationalColumnsMigration(ctx context.Context, logger schemas.Logger) *migrator.Migration {
+	migrationName := "add_alert_event_operational_columns"
+	return &migrator.Migration{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			for _, field := range []string{"severity", "created_by_user_id"} {
+				if err := addColumnIfNotExists(tx, logger, &tables.TableAlertRule{}, field); err != nil {
+					return fmt.Errorf("add alert_rules.%s: %w", field, err)
+				}
+			}
+			for _, field := range []string{
+				"severity",
+				"acknowledged_at",
+				"acknowledged_by_user_id",
+				"acknowledged_by_type",
+				"silenced_until",
+			} {
+				if err := addColumnIfNotExists(tx, logger, &tables.TableAlertEvent{}, field); err != nil {
+					return fmt.Errorf("add alert_events.%s: %w", field, err)
+				}
+			}
+			return nil
+		},
+		Rollback: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			for _, field := range []string{"created_by_user_id", "severity"} {
+				if err := dropColumnIfExists(tx, logger, &tables.TableAlertRule{}, field); err != nil {
+					return fmt.Errorf("drop alert_rules.%s: %w", field, err)
+				}
+			}
+			for _, field := range []string{
+				"silenced_until",
+				"acknowledged_by_type",
+				"acknowledged_by_user_id",
+				"acknowledged_at",
+				"severity",
+			} {
+				if err := dropColumnIfExists(tx, logger, &tables.TableAlertEvent{}, field); err != nil {
+					return fmt.Errorf("drop alert_events.%s: %w", field, err)
 				}
 			}
 			return nil

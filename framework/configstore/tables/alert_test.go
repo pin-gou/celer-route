@@ -75,7 +75,7 @@ func TestTableAlertRuleRejectsUnavailableMetrics(t *testing.T) {
 // spend_rate and error_rate rules now persist because background jobs
 // evaluate them.
 func TestTableAlertRuleAcceptsSpendAndErrorRate(t *testing.T) {
-	for _, metric := range []string{AlertMetricSpendRate, AlertMetricErrorRate} {
+	for _, metric := range []string{AlertMetricSpendRate, AlertMetricErrorRate, AlertMetricRateLimitRate, AlertMetricLatencyP95Ms} {
 		t.Run(metric, func(t *testing.T) {
 			rule := &TableAlertRule{
 				Name:            "available",
@@ -106,10 +106,56 @@ func TestTableAlertRuleUnavailableMetricHelper(t *testing.T) {
 		AlertMetricBudgetUsageAmount,
 		AlertMetricSpendRate,
 		AlertMetricErrorRate,
+		AlertMetricRateLimitRate,
+		AlertMetricLatencyP95Ms,
 	} {
 		if IsAlertMetricP1Only(metric) {
 			t.Fatalf("metric %s should remain available", metric)
 		}
+	}
+}
+
+func TestAlertSeverityAndAcknowledgementValidation(t *testing.T) {
+	base := func(severity string) *TableAlertRule {
+		return &TableAlertRule{
+			Name:            "severity check",
+			ScopeType:       AlertScopeGlobal,
+			Metric:          AlertMetricBudgetUsagePercent,
+			Severity:        severity,
+			Threshold:       80,
+			Comparison:      AlertComparisonGTE,
+			CooldownMinutes: 60,
+			Status:          AlertStatusEnabled,
+		}
+	}
+	for _, sev := range []string{"", AlertSeverityInfo, AlertSeverityWarning, AlertSeverityCritical, " CRITICAL "} {
+		r := base(sev)
+		if err := r.BeforeSave(nil); err != nil {
+			t.Fatalf("severity %q should be accepted: %v", sev, err)
+		}
+		if sev == "" && r.Severity != AlertSeverityWarning {
+			t.Fatalf("blank severity should default to warning, got %q", r.Severity)
+		}
+	}
+	if err := base("urgent").BeforeSave(nil); err == nil {
+		t.Fatalf("unknown severity must be rejected")
+	}
+
+	event := &TableAlertEvent{RuleID: "r1", ScopeType: AlertScopeGlobal, Event: string(WebhookEventAlertBudgetThreshold)}
+	if err := event.BeforeSave(nil); err != nil {
+		t.Fatalf("event default severity should pass: %v", err)
+	}
+	if event.Severity != AlertSeverityWarning {
+		t.Fatalf("event blank severity should default warning, got %q", event.Severity)
+	}
+	event.Severity = "critical"
+	event.AcknowledgedByType = AlertAckActorAdmin
+	if err := event.BeforeSave(nil); err != nil {
+		t.Fatalf("event ack metadata should pass: %v", err)
+	}
+	event.AcknowledgedByType = "robot"
+	if err := event.BeforeSave(nil); err == nil {
+		t.Fatalf("invalid acknowledged_by_type must be rejected")
 	}
 }
 

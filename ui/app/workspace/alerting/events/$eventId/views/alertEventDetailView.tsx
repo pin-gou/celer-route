@@ -1,20 +1,25 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { getErrorMessage, useGetAlertEventQuery } from "@/lib/store";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { getErrorMessage, useAckAlertEventMutation, useGetAlertEventQuery, useSilenceAlertEventMutation } from "@/lib/store";
 import { Link, useParams } from "@tanstack/react-router";
-import { ArrowLeft, BellRing, Clock, History, Loader2, Send } from "lucide-react";
-import { useMemo } from "react";
+import { ArrowLeft, BellRing, Clock, History, Loader2, Send, ShieldCheck, VolumeX } from "lucide-react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import {
 	deliveryStatusVariant,
 	eventLabel,
 	formatDuration,
 	formatMetricValue,
+	isEventSilenced,
 	localizedEventMessage,
 	recoveryState,
 	recoveryVariant,
 	scopeDisplayName,
+	severityLabel,
+	severityVariant,
 } from "../../../views/alertFormat";
 import { localizeAlertError } from "../../../views/alertMessages";
 import { EventDeliveryResults } from "../../views/eventDeliveryResults";
@@ -23,8 +28,31 @@ export default function AlertEventDetailView() {
 	const { eventId } = useParams({ from: "/workspace/alerting/events/$eventId" });
 	const { t } = useTranslation("alerting");
 	const { data: event, isLoading, isError, error, refetch } = useGetAlertEventQuery(eventId);
+	const [ackAlertEvent, { isLoading: isAcking }] = useAckAlertEventMutation();
+	const [silenceAlertEvent, { isLoading: isSilencing }] = useSilenceAlertEventMutation();
+	const [silenceDuration, setSilenceDuration] = useState("3600");
 
 	const orphan = useMemo(() => !!event && (event.rule_deleted || !event.rule_name), [event]);
+
+	const onAck = async () => {
+		try {
+			await ackAlertEvent(eventId).unwrap();
+			toast.success(t("ack_success"));
+			void refetch();
+		} catch (e) {
+			toast.error(localizeAlertError(getErrorMessage(e), t));
+		}
+	};
+
+	const onSilence = async () => {
+		try {
+			await silenceAlertEvent({ id: eventId, body: { duration_seconds: Number(silenceDuration) } }).unwrap();
+			toast.success(t("silence_success"));
+			void refetch();
+		} catch (e) {
+			toast.error(localizeAlertError(getErrorMessage(e), t));
+		}
+	};
 
 	if (isLoading) {
 		return (
@@ -77,7 +105,18 @@ export default function AlertEventDetailView() {
 					<p className="text-muted-foreground mt-1 font-mono text-xs">{event.id}</p>
 				</div>
 				<div className="flex flex-wrap items-center gap-2">
+					<Badge variant={severityVariant(event.severity)} data-testid="alert-event-detail-severity">
+						{severityLabel(event.severity, t)}
+					</Badge>
 					<Badge variant={recoveryVariant(event)}>{t(`status_${state}`)}</Badge>
+					<Badge variant={event.acknowledged_at ? "secondary" : "outline"} data-testid="alert-event-detail-ack-status">
+						{event.acknowledged_at ? t("ack_acknowledged") : t("ack_unacknowledged")}
+					</Badge>
+					{isEventSilenced(event) && (
+						<Badge variant="outline" data-testid="alert-event-detail-silence-status">
+							{t("silence_active")}
+						</Badge>
+					)}
 					{orphan && (
 						<Badge variant="outline" data-testid="alert-event-detail-orphan">
 							{t("ruleDeleted")}
@@ -183,6 +222,68 @@ export default function AlertEventDetailView() {
 						<p data-testid="alert-event-detail-duration">
 							{event.resolved_at ? formatDuration(event.triggered_at, event.resolved_at, t) : "—"}
 						</p>
+					</div>
+				</CardContent>
+			</Card>
+
+			<Card data-testid="alert-event-detail-operations">
+				<CardHeader>
+					<CardTitle className="flex items-center gap-2 text-base">
+						<ShieldCheck className="h-4 w-4" />
+						{t("ops_title")}
+					</CardTitle>
+					<CardDescription>{t("ops_note")}</CardDescription>
+				</CardHeader>
+				<CardContent className="space-y-4">
+					<div className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-3">
+						<div>
+							<p className="text-muted-foreground text-xs">{t("ops_acknowledgedAt")}</p>
+							<p data-testid="alert-event-detail-ack-at">
+								{event.acknowledged_at ? new Date(event.acknowledged_at).toLocaleString() : t("ack_unacknowledged")}
+							</p>
+						</div>
+						<div>
+							<p className="text-muted-foreground text-xs">{t("ops_acknowledgedBy")}</p>
+							<p data-testid="alert-event-detail-ack-by">
+								{event.acknowledged_by_user_id ? `${event.acknowledged_by_user_id} (${event.acknowledged_by_type || "—"})` : "—"}
+							</p>
+						</div>
+						<div>
+							<p className="text-muted-foreground text-xs">{t("ops_silencedUntil")}</p>
+							<p data-testid="alert-event-detail-silenced-until">
+								{event.silenced_until ? new Date(event.silenced_until).toLocaleString() : "—"}
+							</p>
+						</div>
+					</div>
+					<div className="flex flex-wrap items-center gap-2">
+						<Button
+							variant="outline"
+							size="sm"
+							onClick={() => void onAck()}
+							disabled={!!event.acknowledged_at || isAcking}
+							data-testid="alert-event-detail-ack"
+						>
+							<ShieldCheck className="mr-1 h-3 w-3" /> {t("ack_action")}
+						</Button>
+						<Select value={silenceDuration} onValueChange={setSilenceDuration}>
+							<SelectTrigger className="w-36" data-testid="alert-event-detail-silence-duration">
+								<SelectValue />
+							</SelectTrigger>
+							<SelectContent>
+								<SelectItem value="3600">{t("silence_duration_1h")}</SelectItem>
+								<SelectItem value="86400">{t("silence_duration_24h")}</SelectItem>
+								<SelectItem value="604800">{t("silence_duration_7d")}</SelectItem>
+							</SelectContent>
+						</Select>
+						<Button
+							variant="outline"
+							size="sm"
+							onClick={() => void onSilence()}
+							isLoading={isSilencing}
+							data-testid="alert-event-detail-silence"
+						>
+							<VolumeX className="mr-1 h-3 w-3" /> {t("silence_action")}
+						</Button>
 					</div>
 				</CardContent>
 			</Card>

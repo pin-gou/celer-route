@@ -24,6 +24,14 @@
 			"label": "告警：错误率",
 			"description": "错误率告警规则已触发。"
 		},
+		"alert_rate_limit_rate": {
+			"label": "告警：限流比例",
+			"description": "限流（429）比例告警规则已触发。"
+		},
+		"alert_latency_p95": {
+			"label": "告警：延迟 p95",
+			"description": "延迟 p95 告警规则已触发。"
+		},
 		"budget_exceeded": {
 			"label": "预算超限（硬阈值）",
 			"description": "预算硬阈值返回 402，每个冷却窗口内投递一次。"

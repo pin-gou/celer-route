@@ -22,9 +22,17 @@ import { type AlertTranslate, localizeAlertError } from "./alertMessages";
 const SCOPE_OPTIONS: AlertRuleFormValues["scope_type"][] = ["global", "team", "customer", "virtual_key", "user", "model"];
 // Every metric with an evaluator is offered; cache_miss_rate has none and is
 // rejected by the backend with 422, so it stays hidden.
-const METRIC_OPTIONS: AlertRuleFormValues["metric"][] = ["budget_usage_percent", "budget_usage_amount", "spend_rate", "error_rate"];
+const METRIC_OPTIONS: AlertRuleFormValues["metric"][] = [
+	"budget_usage_percent",
+	"budget_usage_amount",
+	"spend_rate",
+	"error_rate",
+	"rate_limit_rate",
+	"latency_p95_ms",
+];
 const COMPARISON_OPTIONS: AlertRuleFormValues["comparison"][] = ["gte", "lte"];
 const STATUS_OPTIONS: AlertRuleFormValues["status"][] = ["enabled", "disabled"];
+const SEVERITY_OPTIONS: AlertRuleFormValues["severity"][] = ["info", "warning", "critical"];
 
 function toFormValues(rule: AlertRule | null): AlertRuleFormValues {
 	if (!rule) {
@@ -37,6 +45,7 @@ function toFormValues(rule: AlertRule | null): AlertRuleFormValues {
 			comparison: "gte",
 			cooldown_minutes: "15",
 			status: "enabled",
+			severity: "warning",
 			channels: [{ type: "webhook", webhook_id: "" }],
 		};
 	}
@@ -52,6 +61,7 @@ function toFormValues(rule: AlertRule | null): AlertRuleFormValues {
 		comparison: rule.comparison,
 		cooldown_minutes: String(rule.cooldown_minutes),
 		status: rule.status,
+		severity: rule.severity ?? "warning",
 		channels: rule.channels.length
 			? rule.channels.map((channel) => ({ type: "webhook" as const, webhook_id: channel.webhook_id ?? "" }))
 			: [{ type: "webhook", webhook_id: "" }],
@@ -124,6 +134,7 @@ export function AlertRuleSheet({ open, onOpenChange, rule, onSubmit, isSubmittin
 			comparison: values.comparison,
 			cooldown_minutes: Number(values.cooldown_minutes),
 			status: values.status,
+			severity: values.severity,
 			channels: values.channels.map((channel) => ({ type: "webhook", webhook_id: channel.webhook_id.trim() })),
 		};
 		try {
@@ -272,7 +283,33 @@ export function AlertRuleSheet({ open, onOpenChange, rule, onSubmit, isSubmittin
 						</div>
 					</div>
 
-					<div className="grid grid-cols-3 gap-3">
+					<div className="grid grid-cols-4 gap-3">
+						<div className="space-y-2">
+							<Label htmlFor="alert-severity">{t("field_severity")}</Label>
+							<Controller
+								control={control}
+								name="severity"
+								render={({ field }) => (
+									<Select value={field.value} onValueChange={field.onChange}>
+										<SelectTrigger id="alert-severity" data-testid="alerting-severity">
+											<SelectValue />
+										</SelectTrigger>
+										<SelectContent>
+											{SEVERITY_OPTIONS.map((option) => (
+												<SelectItem key={option} value={option}>
+													{t(`severity_${option}`)}
+												</SelectItem>
+											))}
+										</SelectContent>
+									</Select>
+								)}
+							/>
+							{errors.severity && (
+								<p className="text-destructive text-xs" data-testid="alerting-severity-error">
+									{errors.severity.message}
+								</p>
+							)}
+						</div>
 						<div className="space-y-2">
 							<Label htmlFor="alert-comparison">{t("field_comparison")}</Label>
 							<Controller

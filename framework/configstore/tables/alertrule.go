@@ -49,6 +49,8 @@ const (
 	AlertMetricBudgetUsageAmount  = "budget_usage_amount"
 	AlertMetricSpendRate          = "spend_rate"
 	AlertMetricErrorRate          = "error_rate"
+	AlertMetricRateLimitRate      = "rate_limit_rate"
+	AlertMetricLatencyP95Ms       = "latency_p95_ms"
 	AlertMetricCacheMissRate      = "cache_miss_rate"
 )
 
@@ -60,6 +62,8 @@ var ValidAlertMetrics = []string{
 	AlertMetricBudgetUsageAmount,
 	AlertMetricSpendRate,
 	AlertMetricErrorRate,
+	AlertMetricRateLimitRate,
+	AlertMetricLatencyP95Ms,
 	AlertMetricCacheMissRate,
 }
 
@@ -72,12 +76,14 @@ func AlertMetricDisabledReason(metric string) string {
 	switch normalized {
 	case AlertMetricCacheMissRate:
 		return fmt.Sprintf(
-			"alert rule metric %q is not available; supported metrics are %s, %s, %s and %s",
+			"alert rule metric %q is not available; supported metrics are %s, %s, %s, %s, %s and %s",
 			normalized,
 			AlertMetricBudgetUsagePercent,
 			AlertMetricBudgetUsageAmount,
 			AlertMetricSpendRate,
 			AlertMetricErrorRate,
+			AlertMetricRateLimitRate,
+			AlertMetricLatencyP95Ms,
 		)
 	default:
 		return ""
@@ -97,10 +103,43 @@ func IsAlertMetricP1Only(metric string) bool {
 }
 
 // AlertErrorRateWindow is the rolling window used by the background
-// error_rate evaluator to compute error requests / total requests. It is a
-// code constant (no config field) so the metric has a stable, documented
+// error_rate / rate_limit_rate / latency_p95_ms evaluators. It is a code
+// constant (no config field) so the metrics have a stable, documented
 // semantics without expanding the configuration surface.
 const AlertErrorRateWindow = 5 * time.Minute
+
+// AlertMetricRollingWindow is the shared rolling window for logstore-backed
+// metrics (error_rate, rate_limit_rate, latency_p95_ms).
+const AlertMetricRollingWindow = AlertErrorRateWindow
+
+// AlertSeverity is the operator-facing severity snapshot stored on rules and
+// copied into each event row at trigger time. Existing rows default to
+// warning. Severity never changes evaluation/cooldown/recovery semantics.
+const (
+	AlertSeverityInfo     = "info"
+	AlertSeverityWarning  = "warning"
+	AlertSeverityCritical = "critical"
+)
+
+// ValidAlertSeverities is the canonical severity enum.
+var ValidAlertSeverities = []string{
+	AlertSeverityInfo,
+	AlertSeverityWarning,
+	AlertSeverityCritical,
+}
+
+// NormalizeAlertSeverity trims + lowercases raw and defaults blank to
+// warning. It returns an error for values outside the canonical enum.
+func NormalizeAlertSeverity(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	if v == "" {
+		return AlertSeverityWarning, nil
+	}
+	if !containsString(ValidAlertSeverities, v) {
+		return "", fmt.Errorf("alert severity %q is not supported; must be info, warning or critical", v)
+	}
+	return v, nil
+}
 
 // AlertComparison is the threshold direction. "lte" is supplied so future
 // "spend dropped below floor" style rules have a clean expression; the
@@ -156,6 +195,8 @@ type TableAlertRule struct {
 	Comparison      string         `gorm:"type:varchar(8);not null;default:'gte'" json:"comparison"`
 	CooldownMinutes int            `gorm:"not null;default:60" json:"cooldown_minutes"`
 	Status          string         `gorm:"type:varchar(16);not null;default:'enabled'" json:"status"`
+	Severity        string         `gorm:"type:varchar(20);not null;default:'warning'" json:"severity"`
+	CreatedByUserID *string        `gorm:"type:varchar(255)" json:"created_by_user_id,omitempty"`
 	ChannelsJSON    string         `gorm:"type:text;not null;default:'[]'" json:"-"`
 	Channels        []AlertChannel `gorm:"-" json:"channels"`
 	CreatedAt       time.Time      `gorm:"index;not null" json:"created_at"`
@@ -178,6 +219,19 @@ type TableAlertRule struct {
 
 // TableName sets the backing table.
 func (TableAlertRule) TableName() string { return "alert_rules" }
+
+// EffectiveSeverity returns the persisted severity, defaulting blank/legacy
+// values to warning. It never returns an error so hot-path callers can use it
+// safely on rows loaded before validation ran.
+func (r *TableAlertRule) EffectiveSeverity() string {
+	if r == nil {
+		return AlertSeverityWarning
+	}
+	if v, err := NormalizeAlertSeverity(r.Severity); err == nil {
+		return v
+	}
+	return AlertSeverityWarning
+}
 
 // CooldownDuration returns the rule's cooldown window as a time.Duration,
 // clamping zero/negative values to one minute so a misconfigured rule
@@ -255,6 +309,18 @@ func (r *TableAlertRule) BeforeSave(tx *gorm.DB) error {
 	case AlertStatusEnabled, AlertStatusDisabled:
 	default:
 		return fmt.Errorf("alert rule status %q is not supported", r.Status)
+	}
+	severity, err := NormalizeAlertSeverity(r.Severity)
+	if err != nil {
+		return err
+	}
+	r.Severity = severity
+	if r.CreatedByUserID != nil {
+		if v := strings.TrimSpace(*r.CreatedByUserID); v == "" {
+			r.CreatedByUserID = nil
+		} else {
+			r.CreatedByUserID = &v
+		}
 	}
 	for _, ch := range r.Channels {
 		switch ch.Type {

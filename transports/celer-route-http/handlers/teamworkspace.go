@@ -87,6 +87,8 @@ func (h *TeamWorkspaceHandler) RegisterRoutes(r *router.Router, memberMW ...sche
 	r.DELETE("/api/member/teams/{team_id}/quotas/{user_id}", lib.ChainMiddlewares(h.deleteMemberQuota, memberMW...))
 	// P4a read-only team billing + monthly statement endpoints (owner/admin).
 	h.registerTeamBillingRoutes(r, memberMW...)
+	// P4b1 team alert center (events read/ack/silence + read-only rules).
+	h.registerTeamAlertRoutes(r, memberMW...)
 }
 
 func teamIDFromWorkspaceCtx(ctx *fasthttp.RequestCtx) string {

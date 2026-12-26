@@ -22,6 +22,7 @@ type AlertRulesQueryParams struct {
 	ScopeID   string
 	Metric    string
 	Status    string
+	Severity  string
 	Search    string
 	Limit     int
 	Offset    int
@@ -37,11 +38,16 @@ type AlertEventsQueryParams struct {
 	Status    string
 	// State is an additive recovery-state filter: "firing" matches rows with
 	// resolved_at IS NULL, "resolved" matches rows with resolved_at set.
-	State     string
-	StartTime *time.Time
-	EndTime   *time.Time
-	Limit     int
-	Offset    int
+	State string
+	// Severity filters snapshot severity (info/warning/critical).
+	Severity string
+	// Acknowledged filters acknowledgement state: true/acknowledged vs
+	// false/unacknowledged. Blank disables the filter.
+	Acknowledged string
+	StartTime    *time.Time
+	EndTime      *time.Time
+	Limit        int
+	Offset       int
 }
 
 // AlertDeliveryRecord is the configstore-neutral delivery-history row used to
@@ -115,6 +121,9 @@ func (s *RDBConfigStore) ListAlertRules(ctx context.Context, params AlertRulesQu
 	}
 	if params.Status != "" {
 		query = query.Where("status = ?", params.Status)
+	}
+	if sev := strings.ToLower(strings.TrimSpace(params.Severity)); sev != "" {
+		query = query.Where("severity = ?", sev)
 	}
 	if params.Search != "" {
 		needle := "%" + strings.ToLower(params.Search) + "%"
@@ -230,6 +239,100 @@ func (s *RDBConfigStore) UpdateAlertEventDeliveryStatus(ctx context.Context, id,
 		return ErrNotFound
 	}
 	return nil
+}
+
+// AcknowledgeAlertEvent stamps acknowledgement metadata on an event the first
+// time it is acknowledged. Already-acknowledged rows keep their original
+// actor/timestamp and return (false, nil) so handlers can stay idempotent.
+// Ack only affects UI/notification annotation; it never changes firing state,
+// cooldown or resolved_at recovery.
+func (s *RDBConfigStore) AcknowledgeAlertEvent(ctx context.Context, id, byUserID, byType string, acknowledgedAt time.Time) (bool, error) {
+	if strings.TrimSpace(id) == "" {
+		return false, errors.New("alert event id is required")
+	}
+	byType = strings.ToLower(strings.TrimSpace(byType))
+	switch byType {
+	case tables.AlertAckActorAdmin, tables.AlertAckActorMember:
+	default:
+		return false, fmt.Errorf("alert event acknowledged_by_type %q is not supported", byType)
+	}
+	byUserID = strings.TrimSpace(byUserID)
+	if byUserID == "" {
+		return false, errors.New("alert event acknowledged_by_user_id is required")
+	}
+	if acknowledgedAt.IsZero() {
+		acknowledgedAt = time.Now().UTC()
+	} else {
+		acknowledgedAt = acknowledgedAt.UTC()
+	}
+	res := s.DB().WithContext(ctx).Session(&gorm.Session{SkipHooks: true}).
+		Model(&tables.TableAlertEvent{}).
+		Where("id = ? AND acknowledged_at IS NULL", id).
+		Updates(map[string]any{
+			"acknowledged_at":         acknowledgedAt,
+			"acknowledged_by_user_id": byUserID,
+			"acknowledged_by_type":    byType,
+		})
+	if res.Error != nil {
+		return false, res.Error
+	}
+	if res.RowsAffected > 0 {
+		return true, nil
+	}
+	return false, nil
+}
+
+// SilenceAlertEvent sets the event-level silence expiry. Silence only affects
+// notification delivery/UI annotation and never changes evaluation, cooldown
+// or resolved_at recovery. Returns false when the row does not exist.
+func (s *RDBConfigStore) SilenceAlertEvent(ctx context.Context, id string, silencedUntil time.Time) (bool, error) {
+	if strings.TrimSpace(id) == "" {
+		return false, errors.New("alert event id is required")
+	}
+	if silencedUntil.IsZero() {
+		return false, errors.New("silenced_until is required")
+	}
+	silencedUntil = silencedUntil.UTC()
+	res := s.DB().WithContext(ctx).Model(&tables.TableAlertEvent{}).
+		Where("id = ?", id).
+		UpdateColumn("silenced_until", silencedUntil)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	if res.RowsAffected > 0 {
+		return true, nil
+	}
+	var count int64
+	if err := s.DB().WithContext(ctx).Model(&tables.TableAlertEvent{}).Where("id = ?", id).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// ActiveAlertEventSilence returns the latest future silence deadline across
+// events for a (rule, scope) pair, or (nil, nil) when none is active. The
+// evaluator uses it to suppress notification/webhook delivery for new firings
+// while still recording events and applying normal cooldown/recovery rules.
+func (s *RDBConfigStore) ActiveAlertEventSilence(ctx context.Context, ruleID, scopeType, scopeID string, now time.Time) (*time.Time, error) {
+	if strings.TrimSpace(ruleID) == "" || strings.TrimSpace(scopeType) == "" {
+		return nil, errors.New("rule id and scope type are required")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var event tables.TableAlertEvent
+	err := s.DB().WithContext(ctx).
+		Where("rule_id = ? AND scope_type = ? AND scope_id = ? AND silenced_until > ?",
+			ruleID, strings.ToLower(strings.TrimSpace(scopeType)), scopeID, now.UTC()).
+		Order("silenced_until DESC, id DESC").
+		First(&event).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return event.SilencedUntil, nil
 }
 
 // GetAlertEventByID returns a single event by id, or (nil, nil) for not-found.
@@ -650,11 +753,20 @@ func (s *RDBConfigStore) ListAlertEvents(ctx context.Context, params AlertEvents
 	if params.Status != "" {
 		query = query.Where("delivery_status = ?", params.Status)
 	}
+	if sev := strings.ToLower(strings.TrimSpace(params.Severity)); sev != "" {
+		query = query.Where("severity = ?", sev)
+	}
 	switch strings.ToLower(strings.TrimSpace(params.State)) {
 	case "firing":
 		query = query.Where("resolved_at IS NULL")
 	case "resolved":
 		query = query.Where("resolved_at IS NOT NULL")
+	}
+	switch strings.ToLower(strings.TrimSpace(params.Acknowledged)) {
+	case "true", "1", "ack", "acked", "acknowledged":
+		query = query.Where("acknowledged_at IS NOT NULL")
+	case "false", "0", "unack", "unacked", "unacknowledged":
+		query = query.Where("acknowledged_at IS NULL")
 	}
 	if params.StartTime != nil {
 		query = query.Where("triggered_at >= ?", *params.StartTime)
@@ -690,7 +802,7 @@ func (s *RDBConfigStore) ListAlertEvents(ctx context.Context, params AlertEvents
 func (s *RDBConfigStore) LatestAlertEventForRule(ctx context.Context, ruleID, scopeType, scopeID string, since time.Time) (*tables.TableAlertEvent, error) {
 	var event tables.TableAlertEvent
 	err := s.DB().WithContext(ctx).
-		Where("rule_id = ? AND scope_type = ? AND scope_id = ? AND triggered_at >= ? AND delivery_status <> ?",
+		Where("rule_id = ? AND scope_type = ? AND scope_id = ? AND triggered_at >= ? AND (delivery_status <> ? OR silenced_until IS NOT NULL)",
 			ruleID, scopeType, scopeID, since, tables.AlertEventDeliveryStatusSkipped).
 		Order("triggered_at DESC, id DESC").
 		First(&event).Error

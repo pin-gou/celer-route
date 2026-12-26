@@ -2,7 +2,9 @@ package governance
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -78,6 +80,9 @@ type AlertEvaluatorStore interface {
 	// UpdateAlertEventDeliveryStatus flips an event row from pending to
 	// delivered/skipped after the enqueue attempt.
 	UpdateAlertEventDeliveryStatus(ctx context.Context, id, status string) error
+	// ActiveAlertEventSilence returns the newest future silence deadline for a
+	// (rule, scope) pair, or nil when no silence is active.
+	ActiveAlertEventSilence(ctx context.Context, ruleID, scopeType, scopeID string, now time.Time) (*time.Time, error)
 	// MarkAlertEventsResolved stamps resolved_at on unresolved events for the
 	// (rule, scope) pair when the metric falls back below the threshold.
 	MarkAlertEventsResolved(ctx context.Context, ruleID, scopeType, scopeID string, resolvedAt time.Time) (int64, error)
@@ -283,8 +288,17 @@ func (e *AlertEvaluator) evaluateRuleValue(
 		// resolved. The store only touches rows with resolved_at IS NULL, so
 		// repeated below-threshold evaluations are no-ops and never overwrite
 		// an earlier resolved_at. Resolution never enqueues a webhook.
-		if _, err := e.store.MarkAlertEventsResolved(ctx, rule.ID, scopeType, scopeID, e.now()); err != nil {
+		if resolved, err := e.store.MarkAlertEventsResolved(ctx, rule.ID, scopeType, scopeID, e.now()); err != nil {
 			e.logger.Warn("alert: resolve events for rule %s failed: %v", rule.ID, err)
+		} else if resolved > 0 {
+			e.persistSystemAudit(ctx, scopeType, scopeID, "alert_event.resolve", "alert_rule", rule.ID,
+				fmt.Sprintf("resolved %d alert event(s) for rule %s", resolved, rule.ID),
+				map[string]any{
+					"alert_rule_id": rule.ID,
+					"scope_type":    scopeType,
+					"scope_id":      scopeID,
+					"count":         resolved,
+				})
 		}
 		return false
 	}
@@ -317,19 +331,55 @@ func (e *AlertEvaluator) fireAndEnqueue(
 		return
 	}
 
+	var activeSilence *time.Time
+	if until, err := e.store.ActiveAlertEventSilence(ctx, rule.ID, scopeType, scopeID, now); err != nil {
+		e.logger.Warn("alert: active silence lookup for rule %s failed: %v", rule.ID, err)
+	} else if until != nil && until.After(now) {
+		activeSilence = until
+	}
+	deliveryStatus := configstoreTables.AlertEventDeliveryStatusPending
+	if activeSilence != nil {
+		deliveryStatus = configstoreTables.AlertEventDeliveryStatusSkipped
+	}
 	event := &configstoreTables.TableAlertEvent{
 		RuleID:         rule.ID,
 		ScopeType:      scopeType,
 		ScopeID:        scopeID,
 		Event:          spec.event,
+		Severity:       rule.EffectiveSeverity(),
 		MetricValue:    value,
 		Threshold:      rule.Threshold,
 		Message:        spec.message(rule, value, mctx),
-		DeliveryStatus: configstoreTables.AlertEventDeliveryStatusPending,
+		DeliveryStatus: deliveryStatus,
 		TriggeredAt:    now,
+		SilencedUntil:  activeSilence,
 	}
 	if err := e.store.CreateAlertEvent(ctx, event); err != nil {
 		e.logger.Warn("alert: write event for rule %s failed: %v", rule.ID, err)
+		return
+	}
+	e.persistSystemAudit(ctx, scopeType, scopeID, "alert_event.trigger", "alert_event", event.ID,
+		fmt.Sprintf("alert event triggered for rule %s", rule.ID),
+		func() map[string]any {
+			m := map[string]any{
+				"alert_rule_id":  rule.ID,
+				"alert_event_id": event.ID,
+				"severity":       event.Severity,
+				"metric":         rule.Metric,
+				"scope_type":     scopeType,
+				"scope_id":       scopeID,
+				"threshold":      rule.Threshold,
+				"metric_value":   value,
+			}
+			if activeSilence != nil {
+				m["silenced_until"] = activeSilence.UTC().Format(time.RFC3339)
+			}
+			return m
+		}())
+	if activeSilence != nil {
+		// Silenced: event is recorded (and advances cooldown because it carries
+		// silenced_until), but notification delivery is skipped. Evaluation and
+		// resolved_at recovery semantics are unchanged.
 		return
 	}
 	e.persistAdminNotification(ctx, rule, event)
@@ -363,12 +413,72 @@ type alertNotificationWriter interface {
 	CreateNotification(ctx context.Context, notification *configstoreTables.TableNotification) error
 }
 
+// alertTeamDirectory is an optional capability used to fan out team-scoped
+// alert notifications to the team's active owners/admins.
+type alertTeamDirectory interface {
+	ListTeamMembers(ctx context.Context, teamID string) ([]configstoreTables.TableTeamMember, error)
+}
+
+// alertAuditWriter is an optional capability of the config store used to write
+// best-effort persistent audit rows for background trigger/recovery actions.
+type alertAuditWriter interface {
+	CreateAuditLog(ctx context.Context, entry *configstoreTables.TableAuditLog) error
+}
+
+// persistSystemAudit writes one best-effort audit row for a system-driven
+// alert lifecycle write. Credentials/payloads are never included.
+func (e *AlertEvaluator) persistSystemAudit(ctx context.Context, scopeType, scopeID, action, targetType, targetID, summary string, after map[string]any) {
+	if e == nil || e.store == nil {
+		return
+	}
+	writer, ok := e.store.(alertAuditWriter)
+	if !ok {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil && e.logger != nil {
+			e.logger.Warn("alert: write audit event %s panicked: %v", action, r)
+		}
+	}()
+	var teamIDPtr *string
+	if scopeType == configstoreTables.AlertScopeTeam && strings.TrimSpace(scopeID) != "" {
+		tid := strings.TrimSpace(scopeID)
+		teamIDPtr = &tid
+	}
+	var afterJSON *string
+	if len(after) > 0 {
+		if raw, err := json.Marshal(after); err == nil && len(raw) <= 8192 {
+			s := string(raw)
+			afterJSON = &s
+		}
+	}
+	row := &configstoreTables.TableAuditLog{
+		ID:         uuid.NewString(),
+		ActorType:  configstoreTables.AuditActorTypeSystem,
+		ActorID:    "system",
+		Action:     action,
+		TargetType: targetType,
+		TargetID:   &targetID,
+		TeamID:     teamIDPtr,
+		Summary:    summary,
+		AfterJSON:  afterJSON,
+		CreatedAt:  time.Now().UTC(),
+	}
+	if err := writer.CreateAuditLog(ctx, row); err != nil && e.logger != nil {
+		e.logger.Warn("alert: write audit event %s failed: %v", action, err)
+	}
+}
+
 // persistAdminNotification writes an admin-audience in-app notification for a
-// fired alert event. Best-effort: failures are logged and never propagate to
-// the request hot path. Title/body use fixed text + the fixed event enum only
-// (never rule name, message, payload or credentials).
+// fired alert event, plus member-audience notifications to active team
+// owner/admins for team-scoped rules. Best-effort: failures are logged and
+// never propagate to the request hot path. Title/body use fixed text + the
+// fixed event enum only (never rule name, message, payload or credentials).
 func (e *AlertEvaluator) persistAdminNotification(ctx context.Context, rule *configstoreTables.TableAlertRule, event *configstoreTables.TableAlertEvent) {
 	if e == nil || e.store == nil || rule == nil || event == nil {
+		return
+	}
+	if event.SilencedUntil != nil && event.SilencedUntil.After(e.now()) {
 		return
 	}
 	writer, ok := e.store.(alertNotificationWriter)
@@ -409,6 +519,57 @@ func (e *AlertEvaluator) persistAdminNotification(ctx context.Context, rule *con
 	}
 	if err := writer.CreateNotification(ctx, row); err != nil && e.logger != nil {
 		e.logger.Warn("alert: write in-app notification for event %s failed: %v", event.ID, err)
+	}
+	if teamID == nil {
+		return
+	}
+	dir, ok := e.store.(alertTeamDirectory)
+	if !ok {
+		return
+	}
+	members, err := dir.ListTeamMembers(ctx, *teamID)
+	if err != nil {
+		if e.logger != nil {
+			e.logger.Warn("alert: list team managers for %s failed: %v", *teamID, err)
+		}
+		return
+	}
+	seen := make(map[string]struct{})
+	memberLink := "/member/teams/" + url.PathEscape(*teamID)
+	for i := range members {
+		m := members[i]
+		if m.Status != configstoreTables.TeamMemberStatusActive {
+			continue
+		}
+		if m.RoleInTeam != configstoreTables.TeamMemberRoleOwner && m.RoleInTeam != configstoreTables.TeamMemberRoleAdmin {
+			continue
+		}
+		uid := strings.TrimSpace(m.UserID)
+		if uid == "" {
+			continue
+		}
+		if _, dup := seen[uid]; dup {
+			continue
+		}
+		seen[uid] = struct{}{}
+		uidCopy := uid
+		memberLinkCopy := memberLink
+		targetCopy := event.ID
+		memberRow := &configstoreTables.TableNotification{
+			ID:        uuid.NewString(),
+			Audience:  configstoreTables.NotificationAudienceUser,
+			UserID:    &uidCopy,
+			TeamID:    teamID,
+			Kind:      kind,
+			Title:     "Team alert triggered",
+			Body:      fmt.Sprintf("A team alert rule triggered (%s). Open the team workspace alerts tab for details.", kind),
+			Link:      &memberLinkCopy,
+			TargetID:  &targetCopy,
+			CreatedAt: event.TriggeredAt.UTC(),
+		}
+		if err := writer.CreateNotification(ctx, memberRow); err != nil && e.logger != nil {
+			e.logger.Warn("alert: write team in-app notification for event %s user %s failed: %v", event.ID, uid, err)
+		}
 	}
 }
 
@@ -544,10 +705,30 @@ var errorRateSpec = alertMetricSpec{
 	},
 }
 
+// rateLimitRateSpec observes the percentage of 429/rate-limited requests over
+// the shared rolling window (computed by the background job).
+var rateLimitRateSpec = alertMetricSpec{
+	event: string(configstoreTables.WebhookEventAlertRateLimitRate),
+	message: func(rule *configstoreTables.TableAlertRule, value float64, _ alertMetricContext) string {
+		return fmt.Sprintf("%s fired: rate limit rate %.2f%% over the last %.0f minutes (threshold %.2f%%)",
+			rule.Name, value, configstoreTables.AlertMetricRollingWindow.Minutes(), rule.Threshold)
+	},
+}
+
+// latencyP95Spec observes request latency p95 in milliseconds over the shared
+// rolling window (computed by the background job).
+var latencyP95Spec = alertMetricSpec{
+	event: string(configstoreTables.WebhookEventAlertLatencyP95),
+	message: func(rule *configstoreTables.TableAlertRule, value float64, _ alertMetricContext) string {
+		return fmt.Sprintf("%s fired: latency p95 %.1f ms over the last %.0f minutes (threshold %.1f ms)",
+			rule.Name, value, configstoreTables.AlertMetricRollingWindow.Minutes(), rule.Threshold)
+	},
+}
+
 // alertMetricSpecFor returns the spec for every metric with an evaluator.
-// spend_rate / error_rate have specs here (for messages/events) but are NOT
-// observed on the inline path — metricObservationFor only handles the budget
-// metrics.
+// spend_rate / error_rate / rate_limit_rate / latency_p95_ms have specs here
+// (for messages/events) but are NOT observed on the inline path —
+// metricObservationFor only handles the budget metrics.
 func alertMetricSpecFor(metric string) (alertMetricSpec, bool) {
 	switch metric {
 	case configstoreTables.AlertMetricBudgetUsagePercent:
@@ -558,6 +739,10 @@ func alertMetricSpecFor(metric string) (alertMetricSpec, bool) {
 		return spendRateSpec, true
 	case configstoreTables.AlertMetricErrorRate:
 		return errorRateSpec, true
+	case configstoreTables.AlertMetricRateLimitRate:
+		return rateLimitRateSpec, true
+	case configstoreTables.AlertMetricLatencyP95Ms:
+		return latencyP95Spec, true
 	default:
 		return alertMetricSpec{}, false
 	}
@@ -705,12 +890,36 @@ func (e *AlertEvaluator) EvaluateSpendRate(ctx context.Context, budget *configst
 // observation is skipped without creating or resolving events; an observed
 // value goes through the unified trigger/cooldown/delivery/recovery chain.
 func (e *AlertEvaluator) EvaluateErrorRate(ctx context.Context, observe func(ctx context.Context, rule *configstoreTables.TableAlertRule) (float64, bool, error)) int {
+	return e.evaluateObservedMetric(ctx, configstoreTables.AlertMetricErrorRate, errorRateSpec, observe)
+}
+
+// EvaluateRateLimitRate is the background metric entry point for
+// rate_limit_rate rules (429/rate-limited request percentage).
+func (e *AlertEvaluator) EvaluateRateLimitRate(ctx context.Context, observe func(ctx context.Context, rule *configstoreTables.TableAlertRule) (float64, bool, error)) int {
+	return e.evaluateObservedMetric(ctx, configstoreTables.AlertMetricRateLimitRate, rateLimitRateSpec, observe)
+}
+
+// EvaluateLatencyP95 is the background metric entry point for latency_p95_ms
+// rules.
+func (e *AlertEvaluator) EvaluateLatencyP95(ctx context.Context, observe func(ctx context.Context, rule *configstoreTables.TableAlertRule) (float64, bool, error)) int {
+	return e.evaluateObservedMetric(ctx, configstoreTables.AlertMetricLatencyP95Ms, latencyP95Spec, observe)
+}
+
+// evaluateObservedMetric enumerates enabled rules for one logstore-backed
+// metric, asks observe for each rule's rolling window value, and routes
+// available observations through the unified trigger/cooldown/recovery chain.
+func (e *AlertEvaluator) evaluateObservedMetric(
+	ctx context.Context,
+	metric string,
+	spec alertMetricSpec,
+	observe func(ctx context.Context, rule *configstoreTables.TableAlertRule) (float64, bool, error),
+) int {
 	if e == nil || observe == nil {
 		return 0
 	}
-	rules, err := e.store.ListEnabledAlertRulesByMetric(ctx, configstoreTables.AlertMetricErrorRate)
+	rules, err := e.store.ListEnabledAlertRulesByMetric(ctx, metric)
 	if err != nil {
-		e.logger.Warn("alert: list error_rate rules failed: %v", err)
+		e.logger.Warn("alert: list %s rules failed: %v", metric, err)
 		return 0
 	}
 	matched := 0
@@ -721,13 +930,13 @@ func (e *AlertEvaluator) EvaluateErrorRate(ctx context.Context, observe func(ctx
 		}
 		value, available, err := observe(ctx, rule)
 		if err != nil {
-			e.logger.Warn("alert: error_rate observation for rule %s failed: %v", rule.ID, err)
+			e.logger.Warn("alert: %s observation for rule %s failed: %v", metric, rule.ID, err)
 			continue
 		}
 		if !available {
 			continue
 		}
-		if e.evaluateRuleValue(ctx, rule, rule.ScopeType, rule.ScopeID, value, errorRateSpec, alertMetricContext{}) {
+		if e.evaluateRuleValue(ctx, rule, rule.ScopeType, rule.ScopeID, value, spec, alertMetricContext{}) {
 			matched++
 		}
 	}

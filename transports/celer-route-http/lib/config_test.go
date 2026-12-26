@@ -2662,6 +2662,15 @@ func (m *MockConfigStore) LatestAlertEventForRule(ctx context.Context, ruleID, s
 func (m *MockConfigStore) UpdateAlertEventDeliveryStatus(ctx context.Context, id, status string) error {
 	return nil
 }
+func (m *MockConfigStore) AcknowledgeAlertEvent(ctx context.Context, id, byUserID, byType string, acknowledgedAt time.Time) (bool, error) {
+	return false, nil
+}
+func (m *MockConfigStore) SilenceAlertEvent(ctx context.Context, id string, silencedUntil time.Time) (bool, error) {
+	return false, nil
+}
+func (m *MockConfigStore) ActiveAlertEventSilence(ctx context.Context, ruleID, scopeType, scopeID string, now time.Time) (*time.Time, error) {
+	return nil, nil
+}
 func (m *MockConfigStore) MarkAlertEventsResolved(ctx context.Context, ruleID, scopeType, scopeID string, resolvedAt time.Time) (int64, error) {
 	return 0, nil
 }

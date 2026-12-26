@@ -69,7 +69,11 @@ type fakeAlertMetricEvaluator struct {
 	}
 
 	errorRules           []*tables.TableAlertRule
+	rateLimitRules       []*tables.TableAlertRule
+	latencyRules         []*tables.TableAlertRule
 	errorCalls           int
+	rateLimitCalls       int
+	latencyCalls         int
 	observedValues       map[string]float64
 	observedAvailability map[string]bool
 	observedErrs         map[string]error
@@ -97,8 +101,26 @@ func (f *fakeAlertMetricEvaluator) EvaluateErrorRate(ctx context.Context, observ
 	f.mu.Lock()
 	f.errorCalls++
 	f.mu.Unlock()
+	return f.evaluateObserved(ctx, f.errorRules, observe)
+}
+
+func (f *fakeAlertMetricEvaluator) EvaluateRateLimitRate(ctx context.Context, observe func(context.Context, *tables.TableAlertRule) (float64, bool, error)) int {
+	f.mu.Lock()
+	f.rateLimitCalls++
+	f.mu.Unlock()
+	return f.evaluateObserved(ctx, f.rateLimitRules, observe)
+}
+
+func (f *fakeAlertMetricEvaluator) EvaluateLatencyP95(ctx context.Context, observe func(context.Context, *tables.TableAlertRule) (float64, bool, error)) int {
+	f.mu.Lock()
+	f.latencyCalls++
+	f.mu.Unlock()
+	return f.evaluateObserved(ctx, f.latencyRules, observe)
+}
+
+func (f *fakeAlertMetricEvaluator) evaluateObserved(ctx context.Context, rules []*tables.TableAlertRule, observe func(context.Context, *tables.TableAlertRule) (float64, bool, error)) int {
 	matched := 0
-	for _, rule := range f.errorRules {
+	for _, rule := range rules {
 		v, ok, err := observe(ctx, rule)
 		f.mu.Lock()
 		f.observedValues[rule.ID] = v
@@ -113,9 +135,11 @@ func (f *fakeAlertMetricEvaluator) EvaluateErrorRate(ctx context.Context, observ
 }
 
 type fakeErrorRateLogStore struct {
-	mu        sync.Mutex
-	calls     []logstore.SearchFilters
-	statsFunc func(filters logstore.SearchFilters) (*logstore.SearchStats, error)
+	mu          sync.Mutex
+	calls       []logstore.SearchFilters
+	statsFunc   func(filters logstore.SearchFilters) (*logstore.SearchStats, error)
+	latencyFunc func(filters logstore.SearchFilters, percentile float64) (float64, bool, error)
+	countFunc   func(filters logstore.SearchFilters, statusCode int) (int64, error)
 }
 
 func (f *fakeErrorRateLogStore) GetStats(_ context.Context, filters logstore.SearchFilters) (*logstore.SearchStats, error) {
@@ -127,6 +151,20 @@ func (f *fakeErrorRateLogStore) GetStats(_ context.Context, filters logstore.Sea
 	}
 	n := int64(10)
 	return &logstore.SearchStats{TotalRequests: n, CacheHitRateTotalRequests: &n}, nil
+}
+
+func (f *fakeErrorRateLogStore) GetLatencyPercentile(_ context.Context, filters logstore.SearchFilters, percentile float64) (float64, bool, error) {
+	if f.latencyFunc != nil {
+		return f.latencyFunc(filters, percentile)
+	}
+	return 0, false, nil
+}
+
+func (f *fakeErrorRateLogStore) CountErrorStatusCode(_ context.Context, filters logstore.SearchFilters, statusCode int) (int64, error) {
+	if f.countFunc != nil {
+		return f.countFunc(filters, statusCode)
+	}
+	return 0, nil
 }
 
 func containsString(vals []string, want string) bool {
@@ -276,6 +314,62 @@ func TestAlertMetricJobErrorRateObservesScopedLogStats(t *testing.T) {
 	var counts map[string]int
 	require.NoError(t, json.Unmarshal([]byte(meta), &counts))
 	assert.Equal(t, 5, counts["error_rate_matched"])
+}
+
+// TestAlertMetricJobRateLimitAndLatencyP95 pins the P4b1 metrics: 429 ratio
+// over completed requests and latency p95 ms use the same scope filters and
+// rolling window, and an unavailable observation is skipped.
+func TestAlertMetricJobRateLimitAndLatencyP95(t *testing.T) {
+	store := &fakeAlertMetricStore{ids: []string{}}
+	logs := &fakeErrorRateLogStore{}
+	logs.statsFunc = func(filters logstore.SearchFilters) (*logstore.SearchStats, error) {
+		completed := int64(200)
+		return &logstore.SearchStats{TotalRequests: completed + 3, CacheHitRateTotalRequests: &completed}, nil
+	}
+	logs.countFunc = func(filters logstore.SearchFilters, statusCode int) (int64, error) {
+		if statusCode != 429 {
+			t.Fatalf("expected 429 count, got %d", statusCode)
+		}
+		if !containsString(filters.Status, "error") {
+			t.Fatalf("expected status=error filter for 429 count")
+		}
+		if containsString(filters.TeamIDs, "t-bad") {
+			return 50, nil // 25%
+		}
+		return 10, nil // 5%
+	}
+	logs.latencyFunc = func(filters logstore.SearchFilters, percentile float64) (float64, bool, error) {
+		assert.InDelta(t, 0.95, percentile, 0.0001)
+		if containsString(filters.TeamIDs, "t-slow") {
+			return 2500, true, nil
+		}
+		return 0, false, nil
+	}
+	eval := newFakeAlertMetricEvaluator()
+	eval.rateLimitRules = []*tables.TableAlertRule{
+		{ID: "rl-global", ScopeType: tables.AlertScopeGlobal, Metric: tables.AlertMetricRateLimitRate, Status: tables.AlertStatusEnabled},
+		{ID: "rl-team", ScopeType: tables.AlertScopeTeam, ScopeID: "t-bad", Metric: tables.AlertMetricRateLimitRate, Status: tables.AlertStatusEnabled},
+	}
+	eval.latencyRules = []*tables.TableAlertRule{
+		{ID: "lat-slow", ScopeType: tables.AlertScopeTeam, ScopeID: "t-slow", Metric: tables.AlertMetricLatencyP95Ms, Status: tables.AlertStatusEnabled},
+		{ID: "lat-none", ScopeType: tables.AlertScopeTeam, ScopeID: "t-fast", Metric: tables.AlertMetricLatencyP95Ms, Status: tables.AlertStatusEnabled},
+	}
+	job := NewAlertMetricJob(store, logs, eval, nil)
+	meta, err := job.Handle(context.Background(), tables.TableSidekiqJob{}, nil)
+	require.NoError(t, err)
+
+	assert.InDelta(t, 5.0, eval.observedValues["rl-global"], 0.0001)
+	assert.InDelta(t, 25.0, eval.observedValues["rl-team"], 0.0001)
+	assert.True(t, eval.observedAvailability["rl-global"])
+	assert.True(t, eval.observedAvailability["rl-team"])
+	assert.InDelta(t, 2500.0, eval.observedValues["lat-slow"], 0.0001)
+	assert.True(t, eval.observedAvailability["lat-slow"])
+	assert.False(t, eval.observedAvailability["lat-none"], "no latency rows must be unavailable")
+
+	var counts map[string]int
+	require.NoError(t, json.Unmarshal([]byte(meta), &counts))
+	assert.Equal(t, 2, counts["rate_limit_rate_matched"])
+	assert.Equal(t, 1, counts["latency_p95_matched"])
 }
 
 // TestAlertMetricJobSafeDegrade covers missing data sources and bad scopes:

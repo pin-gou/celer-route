@@ -1,0 +1,89 @@
+---
+title: "告警运营化与团队告警中心"
+description: "告警严重度、确认与静默、429/延迟 p95 指标、审计通知接线，以及团队 owner/admin 的团队作用域告警中心"
+sidebar_position: 7
+---
+
+# 告警运营化与团队告警中心
+
+本节覆盖 P4b1：在既有管理员告警闭环（规则 / 事件 / webhook 投递 / 预算投影）之上补充
+运营字段与团队工作台告警中心。**不包含** SMTP / Slack / 邮件外部通道、外部 usage API 对账、
+多管理员 RBAC 或通知/告警留存清理。
+
+## 数据模型与迁移
+
+- `alert_rules` 新增 additive 列：
+  - `severity`：`info` / `warning` / `critical`，默认 `warning`；创建/更新时存储层与 HTTP 均校验（非法值 400）。
+  - `created_by_user_id`：可选，记录创建者（admin 创建时写入 actor）。
+- `alert_events` 新增 additive 列：
+  - `severity`：触发时从规则复制的严重度快照（旧事件默认 `warning`）。
+  - `acknowledged_at` / `acknowledged_by_user_id` / `acknowledged_by_type`（`admin` / `member`）。
+  - `silenced_until`：事件级静默到期时间。
+- 迁移 `add_alert_event_operational_columns` 注册在 `configstoreMigrationSteps`，逐列 `HasColumn` 幂等判断，
+  SQLite/PostgreSQL 兼容，可回滚（仅删除新增列，不丢旧数据）。
+
+## 可用指标
+
+| 指标 | 含义与窗口 | 计算来源 |
+| --- | --- | --- |
+| `budget_usage_percent` / `budget_usage_amount` | 既有预算阈值 | 请求热路径内联评估 |
+| `spend_rate` | `budget_snapshots` 消费速率（USD/h） | `alert_metric` sidekiq |
+| `error_rate` | 5 分钟窗口错误请求百分比 | logstore `GetStats` |
+| `rate_limit_rate` | 5 分钟窗口 429（`error_details.status_code=429`）请求占完成请求百分比 | logstore `GetStats` 分母 + `CountErrorStatusCode` 分子（方言 JSON 提取，不新增列/索引） |
+| `latency_p95_ms` | 5 分钟窗口终态请求原始延迟 p95（毫秒） | logstore `GetLatencyPercentile`（raw logs，避开 dashboard bucket 仅存平均值的路径） |
+
+- `cache_miss_rate` 仍保持 422；`provider_auth_error_rate` / `quota_error_rate` / `anomaly_spend` 未实现。
+- 新指标共用既有冷却零写入、`resolved_at` 恢复与硬阈值 402 `budget.exceeded` 独立路径语义；
+  新增 webhook 事件 `alert.rate_limit_rate` / `alert.latency_p95`（additive，既有事件语义不变）。
+- 日志存储缺少扩展方法时跳过新指标并告警，不误触发也不误恢复。
+
+## 确认与静默语义
+
+- **Ack**：管理员（`POST /api/alert-events/{id}/ack`）或团队 owner/admin
+  （`POST /api/member/teams/{team_id}/alert-events/{id}/ack`）可确认事件；确认幂等，重复确认保留首次
+  actor 与时间。Ack 仅作运营跟进标记，不改变 firing / 冷却 / `resolved_at`。
+- **Silence**：请求体三选一：`{"duration_seconds": 3600}`、`{"duration": "1h"}`（Go duration 或 `Nd`）、
+  `{"until": "2026-12-27T00:00:00Z"}`；必须未来且不超过 **7 天**，否则 400。
+- 静默**只影响通知与投递层**：静默有效期内同一 `(rule_id, scope_type, scope_id)` 的新触发仍按规则冷却
+  写入事件（`delivery_status=skipped` 并继承 `silenced_until`，冷却仍前进），但跳过站内通知与 webhook
+  入队；指标回落时 `resolved_at` 恢复语义不变。已入队的 webhook 不因事后静默而撤回。
+- 管理员可 ack/静默任意事件；团队 owner/admin 只能操作本团队 `scope_type=team AND scope_id=team_id` 的事件。
+
+## 审计与通知
+
+- 触发/恢复由告警评估器以 `system` actor 写入 `audit_logs`（`alert_event.trigger` / `alert_event.resolve`）；
+  管理员与团队 ack/静默由 handler 写入 `alert_event.ack` / `alert_event.silence`（带 `team_id` 与
+  `severity`/`acknowledged_*`/`silenced_until` 白名单字段，绝不记录密钥/payload）。
+- 团队作用域告警触发会向 admin audience 与团队 active owner/admin 写站内通知（固定模板、target=event ID、
+  link 指向团队工作台）；静默期间不写通知，ack/静默本身不额外发通知避免噪声。
+
+## 团队告警中心 API 与权限
+
+端点均位于 `/api/member/teams/{team_id}/...`，沿用 D1/D2 团队授权：
+
+| 端点 | 说明 | owner/admin | 普通 member | 非成员 / 跨团队 / 不存在团队 |
+| --- | --- | --- | --- | --- |
+| `GET .../alert-events` | 本团队告警事件列表；支持 `state` / `severity` / `acknowledged` / `event` / `status` / `start_time` / `end_time` / 分页 | ✅ | ❌ 403 | ❌ 404 |
+| `GET .../alert-events/{id}` | 范围校验后取详情，跨团队或 team-scoped VK 事件 id 404 | ✅ | ❌ 403 | ❌ 404 |
+| `POST .../alert-events/{id}/ack` | 确认本团队事件（写审计） | ✅ | ❌ 403 | ❌ 404 |
+| `POST .../alert-events/{id}/silence` | 静默本团队事件（≤7 天，写审计） | ✅ | ❌ 403 | ❌ 404 |
+| `GET .../alert-rules` | 本团队 scope 规则只读 | ✅ | ❌ 403 | ❌ 404 |
+
+- 团队事件严格按 `scope_type=team AND scope_id=team_id` 精确过滤；其他团队事件、全局事件和
+  team-scoped VK 事件不会出现在团队告警中心。
+- 团队事件/规则投影省略 admin webhook 端点 channel/delivery 明细。
+- 团队不能创建/更新/启停/删除告警规则或修改 webhook 通道，规则写操作仍仅平台管理员可操作。
+- 普通 member 看不到团队告警（成员仅通过个人站内通知接收与本人相关的事件）。
+- 管理员既有 `/api/alert-rules` 与 `/api/alert-events` 全量语义不变；新增管理员 ack/silence 端点。
+
+## 前端
+
+- 管理员告警规则表单新增严重度选择；规则列表/详情与事件中心/详情展示 severity 徽标、ack/静默状态、
+  `severity`/`acknowledged` 过滤，事件详情提供确认与静默（1h/24h/7d）操作。
+- 团队工作台新增「告警」Tab：本团队事件列表与过滤、severity 徽标、详情 Sheet、ack/静默操作、
+  本团队规则只读表；中英文 locale 与 `data-testid` 齐备。
+
+## 边界
+
+- 不做 SMTP / Slack / 邮件外部通道（P4b2）；不做外部 usage API 对账（P4c）；不做多管理员 RBAC（P5）；
+  不新增通知/告警留存清理；不提供告警事件自动重投；无新增配置项/环境变量/后台 ticker；未修改 `core/`。

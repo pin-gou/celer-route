@@ -23,6 +23,7 @@ export default {
         'features/rtk',
         'features/team-workspace',
         'features/team-billing',
+        'features/team-alerts',
         'features/notifications',
         'features/member-troubleshooting',
       ],

@@ -1370,6 +1370,8 @@
                 "alert.budget_threshold",
                 "alert.spend_rate",
                 "alert.error_rate",
+                "alert.rate_limit_rate",
+                "alert.latency_p95",
                 "budget.exceeded"
               ]
             },

@@ -5,6 +5,7 @@ import type {
 	AlertRule,
 	AlertRuleUpsertRequest,
 	AlertRuleStatus,
+	AlertSeverity,
 } from "@/lib/store/apis/alertingApi";
 import type { Budget } from "@/lib/types/governance";
 import type { AlertTranslate } from "./alertMessages";
@@ -13,12 +14,45 @@ export const EVENT_I18N_SUFFIX: Record<string, string> = {
 	"alert.budget_threshold": "alert_budget_threshold",
 	"alert.spend_rate": "alert_spend_rate",
 	"alert.error_rate": "alert_error_rate",
+	"alert.rate_limit_rate": "alert_rate_limit_rate",
+	"alert.latency_p95": "alert_latency_p95",
 	"budget.exceeded": "budget_exceeded",
 };
 
-export const DEFAULT_EVENT_OPTIONS = ["alert.budget_threshold", "alert.spend_rate", "alert.error_rate", "budget.exceeded"];
+export const DEFAULT_EVENT_OPTIONS = [
+	"alert.budget_threshold",
+	"alert.spend_rate",
+	"alert.error_rate",
+	"alert.rate_limit_rate",
+	"alert.latency_p95",
+	"budget.exceeded",
+];
 
 export const DELIVERY_STATUS_OPTIONS: AlertDeliveryStatus[] = ["pending", "delivered", "failed", "skipped"];
+export const SEVERITY_OPTIONS: AlertSeverity[] = ["info", "warning", "critical"];
+
+export function severityVariant(severity: AlertSeverity | string | undefined) {
+	switch (severity) {
+		case "critical":
+			return "destructive" as const;
+		case "info":
+			return "secondary" as const;
+		default:
+			return "outline" as const;
+	}
+}
+
+export function severityLabel(severity: AlertSeverity | string | undefined, t: AlertTranslate): string {
+	const key = typeof severity === "string" ? severity : "warning";
+	if (key === "info" || key === "warning" || key === "critical") return t(`severity_${key}`);
+	return t("severity_warning");
+}
+
+export function isEventSilenced(ev: Pick<AlertEvent, "silenced_until">, now: Date = new Date()): boolean {
+	if (!ev.silenced_until) return false;
+	const parsed = new Date(ev.silenced_until);
+	return Number.isFinite(parsed.getTime()) && parsed.getTime() > now.getTime();
+}
 
 export function eventLabel(eventName: string | undefined, t: AlertTranslate): string {
 	const suffix = EVENT_I18N_SUFFIX[(eventName ?? "").toLowerCase()];
@@ -115,11 +149,14 @@ export function metricUnit(metric: AlertMetric | string | undefined): string {
 	switch (metric) {
 		case "budget_usage_percent":
 		case "error_rate":
+		case "rate_limit_rate":
 			return "%";
 		case "budget_usage_amount":
 			return " USD";
 		case "spend_rate":
 			return " USD/h";
+		case "latency_p95_ms":
+			return " ms";
 		default:
 			return "";
 	}
@@ -138,7 +175,10 @@ export function formatMetricValue(metric: AlertMetric | string | undefined, valu
 			return `$${formatNumber(value)}/h`;
 		case "budget_usage_percent":
 		case "error_rate":
+		case "rate_limit_rate":
 			return `${formatNumber(value)}%`;
+		case "latency_p95_ms":
+			return `${formatNumber(value)} ms`;
 		default:
 			return formatNumber(value);
 	}
@@ -174,6 +214,7 @@ export function toAlertRuleUpsert(rule: AlertRule): AlertRuleUpsertRequest {
 		comparison: rule.comparison,
 		cooldown_minutes: rule.cooldown_minutes,
 		status: rule.status,
+		severity: rule.severity ?? "warning",
 		channels: (rule.channels ?? []).map((channel) => ({ type: "webhook" as const, webhook_id: channel.webhook_id ?? "" })),
 	};
 }

@@ -32,6 +32,10 @@ type fakeAlertStore struct {
 	// call, so cache tests can assert "the DB was hit exactly once for this
 	// scope across N hot-path evaluations".
 	listCallsScope []string
+	// P4b1: audit/notification/team directory side effects.
+	audits        []tables.TableAuditLog
+	notifications []tables.TableNotification
+	teamMembers   map[string][]tables.TableTeamMember
 }
 
 func newFakeAlertStore() *fakeAlertStore {
@@ -121,6 +125,48 @@ func (f *fakeAlertStore) UpdateAlertEventDeliveryStatus(_ context.Context, id, s
 		e.DeliveryStatus = status
 	}
 	return nil
+}
+
+func (f *fakeAlertStore) CreateNotification(_ context.Context, n *tables.TableNotification) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n.ID == "" {
+		n.ID = "notif-" + time.Now().UTC().Format("150405.000000")
+	}
+	f.notifications = append(f.notifications, *n)
+	return nil
+}
+
+func (f *fakeAlertStore) ListTeamMembers(_ context.Context, teamID string) ([]tables.TableTeamMember, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]tables.TableTeamMember(nil), f.teamMembers[teamID]...), nil
+}
+
+func (f *fakeAlertStore) CreateAuditLog(_ context.Context, entry *tables.TableAuditLog) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.audits = append(f.audits, *entry)
+	return nil
+}
+
+func (f *fakeAlertStore) ActiveAlertEventSilence(_ context.Context, ruleID, scopeType, scopeID string, now time.Time) (*time.Time, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var latest *time.Time
+	for _, e := range f.events {
+		if e.RuleID != ruleID || e.ScopeType != scopeType || e.ScopeID != scopeID || e.SilencedUntil == nil {
+			continue
+		}
+		if !e.SilencedUntil.After(now) {
+			continue
+		}
+		if latest == nil || e.SilencedUntil.After(*latest) {
+			t := *e.SilencedUntil
+			latest = &t
+		}
+	}
+	return latest, nil
 }
 
 func (f *fakeAlertStore) MarkAlertEventsResolved(_ context.Context, ruleID, scopeType, scopeID string, resolvedAt time.Time) (int64, error) {
@@ -715,6 +761,176 @@ func TestAlertEvaluatorUserAndModelScopeRulesFire(t *testing.T) {
 	}
 	assert.True(t, gotScopes[tables.AlertScopeUser+"/"+userID], "user-scope rule must fire with user_id")
 	assert.True(t, gotScopes[tables.AlertScopeModel+"/"+mcID], "model-scope rule must fire with model_config_id")
+}
+
+// TestAlertEvaluatorRateLimitAndLatencyMetrics covers the P4b1 metric paths:
+// severity snapshots copy onto events, threshold/recovery/cooldown semantics
+// match error_rate, and unavailable observations skip without resolving.
+func TestAlertEvaluatorRateLimitAndLatencyMetrics(t *testing.T) {
+	store := newFakeAlertStore()
+	store.rules = []tables.TableAlertRule{
+		{
+			ID: "rule-rl", Name: "429 spike",
+			ScopeType: tables.AlertScopeGlobal,
+			Metric:    tables.AlertMetricRateLimitRate, Severity: tables.AlertSeverityCritical,
+			Comparison: tables.AlertComparisonGTE, Threshold: 10, CooldownMinutes: 60, Status: tables.AlertStatusEnabled,
+		},
+		{
+			ID: "rule-lat", Name: "slow p95",
+			ScopeType: tables.AlertScopeGlobal,
+			Metric:    tables.AlertMetricLatencyP95Ms, Severity: tables.AlertSeverityInfo,
+			Comparison: tables.AlertComparisonGTE, Threshold: 1500, CooldownMinutes: 60, Status: tables.AlertStatusEnabled,
+		},
+	}
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	eval := NewAlertEvaluator(store, noopLogger{}, nil)
+	eval.now = func() time.Time { return now }
+
+	matched := eval.EvaluateRateLimitRate(context.Background(), func(_ context.Context, _ *tables.TableAlertRule) (float64, bool, error) {
+		return 25, true, nil
+	})
+	require.Equal(t, 1, matched)
+	require.Equal(t, 1, store.createCalls)
+	var rlEvent *tables.TableAlertEvent
+	for _, ev := range store.events {
+		if ev.RuleID == "rule-rl" {
+			rlEvent = ev
+		}
+	}
+	require.NotNil(t, rlEvent)
+	assert.Equal(t, string(tables.WebhookEventAlertRateLimitRate), rlEvent.Event)
+	assert.Equal(t, tables.AlertSeverityCritical, rlEvent.Severity)
+	assert.InDelta(t, 25.0, rlEvent.MetricValue, 0.0001)
+	assert.Contains(t, rlEvent.Message, "%")
+
+	matched = eval.EvaluateLatencyP95(context.Background(), func(_ context.Context, _ *tables.TableAlertRule) (float64, bool, error) {
+		return 2200, true, nil
+	})
+	require.Equal(t, 1, matched)
+	require.Equal(t, 2, store.createCalls)
+	var latEvent *tables.TableAlertEvent
+	for _, ev := range store.events {
+		if ev.RuleID == "rule-lat" {
+			latEvent = ev
+		}
+	}
+	require.NotNil(t, latEvent)
+	assert.Equal(t, string(tables.WebhookEventAlertLatencyP95), latEvent.Event)
+	assert.Equal(t, tables.AlertSeverityInfo, latEvent.Severity)
+	assert.InDelta(t, 2200.0, latEvent.MetricValue, 0.0001)
+	assert.Contains(t, latEvent.Message, "ms")
+
+	// Cooldown suppresses writes for both metrics.
+	now = now.Add(30 * time.Second)
+	eval.EvaluateRateLimitRate(context.Background(), func(_ context.Context, _ *tables.TableAlertRule) (float64, bool, error) {
+		return 30, true, nil
+	})
+	eval.EvaluateLatencyP95(context.Background(), func(_ context.Context, _ *tables.TableAlertRule) (float64, bool, error) {
+		return 2500, true, nil
+	})
+	assert.Equal(t, 2, store.createCalls)
+
+	// Unavailable skips without resolving.
+	eval.EvaluateRateLimitRate(context.Background(), func(_ context.Context, _ *tables.TableAlertRule) (float64, bool, error) {
+		return 0, false, nil
+	})
+	assert.EqualValues(t, 0, store.resolveRows)
+
+	// Recovery resolves.
+	now = now.Add(10 * time.Minute)
+	eval.EvaluateRateLimitRate(context.Background(), func(_ context.Context, _ *tables.TableAlertRule) (float64, bool, error) {
+		return 1, true, nil
+	})
+	require.NotNil(t, rlEvent.ResolvedAt)
+	assert.Contains(t, func() []string {
+		var actions []string
+		for _, a := range store.audits {
+			actions = append(actions, a.Action)
+		}
+		return actions
+	}(), "alert_event.trigger")
+	assert.Contains(t, func() []string {
+		var actions []string
+		for _, a := range store.audits {
+			actions = append(actions, a.Action)
+		}
+		return actions
+	}(), "alert_event.resolve")
+}
+
+// TestAlertEvaluatorSilenceSuppressesDeliveryAndTeamNotification pins event
+// silence semantics: an active silence for (rule, scope) still records events
+// and advances cooldown, but suppresses webhook delivery and in-app
+// notifications. Team-scoped triggers notify active owner/admin audience.
+func TestAlertEvaluatorSilenceSuppressesDeliveryAndTeamNotification(t *testing.T) {
+	store := newFakeAlertStore()
+	store.rules = []tables.TableAlertRule{
+		{
+			ID: "rule-team", Name: "team 80%",
+			ScopeType: tables.AlertScopeTeam, ScopeID: "team-a",
+			Metric: tables.AlertMetricBudgetUsagePercent, Severity: tables.AlertSeverityWarning,
+			Comparison: tables.AlertComparisonGTE, Threshold: 80,
+			CooldownMinutes: 60, Status: tables.AlertStatusEnabled,
+		},
+	}
+	store.teamMembers = map[string][]tables.TableTeamMember{
+		"team-a": {
+			{UserID: "u-owner", RoleInTeam: tables.TeamMemberRoleOwner, Status: tables.TeamMemberStatusActive},
+			{UserID: "u-admin", RoleInTeam: tables.TeamMemberRoleAdmin, Status: tables.TeamMemberStatusActive},
+			{UserID: "u-member", RoleInTeam: tables.TeamMemberRoleMember, Status: tables.TeamMemberStatusActive},
+		},
+	}
+	teamID := "team-a"
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	eval := NewAlertEvaluator(store, noopLogger{}, nil)
+	eval.now = func() time.Time { return now }
+	result := &EvaluationResult{
+		Decision: DecisionAllow,
+		BudgetInfo: []*tables.TableBudget{
+			{ID: "budget-1", TeamID: &teamID, MaxLimit: 100, CurrentUsage: 85},
+		},
+	}
+
+	// First firing creates an event and writes admin + team manager notifications.
+	eval.EvaluateSoftThresholds(context.Background(), result)
+	require.Equal(t, 1, store.createCalls)
+	require.Len(t, store.notifications, 3, "1 admin + 2 team owner/admin notifications")
+	var firstID string
+	for id, ev := range store.events {
+		firstID = id
+		assert.Nil(t, ev.SilencedUntil)
+	}
+	assert.NotEmpty(t, firstID)
+
+	// Silence that event for 2h.
+	silenceUntil := now.Add(2 * time.Hour)
+	store.events[firstID].SilencedUntil = &silenceUntil
+	store.notifications = nil
+
+	// Past cooldown, still silenced: event recorded as skipped with inherited
+	// silence, no notifications, and cooldown advances.
+	now = now.Add(90 * time.Minute)
+	eval.EvaluateSoftThresholds(context.Background(), result)
+	assert.Equal(t, 2, store.createCalls)
+	assert.Empty(t, store.notifications, "silenced firing must not notify")
+	var silencedEvent *tables.TableAlertEvent
+	for _, ev := range store.events {
+		if ev.ID != firstID {
+			silencedEvent = ev
+		}
+	}
+	require.NotNil(t, silencedEvent)
+	assert.Equal(t, tables.AlertEventDeliveryStatusSkipped, silencedEvent.DeliveryStatus)
+	require.NotNil(t, silencedEvent.SilencedUntil)
+	now = now.Add(10 * time.Second)
+	eval.EvaluateSoftThresholds(context.Background(), result)
+	assert.Equal(t, 2, store.createCalls, "silenced skipped event must still hold cooldown")
+
+	// After silence expires and cooldown passes, notifications resume.
+	now = silenceUntil.Add(2 * time.Hour)
+	eval.EvaluateSoftThresholds(context.Background(), result)
+	assert.Equal(t, 3, store.createCalls)
+	assert.Len(t, store.notifications, 3)
 }
 
 // TestAlertEvaluatorSpendRateFiresCooldownAndResolves pins the spend_rate

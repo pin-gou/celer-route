@@ -130,6 +130,8 @@ func (h *AlertingHandler) RegisterRoutes(r *router.Router, middlewares ...schema
 	r.POST("/api/alert-rules/{id}/test", lib.ChainMiddlewares(h.testAlertRule, middlewares...))
 	r.GET("/api/alert-events", lib.ChainMiddlewares(h.listAlertEvents, middlewares...))
 	r.GET("/api/alert-events/{id}", lib.ChainMiddlewares(h.getAlertEvent, middlewares...))
+	r.POST("/api/alert-events/{id}/ack", lib.ChainMiddlewares(h.ackAlertEvent, middlewares...))
+	r.POST("/api/alert-events/{id}/silence", lib.ChainMiddlewares(h.silenceAlertEvent, middlewares...))
 	r.GET("/api/governance/budgets/{id}/projection", lib.ChainMiddlewares(h.budgetProjection, middlewares...))
 	r.POST("/api/alert-rules/snapshot-budgets", lib.ChainMiddlewares(h.snapshotBudgetsNow, middlewares...))
 }
@@ -144,6 +146,7 @@ type alertRuleRequest struct {
 	ScopeType       string                `json:"scope_type"`
 	ScopeID         string                `json:"scope_id"`
 	Metric          string                `json:"metric"`
+	Severity        string                `json:"severity"`
 	Threshold       float64               `json:"threshold"`
 	Comparison      string                `json:"comparison"`
 	CooldownMinutes int                   `json:"cooldown_minutes"`
@@ -158,6 +161,7 @@ func (r *alertRuleRequest) toTable(id string) *tables.TableAlertRule {
 		ScopeType:       r.ScopeType,
 		ScopeID:         r.ScopeID,
 		Metric:          r.Metric,
+		Severity:        r.Severity,
 		Threshold:       r.Threshold,
 		Comparison:      r.Comparison,
 		CooldownMinutes: r.CooldownMinutes,
@@ -180,14 +184,24 @@ func (h *AlertingHandler) createAlertRule(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusUnprocessableEntity, reason)
 		return
 	}
+	severity, sevErr := tables.NormalizeAlertSeverity(req.Severity)
+	if sevErr != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, sevErr.Error())
+		return
+	}
+	req.Severity = severity
 	rule := req.toTable(uuid.NewString())
+	actor := auditAdminActor(ctx, h.store)
+	if strings.TrimSpace(actor) != "" {
+		creator := strings.TrimSpace(actor)
+		rule.CreatedByUserID = &creator
+	}
 	if err := h.store.CreateAlertRule(ctx, rule); err != nil {
 		SendError(ctx, fasthttp.StatusBadRequest, "Failed to create alert rule: "+err.Error())
 		return
 	}
 	h.invalidateRules()
-	actor := auditAdminActor(ctx, h.store)
-	logAudit("alert_rule.create", auditActorAdmin, actor, auditOutcomeOK, "alert_rule_id", rule.ID, "metric", rule.Metric)
+	logAudit("alert_rule.create", auditActorAdmin, actor, auditOutcomeOK, "alert_rule_id", rule.ID, "metric", rule.Metric, "severity", rule.Severity)
 	persistAuditEvent(ctx, h.store, auditEvent{
 		ActorType:  auditActorAdmin,
 		ActorID:    actor,
@@ -195,7 +209,7 @@ func (h *AlertingHandler) createAlertRule(ctx *fasthttp.RequestCtx) {
 		TargetType: "alert_rule",
 		TargetID:   rule.ID,
 		Summary:    fmt.Sprintf("created alert rule %s (%s)", rule.Name, rule.Metric),
-		After:      map[string]any{"alert_rule_id": rule.ID, "name": rule.Name, "metric": rule.Metric, "threshold": rule.Threshold, "comparison": rule.Comparison, "enabled": rule.Status == tables.AlertStatusEnabled, "scope_type": rule.ScopeType, "scope_id": rule.ScopeID},
+		After:      map[string]any{"alert_rule_id": rule.ID, "name": rule.Name, "metric": rule.Metric, "severity": rule.Severity, "created_by_user_id": rule.CreatedByUserID, "threshold": rule.Threshold, "comparison": rule.Comparison, "enabled": rule.Status == tables.AlertStatusEnabled, "scope_type": rule.ScopeType, "scope_id": rule.ScopeID},
 	})
 	SendJSON(ctx, rule)
 }
@@ -224,16 +238,26 @@ func (h *AlertingHandler) updateAlertRule(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusUnprocessableEntity, reason)
 		return
 	}
+	if strings.TrimSpace(req.Severity) == "" {
+		req.Severity = existing.EffectiveSeverity()
+	}
+	severity, sevErr := tables.NormalizeAlertSeverity(req.Severity)
+	if sevErr != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, sevErr.Error())
+		return
+	}
+	req.Severity = severity
 	merged := req.toTable(id)
 	merged.ID = existing.ID
 	merged.CreatedAt = existing.CreatedAt
+	merged.CreatedByUserID = existing.CreatedByUserID
 	if err := h.store.UpdateAlertRule(ctx, merged); err != nil {
 		SendError(ctx, fasthttp.StatusBadRequest, "Failed to update alert rule: "+err.Error())
 		return
 	}
 	h.invalidateRules()
 	actor := auditAdminActor(ctx, h.store)
-	logAudit("alert_rule.update", auditActorAdmin, actor, auditOutcomeOK, "alert_rule_id", merged.ID, "metric", merged.Metric)
+	logAudit("alert_rule.update", auditActorAdmin, actor, auditOutcomeOK, "alert_rule_id", merged.ID, "metric", merged.Metric, "severity", merged.Severity)
 	persistAuditEvent(ctx, h.store, auditEvent{
 		ActorType:  auditActorAdmin,
 		ActorID:    actor,
@@ -241,8 +265,8 @@ func (h *AlertingHandler) updateAlertRule(ctx *fasthttp.RequestCtx) {
 		TargetType: "alert_rule",
 		TargetID:   merged.ID,
 		Summary:    fmt.Sprintf("updated alert rule %s", merged.Name),
-		Before:     map[string]any{"alert_rule_id": existing.ID, "name": existing.Name, "metric": existing.Metric, "threshold": existing.Threshold, "comparison": existing.Comparison, "enabled": existing.Status == tables.AlertStatusEnabled, "scope_type": existing.ScopeType, "scope_id": existing.ScopeID},
-		After:      map[string]any{"alert_rule_id": merged.ID, "name": merged.Name, "metric": merged.Metric, "threshold": merged.Threshold, "comparison": merged.Comparison, "enabled": merged.Status == tables.AlertStatusEnabled, "scope_type": merged.ScopeType, "scope_id": merged.ScopeID},
+		Before:     map[string]any{"alert_rule_id": existing.ID, "name": existing.Name, "metric": existing.Metric, "severity": existing.EffectiveSeverity(), "threshold": existing.Threshold, "comparison": existing.Comparison, "enabled": existing.Status == tables.AlertStatusEnabled, "scope_type": existing.ScopeType, "scope_id": existing.ScopeID},
+		After:      map[string]any{"alert_rule_id": merged.ID, "name": merged.Name, "metric": merged.Metric, "severity": merged.Severity, "threshold": merged.Threshold, "comparison": merged.Comparison, "enabled": merged.Status == tables.AlertStatusEnabled, "scope_type": merged.ScopeType, "scope_id": merged.ScopeID},
 	})
 	SendJSON(ctx, merged)
 }
@@ -285,11 +309,22 @@ func (h *AlertingHandler) listAlertRules(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusServiceUnavailable, "Config store unavailable")
 		return
 	}
+	severityRaw := string(ctx.QueryArgs().Peek("severity"))
+	severity := ""
+	if strings.TrimSpace(severityRaw) != "" {
+		norm, err := tables.NormalizeAlertSeverity(severityRaw)
+		if err != nil {
+			SendError(ctx, fasthttp.StatusBadRequest, err.Error())
+			return
+		}
+		severity = norm
+	}
 	params := configstore.AlertRulesQueryParams{
 		ScopeType: string(ctx.QueryArgs().Peek("scope_type")),
 		ScopeID:   string(ctx.QueryArgs().Peek("scope_id")),
 		Metric:    string(ctx.QueryArgs().Peek("metric")),
 		Status:    string(ctx.QueryArgs().Peek("status")),
+		Severity:  severity,
 		Search:    string(ctx.QueryArgs().Peek("search")),
 		Limit:     parseIntDefault(string(ctx.QueryArgs().Peek("limit")), 50),
 		Offset:    parseIntDefault(string(ctx.QueryArgs().Peek("offset")), 0),
@@ -363,6 +398,7 @@ func (h *AlertingHandler) testAlertRule(ctx *fasthttp.RequestCtx) {
 		ScopeType:      rule.ScopeType,
 		ScopeID:        rule.ScopeID,
 		Event:          string(eventType),
+		Severity:       rule.EffectiveSeverity(),
 		MetricValue:    rule.Threshold,
 		Threshold:      rule.Threshold,
 		Message:        fmt.Sprintf("Test event for rule %q (no real threshold breach)", rule.Name),
@@ -477,6 +513,10 @@ func testEventForMetric(metric string) tables.WebhookEvent {
 		return tables.WebhookEventAlertSpendRate
 	case tables.AlertMetricErrorRate:
 		return tables.WebhookEventAlertErrorRate
+	case tables.AlertMetricRateLimitRate:
+		return tables.WebhookEventAlertRateLimitRate
+	case tables.AlertMetricLatencyP95Ms:
+		return tables.WebhookEventAlertLatencyP95
 	default:
 		return tables.WebhookEventAlertBudgetThreshold
 	}
@@ -502,15 +542,40 @@ func (h *AlertingHandler) listAlertEvents(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "Invalid state parameter: must be firing or resolved")
 		return
 	}
+	severityRaw := string(args.Peek("severity"))
+	severity := ""
+	if strings.TrimSpace(severityRaw) != "" {
+		norm, err := tables.NormalizeAlertSeverity(severityRaw)
+		if err != nil {
+			SendError(ctx, fasthttp.StatusBadRequest, err.Error())
+			return
+		}
+		severity = norm
+	}
+	ackRaw := strings.ToLower(strings.TrimSpace(string(args.Peek("acknowledged"))))
+	acknowledged := ""
+	if ackRaw != "" {
+		switch ackRaw {
+		case "true", "1", "ack", "acked", "acknowledged":
+			acknowledged = "true"
+		case "false", "0", "unack", "unacked", "unacknowledged":
+			acknowledged = "false"
+		default:
+			SendError(ctx, fasthttp.StatusBadRequest, "Invalid acknowledged parameter: must be true or false")
+			return
+		}
+	}
 	params := configstore.AlertEventsQueryParams{
-		RuleID:    string(args.Peek("rule_id")),
-		ScopeType: string(args.Peek("scope_type")),
-		ScopeID:   string(args.Peek("scope_id")),
-		Event:     string(args.Peek("event")),
-		Status:    string(args.Peek("status")),
-		State:     state,
-		Limit:     parseIntDefault(string(args.Peek("limit")), 50),
-		Offset:    parseIntDefault(string(args.Peek("offset")), 0),
+		RuleID:       string(args.Peek("rule_id")),
+		ScopeType:    string(args.Peek("scope_type")),
+		ScopeID:      string(args.Peek("scope_id")),
+		Event:        string(args.Peek("event")),
+		Status:       string(args.Peek("status")),
+		State:        state,
+		Severity:     severity,
+		Acknowledged: acknowledged,
+		Limit:        parseIntDefault(string(args.Peek("limit")), 50),
+		Offset:       parseIntDefault(string(args.Peek("offset")), 0),
 	}
 	if startStr := string(args.Peek("start_time")); startStr != "" {
 		if t, err := time.Parse(time.RFC3339, startStr); err == nil {
@@ -551,6 +616,110 @@ func (h *AlertingHandler) getAlertEvent(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	SendJSON(ctx, event)
+}
+
+// ackAlertEvent marks an event acknowledged by the admin operator. Ack is an
+// operational annotation only; firing/cooldown/recovery semantics are unchanged.
+func (h *AlertingHandler) ackAlertEvent(ctx *fasthttp.RequestCtx) {
+	if h.store == nil {
+		SendError(ctx, fasthttp.StatusServiceUnavailable, "Config store unavailable")
+		return
+	}
+	id, ok := ctx.UserValue("id").(string)
+	if !ok || id == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "Invalid event id")
+		return
+	}
+	event, err := h.store.GetAlertEventByID(ctx, id)
+	if err != nil || event == nil {
+		SendError(ctx, fasthttp.StatusNotFound, "Alert event not found")
+		return
+	}
+	actor := strings.TrimSpace(auditAdminActor(ctx, h.store))
+	if actor == "" {
+		actor = "admin"
+	}
+	changed, err := h.store.AcknowledgeAlertEvent(ctx, id, actor, tables.AlertAckActorAdmin, time.Now().UTC())
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to acknowledge alert event: "+err.Error())
+		return
+	}
+	updated, err := h.store.GetAlertEventByID(ctx, id)
+	if err != nil || updated == nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to reload alert event")
+		return
+	}
+	if changed {
+		logAudit("alert_event.ack", auditActorAdmin, actor, auditOutcomeOK, "alert_event_id", id)
+		persistAuditEvent(ctx, h.store, auditEvent{
+			ActorType:  auditActorAdmin,
+			ActorID:    actor,
+			Action:     "alert_event.ack",
+			TargetType: "alert_event",
+			TargetID:   id,
+			TeamID:     auditTeamIDForAlertScope(updated),
+			Summary:    fmt.Sprintf("acknowledged alert event %s", id),
+			Before:     map[string]any{"acknowledged_at": formatTimePtr(event.AcknowledgedAt)},
+			After:      map[string]any{"alert_event_id": id, "acknowledged_at": formatTimePtr(updated.AcknowledgedAt), "acknowledged_by_user_id": updated.AcknowledgedByUserID, "acknowledged_by_type": updated.AcknowledgedByType, "severity": updated.Severity},
+		})
+	}
+	SendJSON(ctx, updated)
+}
+
+// silenceAlertEvent sets an event-level silence deadline. Silence suppresses
+// notification/webhook delivery for later firings of the same (rule, scope)
+// while active, without changing alert evaluation, cooldown or recovery.
+func (h *AlertingHandler) silenceAlertEvent(ctx *fasthttp.RequestCtx) {
+	if h.store == nil {
+		SendError(ctx, fasthttp.StatusServiceUnavailable, "Config store unavailable")
+		return
+	}
+	id, ok := ctx.UserValue("id").(string)
+	if !ok || id == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "Invalid event id")
+		return
+	}
+	event, err := h.store.GetAlertEventByID(ctx, id)
+	if err != nil || event == nil {
+		SendError(ctx, fasthttp.StatusNotFound, "Alert event not found")
+		return
+	}
+	until, err := parseAlertEventSilenceUntil(ctx.PostBody(), time.Now().UTC())
+	if err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, err.Error())
+		return
+	}
+	found, err := h.store.SilenceAlertEvent(ctx, id, until)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to silence alert event: "+err.Error())
+		return
+	}
+	if !found {
+		SendError(ctx, fasthttp.StatusNotFound, "Alert event not found")
+		return
+	}
+	updated, err := h.store.GetAlertEventByID(ctx, id)
+	if err != nil || updated == nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to reload alert event")
+		return
+	}
+	actor := strings.TrimSpace(auditAdminActor(ctx, h.store))
+	if actor == "" {
+		actor = "admin"
+	}
+	logAudit("alert_event.silence", auditActorAdmin, actor, auditOutcomeOK, "alert_event_id", id, "silenced_until", until.Format(time.RFC3339))
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "alert_event.silence",
+		TargetType: "alert_event",
+		TargetID:   id,
+		TeamID:     auditTeamIDForAlertScope(updated),
+		Summary:    fmt.Sprintf("silenced alert event %s until %s", id, until.Format(time.RFC3339)),
+		Before:     map[string]any{"silenced_until": formatTimePtr(event.SilencedUntil)},
+		After:      map[string]any{"alert_event_id": id, "silenced_until": formatTimePtr(updated.SilencedUntil), "severity": updated.Severity},
+	})
+	SendJSON(ctx, updated)
 }
 
 // Risk classification thresholds, shared by riskLevel and the additive

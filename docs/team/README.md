@@ -240,12 +240,12 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 ### 业务模型
 
 - 规则 `alert_rules`：范围（global / team / virtual_key / customer / user / model）×
-  指标（预算消耗率 `budget_usage_percent`、预算金额 `budget_usage_amount`、消费速率 `spend_rate`、错误率 `error_rate`；`cache_miss_rate` 暂不支持，创建即 422、UI 隐藏）×
-  阈值方向（仅 `gte` / `lte`）× 启停状态（`enabled` / `disabled`）× 冷却时间 × 通知通道（**仅现有签名 webhook endpoint**，通过 `webhook_id` 绑定；Slack / SMTP 暂不支持，结构字段仅兼容保留）。
-- 事件 `alert_events`：记录触发观测值/阈值/消息与投递状态；**恢复状态以 `resolved_at` 为唯一来源**（无 = firing，有 = resolved，不另设 status 列）；删除规则后历史事件仍可查（orphan 标记）。
+  指标（预算消耗率 `budget_usage_percent`、预算金额 `budget_usage_amount`、消费速率 `spend_rate`、错误率 `error_rate`、限流比例 `rate_limit_rate`（5 分钟 429 比例）、延迟 p95 `latency_p95_ms`；`cache_miss_rate` 暂不支持，创建即 422、UI 隐藏）×
+  严重度（`info` / `warning` / `critical`，默认 `warning`）× 阈值方向（仅 `gte` / `lte`）× 启停状态（`enabled` / `disabled`）× 冷却时间 × 通知通道（**仅现有签名 webhook endpoint**，通过 `webhook_id` 绑定；Slack / SMTP 暂不支持，结构字段仅兼容保留）。
+- 事件 `alert_events`：记录触发观测值/阈值/消息、严重度快照与投递状态；**恢复状态以 `resolved_at` 为唯一来源**（无 = firing，有 = resolved，不另设 status 列）；支持运营 `acknowledged_at/by` 与事件级 `silenced_until`；删除规则后历史事件仍可查（orphan 标记）。
 - 投递 `webhook_deliveries`：真实投递结果（成功/失败/重试/耗尽）；`alert_events.delivery_status=delivered` 只表示**已入队**，UI 区分「已入队」与真实投递结果。
 - 快照 `budget_snapshots`：每小时采样（并支持管理员「立即采样」），用于拟合“预计多久耗尽”与消费速率评估。
-- 规则/事件/测试发送全部为 admin 面；投递复用既有 webhook endpoint 订阅（`webhooks[].events` 支持 `alert.budget_threshold` / `alert.spend_rate` / `alert.error_rate` / `budget.exceeded`）。
+- 规则/事件/测试发送写操作与全局列表仍为 admin 面；团队 owner/admin 在团队工作台只读本团队规则并可对本团队告警事件 ack/静默（普通成员 403、跨团队/非成员 404）；投递复用既有 webhook endpoint 订阅（`webhooks[].events` 支持 `alert.budget_threshold` / `alert.spend_rate` / `alert.error_rate` / `alert.rate_limit_rate` / `alert.latency_p95` / `budget.exceeded`）。
 
 ### 业务流程
 
@@ -253,11 +253,13 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 ① 软阈值（请求热路径 + 指标后台评估）
    治理检查时 AlertEvaluator.EvaluateSoftThresholds
      ├─ budget_usage_percent / budget_usage_amount：请求热路径内联评估（规则进程内 TTL 缓存，写规则后失效）
-     ├─ spend_rate / error_rate：alert_metric 后台任务从 budget_snapshots / logstore 滚动窗口计算
-     → 命中阈值 → 写 alert_event（金额按金额比较、百分比按百分比比较）
+     ├─ spend_rate / error_rate / rate_limit_rate / latency_p95_ms：alert_metric 后台任务从 budget_snapshots / logstore 5 分钟滚动窗口计算
+     → 命中阈值 → 写 alert_event（金额按金额比较、百分比按百分比比较；快照规则 severity）
      → 冷却窗内直接返回且零写入（不写 skipped、不刷新冷却基准）
      → 投递到规则绑定且订阅对应 alert.* 事件的已启用 webhook endpoint（真实结果从 webhook_deliveries 关联）
+     → 规则/范围存在未过期 silenced_until 时：仍记录事件并推进冷却，但跳过站内通知与 webhook 投递（不改变判定/恢复语义）
      → 下一次评估指标回落不再命中 → 写 resolved_at 恢复（不重复投递）
+     → ack 仅标记运营跟进（幂等、保留首次 actor/时间）；触发/恢复/ack/静默写持久化审计
 
 ② 硬阈值（402 budget.exceeded）
    系统级事件，独立于 alert_rules，不写 alert_event、不经 AlertNotificationJob（该死路径已删除）
@@ -272,19 +274,22 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
      → 报表 budget-forecast 与规则详情展示预测/风险/样本数/新鲜度并互链
 
 ④ 可查与验证
-   事件中心 /workspace/alerting/events（按规则/scope/事件/投递状态/state/时间窗口过滤；orphan 事件可访问）
-     → 事件详情展示观测值、恢复时间线、真实投递结果
-   规则详情展示最近事件、预算投影与编辑/启停/删除；测试发送按通道真实返回
+   管理员事件中心 /workspace/alerting/events（按规则/scope/事件/投递状态/state/severity/acknowledged/时间窗口过滤；orphan 事件可访问）
+     → 事件详情展示观测值、严重度、恢复时间线、真实投递结果、ack/静默状态与操作
+   管理员规则详情展示最近事件、预算投影与编辑/启停/删除；测试发送按通道真实返回
      delivered / failed / disabled / not_subscribed / endpoint_not_found（不再假成功）
+   团队工作台「告警」Tab /member/teams/{team_id}（owner/admin）
+     → 仅本团队 scope 告警事件列表/详情（severity/ack/state 过滤）、ack/静默（≤7 天，写审计）、本团队规则只读
+     → 普通成员不可见团队告警；非成员/跨团队 404 折叠
 ```
 
 ### 业务边界（仍未实现 / 刻意延后）
 
-- **通道**：仅支持既有 webhook endpoint 协议（复用签名、SSRF 保护、队列重试与投递历史）；Slack / SMTP 暂不支持，UI/README 隐藏，安全评审后再评估。
-- **严重度**：不实现 warning/critical 分级（无 `severity` 列，UI 已移除虚假严重度展示）；若未来需要另立 additive 迁移评审。
-- **可见性**：当前告警面仅 admin（既有中间件）；成员端/团队 owner 告警中心与 RBAC 新资源留待目标 5 一起评审，团队详情预算区只提供只读的告警/预测跳转链接。
+- **通道**：仅支持既有 webhook endpoint 协议（复用签名、SSRF 保护、队列重试与投递历史）；Slack / SMTP / 邮件等外部通道留待 P4b2，UI/README 隐藏；不做外部 usage API 对账（P4c）。
+- **严重度与运营语义**：规则与事件已带 `severity`；ack 只标记跟进，事件级静默只在有效期内抑制通知/投递、仍按冷却记录事件并保持 `resolved_at` 恢复语义；不提供规则级静默、告警自动重投或告警/快照留存清理。
+- **可见性**：团队 owner/admin 可在团队工作台查看/ack/静默本团队 scope 告警事件并只读本团队告警规则；普通成员看不到团队告警（仅通过个人站内通知获取与本人相关事件），团队不可创建/修改规则，规则与 webhook 通道仍由平台管理员维护；不做多管理员 RBAC（P5）。
 - **投递语义**：`delivered` 是「已入队」，真实结果从 `webhook_deliveries` 关联展示；告警事件不提供自动重投入口（投递失败可在 Webhook 投递历史中查看）。
-- **配置与迁移**：默认零新增数据库迁移/配置项/环境变量，仅对既有 `webhooks[].events` 做告警事件枚举扩展；无告警/快照保留清理策略。
+- **配置与迁移**：新增幂等可回滚 additive 迁移 `add_alert_event_operational_columns`（alert_rules/alert_events 运营列）与 `webhooks[].events` 新事件枚举 `alert.rate_limit_rate`/`alert.latency_p95`；无新增配置项/环境变量/后台 ticker；无告警/快照保留清理策略。`core/` 未改，无 provider-harness 变更。
 
 ### 业务价值
 
@@ -352,6 +357,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 | 阶段 12 | 团队自治 P1/P2a：团队 owner/admin 工作台（成员/邀请/审批/模型策略）+ 持久化审计底座；**团队内成员额度（D5）**：`team_member_quotas` 自管用量/窗口、治理 Step 3.5 检查与 usage 回写/周期 reset/dump、成员/团队 reload 热刷新、成员只读水位、前端配额 Tab 与成员用量卡片、i18n 与文档同步 |
 | 阶段 13 | 团队只读账单与周期对账单（P4a）：`/api/member/teams/{team_id}/billing/{summary,trend,details,by-member,by-vk,by-provider,by-model,forecast,statement,statement.csv}` 复用 cost 价簿/定价档逻辑、SQL 级团队过滤、UTC 月账单与安全 CSV、团队工作台「账单」Tab、Go 测试 + i18n/构建验证 |
 | 阶段 13 | 站内通知 P2b（D4）：`notifications` 表 + 幂等可回滚迁移；成员/管理员 audience 隔离端点（列表/未读数/单条已读/全部已读）；审批/邀请/成员变更/团队额度/告警事件 best-effort 通知接线；密钥到期提醒 sidekiq job（每日扫描 7 天内/已过期 active VK，keyset 分页 + 按 kind/user/target 去重）；成员端与管理端铃铛（未读徽标、分页、已读、站内 link 白名单跳转）；哨兵脱敏/隔离/事件集成/到期提醒测试与文档同步；不做外部通道（SMTP/Slack/usage API）与留存清理 job |
+| 阶段 14 | 告警运营化与团队告警中心（P4b1）：alert_rules/alert_events additive severity/created_by_user_id/ack/silence 列与幂等可回滚迁移；`rate_limit_rate`（429 比例）与 `latency_p95_ms` 指标及新增 webhook 事件枚举；ack 幂等、事件静默仅抑制通知/投递且保持冷却/恢复语义不变；管理员 ack/静默端点与 severity/acknowledged 过滤；团队 `/api/member/teams/{team_id}/alert-events*` + 只读 `alert-rules`（D1/D2 授权/404 折叠/跨团队隔离）；触发/恢复/ack/静默审计与团队 owner 告警站内通知；前端 admin severity/ack/静默展示与操作 + 团队工作台「告警」Tab；Go/日志/治理/迁移测试、i18n/build 与文档同步；不做 SMTP/Slack/usage API 对账/多管理员 RBAC/留存清理 |
 
 ## 刻意取舍
 
@@ -374,7 +380,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 仍未纳入本目标的边界：成员创建 VK 的 201 响应**已裁剪**为一次性 `value` + 基础归属字段（移除 provider key 元数据，见目标 5）；
 存量 `allow_all_keys=true` 团队 VK 仍只提供只读排查端点 + UI 逐键修复闭环，不提供批量自动修复；
 价簿 actor/reason 审计字段、对账结构化快照、外部 usage API 客户端与定时对账 ticker 留待后续目标/迁移评审；团队 owner/admin 只读账单与周期对账单已在 P4a 落地（普通成员仍只读本人 actual）。
-目标 4 的未实现边界：Slack/SMTP 通道、严重度分级、成员/团队 owner 告警中心与新 RBAC 资源暂不实现；
-告警事件不提供自动重投。**P2b 已落地站内通知中心**（`notifications` 表、成员/管理员隔离端点、审批/邀请/成员/额度/告警事件接线、密钥到期提醒 job、双端铃铛）；仍未做外部通知通道（SMTP/Slack/邮件/usage API）、通知留存清理 job、通知重发与团队自定义订阅。
+目标 4 的未实现边界：Slack/SMTP/邮件等外部通道（P4b2）与外部 usage API 对账（P4c）暂不实现；多管理员 RBAC 留待 P5；
+告警事件不提供自动重投或告警/快照/通知留存清理。**P4b1 已落地告警运营化与团队告警中心**（严重度、ack/事件级静默、429 比例与延迟 p95 指标、团队工作台告警 Tab、审计与团队 owner 告警通知）；**P2b 已落地站内通知中心**（`notifications` 表、成员/管理员隔离端点、审批/邀请/成员/额度/告警事件接线、密钥到期提醒 job、双端铃铛）；仍未做外部通知通道（SMTP/Slack/邮件/usage API）、通知留存清理 job、通知重发与团队自定义订阅。
 目标 5 的未实现边界：key/salt 轮换工具、MCP `allow_private_network` 字段、2FA/登录限流/多管理员、
 团队审计只读/CSV 导出/审计留存清理 job（持久化审计表/管理员审计中心已落地）。

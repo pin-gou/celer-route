@@ -1973,6 +1973,8 @@ export const WEBHOOK_EVENT_VALUES = [
 	"alert.budget_threshold",
 	"alert.spend_rate",
 	"alert.error_rate",
+	"alert.rate_limit_rate",
+	"alert.latency_p95",
 	"budget.exceeded",
 ] as const;
 
@@ -2042,7 +2044,7 @@ export const alertRuleFormSchema = z
 			message: t("alerting:validation.scopeTypeInvalid"),
 		}),
 		scope_id: z.string().trim(),
-		metric: z.enum(["budget_usage_percent", "budget_usage_amount", "spend_rate", "error_rate"], {
+		metric: z.enum(["budget_usage_percent", "budget_usage_amount", "spend_rate", "error_rate", "rate_limit_rate", "latency_p95_ms"], {
 			message: t("alerting:validation.metricInvalid"),
 		}),
 		threshold: alertRuleThresholdField,
@@ -2052,6 +2054,9 @@ export const alertRuleFormSchema = z
 		cooldown_minutes: alertRuleCooldownField,
 		status: z.enum(["enabled", "disabled"], {
 			message: t("alerting:validation.statusInvalid"),
+		}),
+		severity: z.enum(["info", "warning", "critical"], {
+			message: t("alerting:validation.severityInvalid"),
 		}),
 		channels: z
 			.array(

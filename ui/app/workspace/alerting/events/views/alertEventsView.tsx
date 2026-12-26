@@ -14,7 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { parseAsSafeString } from "@/lib/queryParamsParser";
 import { getErrorMessage, useListAlertEventsQuery } from "@/lib/store";
-import type { AlertDeliveryStatus, AlertEventState, AlertScope } from "@/lib/store/apis/alertingApi";
+import type { AlertDeliveryStatus, AlertEventState, AlertScope, AlertSeverity } from "@/lib/store/apis/alertingApi";
 import { Link } from "@tanstack/react-router";
 import { History, Loader2, RefreshCw, X } from "lucide-react";
 import { useQueryStates, parseAsInteger } from "nuqs";
@@ -26,8 +26,12 @@ import {
 	deliveryStatusVariant,
 	eventLabel,
 	formatMetricValue,
+	isEventSilenced,
 	recoveryState,
 	recoveryVariant,
+	SEVERITY_OPTIONS,
+	severityLabel,
+	severityVariant,
 } from "../../views/alertFormat";
 import { AlertingTabs } from "../../views/alertingTabs";
 import { EventDeliveryResults } from "./eventDeliveryResults";
@@ -35,6 +39,7 @@ import { EventDeliveryResults } from "./eventDeliveryResults";
 const PAGE_SIZE = 25;
 const SCOPE_TYPES: AlertScope[] = ["global", "team", "customer", "virtual_key", "user", "model"];
 const EVENT_STATES: AlertEventState[] = ["firing", "resolved"];
+const ACK_OPTIONS: Array<"true" | "false"> = ["true", "false"];
 function datePart(iso: string | undefined): string {
 	return iso && iso.length >= 10 ? iso.slice(0, 10) : "";
 }
@@ -48,6 +53,8 @@ export default function AlertEventsView() {
 		event: parseAsSafeString.withDefault(""),
 		status: parseAsSafeString.withDefault(""),
 		state: parseAsSafeString.withDefault(""),
+		severity: parseAsSafeString.withDefault(""),
+		acknowledged: parseAsSafeString.withDefault(""),
 		start_time: parseAsSafeString.withDefault(""),
 		end_time: parseAsSafeString.withDefault(""),
 		offset: parseAsInteger.withDefault(0),
@@ -62,6 +69,8 @@ export default function AlertEventsView() {
 			event: filters.event || undefined,
 			status: (filters.status || undefined) as AlertDeliveryStatus | undefined,
 			state: (filters.state || undefined) as AlertEventState | undefined,
+			severity: (filters.severity || undefined) as AlertSeverity | undefined,
+			acknowledged: (filters.acknowledged || undefined) as "true" | "false" | undefined,
 			start_time: filters.start_time || undefined,
 			end_time: filters.end_time || undefined,
 		}),
@@ -79,6 +88,8 @@ export default function AlertEventsView() {
 		event?: string | null;
 		status?: string | null;
 		state?: string | null;
+		severity?: string | null;
+		acknowledged?: string | null;
 		start_time?: string | null;
 		end_time?: string | null;
 		offset?: number;
@@ -94,6 +105,8 @@ export default function AlertEventsView() {
 			event: null,
 			status: null,
 			state: null,
+			severity: null,
+			acknowledged: null,
 			start_time: null,
 			end_time: null,
 			offset: null,
@@ -107,6 +120,8 @@ export default function AlertEventsView() {
 		!!filters.event ||
 		!!filters.status ||
 		!!filters.state ||
+		!!filters.severity ||
+		!!filters.acknowledged ||
 		!!filters.start_time ||
 		!!filters.end_time;
 
@@ -247,6 +262,38 @@ export default function AlertEventsView() {
 								</SelectContent>
 							</Select>
 						</div>
+						<div className="space-y-1.5">
+							<Label>{t("filter_severity")}</Label>
+							<Select value={filters.severity || "all"} onValueChange={(v) => updateFilter({ severity: v === "all" ? null : v })}>
+								<SelectTrigger className="w-36" data-testid="alert-events-filter-severity">
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectItem value="all">{t("filter_severityAll")}</SelectItem>
+									{SEVERITY_OPTIONS.map((severity) => (
+										<SelectItem key={severity} value={severity}>
+											{t(`severity_${severity}`)}
+										</SelectItem>
+									))}
+								</SelectContent>
+							</Select>
+						</div>
+						<div className="space-y-1.5">
+							<Label>{t("filter_acknowledged")}</Label>
+							<Select value={filters.acknowledged || "all"} onValueChange={(v) => updateFilter({ acknowledged: v === "all" ? null : v })}>
+								<SelectTrigger className="w-40" data-testid="alert-events-filter-acknowledged">
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectItem value="all">{t("filter_acknowledgedAll")}</SelectItem>
+									{ACK_OPTIONS.map((ack) => (
+										<SelectItem key={ack} value={ack}>
+											{ack === "true" ? t("filter_acknowledgedYes") : t("filter_acknowledgedNo")}
+										</SelectItem>
+									))}
+								</SelectContent>
+							</Select>
+						</div>
 					</div>
 					<div className="flex flex-wrap items-end gap-3">
 						<div className="space-y-1.5">
@@ -290,6 +337,7 @@ export default function AlertEventsView() {
 						<TableRow>
 							<TableHead>{t("col_triggered")}</TableHead>
 							<TableHead>{t("col_event")}</TableHead>
+							<TableHead>{t("col_severity")}</TableHead>
 							<TableHead>{t("col_rule")}</TableHead>
 							<TableHead>{t("col_scope")}</TableHead>
 							<TableHead>{t("col_metric_value")}</TableHead>
@@ -297,20 +345,21 @@ export default function AlertEventsView() {
 							<TableHead>{t("col_delivery_status")}</TableHead>
 							<TableHead>{t("col_delivery_results")}</TableHead>
 							<TableHead>{t("col_recovery")}</TableHead>
+							<TableHead>{t("col_acknowledgement")}</TableHead>
 							<TableHead>{t("col_resolved")}</TableHead>
 						</TableRow>
 					</TableHeader>
 					<TableBody>
 						{isLoading ? (
 							<TableRow>
-								<TableCell colSpan={10} className="text-muted-foreground py-8 text-center text-sm">
+								<TableCell colSpan={12} className="text-muted-foreground py-8 text-center text-sm">
 									<Loader2 className="mr-2 inline h-4 w-4 animate-spin" /> {t("loading")}
 								</TableCell>
 							</TableRow>
 						) : isError ? (
 							<TableRow>
 								<TableCell
-									colSpan={10}
+									colSpan={12}
 									className="text-destructive py-8 text-center text-sm"
 									title={getErrorMessage(error)}
 									data-testid="alert-events-error"
@@ -325,7 +374,7 @@ export default function AlertEventsView() {
 							</TableRow>
 						) : events.length === 0 ? (
 							<TableRow>
-								<TableCell colSpan={10} className="text-muted-foreground py-8 text-center text-sm" data-testid="alert-events-empty">
+								<TableCell colSpan={12} className="text-muted-foreground py-8 text-center text-sm" data-testid="alert-events-empty">
 									{t("events_empty")}
 								</TableCell>
 							</TableRow>
@@ -341,6 +390,11 @@ export default function AlertEventsView() {
 											</Link>
 										</TableCell>
 										<TableCell className="text-xs">{eventLabel(ev.event, t)}</TableCell>
+										<TableCell>
+											<Badge variant={severityVariant(ev.severity)} data-testid={`alert-events-severity-${ev.id}`}>
+												{severityLabel(ev.severity, t)}
+											</Badge>
+										</TableCell>
 										<TableCell className="text-xs">
 											{orphan ? (
 												<div className="flex items-center gap-1">
@@ -369,6 +423,14 @@ export default function AlertEventsView() {
 										</TableCell>
 										<TableCell>
 											<Badge variant={recoveryVariant(ev)}>{t(`status_${state}`)}</Badge>
+										</TableCell>
+										<TableCell className="text-xs">
+											<div className="flex flex-wrap gap-1" data-testid={`alert-events-ack-${ev.id}`}>
+												<Badge variant={ev.acknowledged_at ? "secondary" : "outline"}>
+													{ev.acknowledged_at ? t("ack_acknowledged") : t("ack_unacknowledged")}
+												</Badge>
+												{isEventSilenced(ev) && <Badge variant="outline">{t("silence_active")}</Badge>}
+											</div>
 										</TableCell>
 										<TableCell className="text-muted-foreground text-xs">
 											{ev.resolved_at ? new Date(ev.resolved_at).toLocaleString() : "—"}

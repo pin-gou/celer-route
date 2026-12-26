@@ -74,7 +74,7 @@ celer-route 提供默认开启的**站内通知**能力：事件发生时在业�
 | 团队成员角色变更/移除 | 被操作用户（仅当用户仍存在） | 链接 `/member/home` |
 | 成员自助退出团队 | 本团队 active `owner`/`admin` | 链接团队工作台 |
 | 团队内成员额度 upsert / delete | 目标成员 | 链接 `/member/usage` |
-| 告警触发/测试告警事件 | 管理员 `audience=admin` | 仅站内写库，不替代既有告警 webhook |
+| 告警触发/测试告警事件 | 管理员 `audience=admin`；团队作用域触发另通知本团队 active owner/admin | 仅站内写库，不替代既有告警 webhook；静默有效期内不写告警通知 |
 | 虚拟密钥到期提醒（每日任务） | 归属成员或团队 active `owner`/`admin` | 见下文 |
 
 创建邀请时无法通知未注册用户，因此创建邀请本身不写通知。

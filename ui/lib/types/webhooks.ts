@@ -50,6 +50,20 @@ export const WEBHOOK_EVENTS: WebhookEventMeta[] = [
 		descriptionKey: "events.alert_error_rate.description",
 	},
 	{
+		value: "alert.rate_limit_rate",
+		label: "Alert: rate limit rate",
+		description: "A 429/rate-limit-rate alert rule fired.",
+		labelKey: "events.alert_rate_limit_rate.label",
+		descriptionKey: "events.alert_rate_limit_rate.description",
+	},
+	{
+		value: "alert.latency_p95",
+		label: "Alert: latency p95",
+		description: "A latency p95 alert rule fired.",
+		labelKey: "events.alert_latency_p95.label",
+		descriptionKey: "events.alert_latency_p95.description",
+	},
+	{
 		value: "budget.exceeded",
 		label: "Budget exceeded (hard limit)",
 		description: "A budget hard limit returned 402; delivered once per cooldown window.",
@@ -58,7 +72,14 @@ export const WEBHOOK_EVENTS: WebhookEventMeta[] = [
 	},
 ];
 
-export const ALERT_WEBHOOK_EVENTS: WebhookEvent[] = ["alert.budget_threshold", "alert.spend_rate", "alert.error_rate", "budget.exceeded"];
+export const ALERT_WEBHOOK_EVENTS: WebhookEvent[] = [
+	"alert.budget_threshold",
+	"alert.spend_rate",
+	"alert.error_rate",
+	"alert.rate_limit_rate",
+	"alert.latency_p95",
+	"budget.exceeded",
+];
 
 export function isAlertWebhookEvent(event: WebhookEvent): boolean {
 	return ALERT_WEBHOOK_EVENTS.includes(event);

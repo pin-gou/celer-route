@@ -27,6 +27,7 @@ sidebar_position: 5
 | 团队模型策略读写 | ✅ | ✅ | ❌ 403 | ❌ 404 |
 | 团队内成员额度（读取 / 设置 / 删除） | ✅ 仅本团队有效成员 | ✅ 仅本团队有效成员 | ❌ 403（本人额度在 `/api/member/quota` 只读） | ❌ 404 |
 | 团队只读账单与周期对账单（见 [团队只读账单](/features/team-billing)） | ✅ 仅本团队（含 CSV 导出） | ✅ 仅本团队（含 CSV 导出） | ❌ 403（仅本人 `/member/usage` actual） | ❌ 404 |
+| 团队告警中心（见 [告警运营化与团队告警中心](/features/team-alerts)） | ✅ 仅本团队事件可 ack/静默，规则只读 | ✅ 仅本团队事件可 ack/静默，规则只读 | ❌ 403 | ❌ 404 |
 | 团队预算 / 定价档 / 共享模板密钥 | 仅只读安全摘要 | 仅只读安全摘要 | ❌ | ❌ 404 |
 
 - **404 折叠**：团队不存在、调用者无成员记录、成员状态为 `invited/removed`、或跨团队
@@ -58,6 +59,9 @@ sidebar_position: 5
   拆分、分页明细、UTC 月周期对账单与 CSV 下载、预算/成员额度水位；显式标注
   「预算按 actual 扣减、账单按标准价簿 × 定价档 margin 展示、USD」。详见
   [团队只读账单与周期对账单](/features/team-billing)。
+- **告警**：本团队 `scope_type=team` 告警事件列表/详情（severity/ack/state 过滤）、确认与静默（最长 7 天，
+  写审计），以及本团队告警规则只读视图；不含其他团队/全局/team-scoped VK 事件，也不返回 webhook 端点
+  明细节。详见 [告警运营化与团队告警中心](/features/team-alerts)。
 
 ### 额度边界：个人总额 vs 团队内额度
 
@@ -82,7 +86,8 @@ sidebar_position: 5
 - 既有的成员自助端点（`/api/member/me`、`/member/keys`、`/member/requests`、
   `DELETE /api/member/teams/{team_id}` 等）保持兼容。
 - `extend_quota` 仍只由平台管理员审批；团队 owner/admin 不可通过团队额度影响成员在其他团队的总额。
-- 团队日志安全投影、团队健康概览、团队只读账单/周期对账单与站内通知中心已落地
+- 团队日志安全投影、团队健康概览、团队只读账单/周期对账单、团队告警中心与站内通知中心已落地
   （见 [成员排障](/features/member-troubleshooting)、[团队只读账单](/features/team-billing)、
-  [站内通知中心](/features/notifications)）；仍不包含团队审计只读/导出、SMTP/Slack 等外部通道、
-  外部供应商 usage API 自动拉取/定时对账与团队对账 apply。
+  [告警运营化与团队告警中心](/features/team-alerts)、[站内通知中心](/features/notifications)）；
+  仍不包含团队审计只读/导出、SMTP/Slack 等外部通道、外部供应商 usage API 自动拉取/定时对账与团队对账 apply；
+  团队不可创建/修改/启停/删除告警规则，告警规则与 webhook 通道仍仅平台管理员维护。

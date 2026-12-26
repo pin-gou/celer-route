@@ -38,6 +38,12 @@ const (
 	// telemetry roll-up; the error_rate sample source itself lives in the
 	// existing logs-dimension pipeline.
 	WebhookEventAlertErrorRate WebhookEvent = "alert.error_rate"
+	// WebhookEventAlertRateLimitRate fires when the rolling 429/rate-limited
+	// request ratio breaches a configured threshold.
+	WebhookEventAlertRateLimitRate WebhookEvent = "alert.rate_limit_rate"
+	// WebhookEventAlertLatencyP95 fires when the rolling request latency p95
+	// breaches a configured threshold.
+	WebhookEventAlertLatencyP95 WebhookEvent = "alert.latency_p95"
 	// WebhookEventBudgetExceeded fires when a request is hard-rejected at 402
 	// for hitting 100% budget usage. It is emitted by AlertEvaluator's hard
 	// threshold path (deduped per scope+budget cooldown) so the 402 response
@@ -52,6 +58,8 @@ var WebhookEvents = []WebhookEvent{
 	WebhookEventAlertBudgetThreshold,
 	WebhookEventAlertSpendRate,
 	WebhookEventAlertErrorRate,
+	WebhookEventAlertRateLimitRate,
+	WebhookEventAlertLatencyP95,
 	WebhookEventBudgetExceeded,
 }
 
@@ -328,11 +336,11 @@ func (w *TableWebhookEndpoint) AfterFind(tx *gorm.DB) error {
 // async job up by AsyncJobID. Keeping the payload inline avoids a second
 // store round-trip on the alert hot path.
 type TableWebhookJob struct {
-	ID         string       `gorm:"type:varchar(36);primaryKey" json:"id"`
-	EndpointID string       `gorm:"type:varchar(36);not null;index" json:"endpoint_id"`
-	AsyncJobID string       `gorm:"type:varchar(255);not null" json:"async_job_id"`
-	Event      WebhookEvent `gorm:"type:varchar(255);not null" json:"event"`
-	PayloadJSON string      `gorm:"type:text" json:"-"`
+	ID          string       `gorm:"type:varchar(36);primaryKey" json:"id"`
+	EndpointID  string       `gorm:"type:varchar(36);not null;index" json:"endpoint_id"`
+	AsyncJobID  string       `gorm:"type:varchar(255);not null" json:"async_job_id"`
+	Event       WebhookEvent `gorm:"type:varchar(255);not null" json:"event"`
+	PayloadJSON string       `gorm:"type:text" json:"-"`
 
 	AttemptCount  int       `gorm:"not null;default:0" json:"attempt_count"`
 	NextAttemptAt time.Time `gorm:"not null;index" json:"next_attempt_at"`

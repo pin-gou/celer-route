@@ -24,6 +24,14 @@
 			"label": "Alert: error rate",
 			"description": "An error-rate alert rule fired."
 		},
+		"alert_rate_limit_rate": {
+			"label": "Alert: rate limit rate",
+			"description": "A 429/rate-limit-rate alert rule fired."
+		},
+		"alert_latency_p95": {
+			"label": "Alert: latency p95",
+			"description": "A latency p95 alert rule fired."
+		},
 		"budget_exceeded": {
 			"label": "Budget exceeded (hard limit)",
 			"description": "A budget hard limit returned 402; delivered once per cooldown window."

@@ -53,6 +53,8 @@ import {
 	recoveryState,
 	recoveryVariant,
 	scopeDisplayName,
+	severityLabel,
+	severityVariant,
 	testResultStatusLabel,
 	toAlertRuleUpsert,
 } from "../../views/alertFormat";
@@ -213,6 +215,9 @@ export default function AlertRuleDetailView() {
 				</div>
 				<div className="flex flex-wrap items-center gap-2">
 					<Badge variant="outline">{t(`scope_${rule.scope_type}`)}</Badge>
+					<Badge variant={severityVariant(rule.severity)} data-testid="alerting-detail-severity">
+						{severityLabel(rule.severity, t)}
+					</Badge>
 					<Badge variant={rule.status === "enabled" ? "default" : "secondary"}>{t(`status_${rule.status}`)}</Badge>
 					<Button
 						variant="outline"

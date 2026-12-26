@@ -119,6 +119,32 @@ func TestAlertRuleCreateRejectsUnavailableMetrics(t *testing.T) {
 	assert.NotContains(t, err.Error(), "P1", "error must not leak internal phase codes: %v", err)
 }
 
+func TestAlertRuleSeverityDefaultsAndValidation(t *testing.T) {
+	store := newAlertingTestStore(t)
+	ctx := context.Background()
+	rule := &tables.TableAlertRule{
+		Name:            "severity default",
+		ScopeType:       tables.AlertScopeGlobal,
+		Metric:          tables.AlertMetricBudgetUsagePercent,
+		Comparison:      tables.AlertComparisonGTE,
+		Threshold:       80,
+		CooldownMinutes: 60,
+		Status:          tables.AlertStatusEnabled,
+	}
+	require.NoError(t, store.CreateAlertRule(ctx, rule))
+	got, err := store.GetAlertRuleByID(ctx, rule.ID)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, tables.AlertSeverityWarning, got.Severity)
+
+	rule.ID = ""
+	rule.Name = "bad severity"
+	rule.Severity = "urgent"
+	err = store.CreateAlertRule(ctx, rule)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "severity")
+}
+
 // TestAlertRuleCreateAcceptsSpendAndErrorRateAndListsByMetric pins the Phase 7
 // opening: spend_rate / error_rate persist and the background evaluator query
 // returns only enabled rules for the requested metric.

@@ -1257,6 +1257,9 @@ type ConfigStore interface {
 	ListAlertEvents(ctx context.Context, params AlertEventsQueryParams) ([]tables.TableAlertEvent, int64, error)
 	LatestAlertEventForRule(ctx context.Context, ruleID, scopeType, scopeID string, since time.Time) (*tables.TableAlertEvent, error)
 	UpdateAlertEventDeliveryStatus(ctx context.Context, id, status string) error
+	AcknowledgeAlertEvent(ctx context.Context, id, byUserID, byType string, acknowledgedAt time.Time) (bool, error)
+	SilenceAlertEvent(ctx context.Context, id string, silencedUntil time.Time) (bool, error)
+	ActiveAlertEventSilence(ctx context.Context, ruleID, scopeType, scopeID string, now time.Time) (*time.Time, error)
 	MarkAlertEventsResolved(ctx context.Context, ruleID, scopeType, scopeID string, resolvedAt time.Time) (int64, error)
 	SetAlertDeliveryLookup(lookup AlertDeliveryLookupFunc)
 

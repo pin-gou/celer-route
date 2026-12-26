@@ -98,6 +98,8 @@ func TestSchemaWebhookAlertEvents(t *testing.T) {
 		"alert.budget_threshold",
 		"alert.spend_rate",
 		"alert.error_rate",
+		"alert.rate_limit_rate",
+		"alert.latency_p95",
 		"budget.exceeded",
 	}
 	for _, event := range alertEvents {
@@ -125,6 +127,8 @@ func TestSchemaWebhookAlertEvents(t *testing.T) {
 						"alert.budget_threshold",
 						"alert.spend_rate",
 						"alert.error_rate",
+						"alert.rate_limit_rate",
+						"alert.latency_p95",
 						"budget.exceeded"
 					]
 				}

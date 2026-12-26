@@ -1281,7 +1281,22 @@
 			"policies": "模型策略",
 			"quotas": "成员额度",
 			"logs": "日志",
-			"billing": "账单"
+			"billing": "账单",
+			"alerts": "告警"
+		},
+		"alerts": {
+			"eventsTitle": "团队告警事件",
+			"eventsDescription": "仅展示归属本团队的告警事件。团队所有者与管理员可确认与静默事件；告警规则与 webhook 通道仍由平台管理员维护。",
+			"scopeNote": "仅展示 scope_type=team 且 scope_id=本团队的告警事件；其他团队事件、全局事件以及团队作用域虚拟密钥事件不会出现在此处。普通成员无法进入该工作台，也看不到团队告警。",
+			"totalCount": "共 {{count}} 条事件",
+			"empty": "当前筛选条件下没有告警事件。",
+			"colTriggered": "触发时间",
+			"colActions": "操作",
+			"rulesTitle": "团队告警规则（只读）",
+			"rulesDescription": "本团队作用域告警规则在此仅只读展示；创建规则、调整阈值与配置 webhook 通道仍仅平台管理员可操作。",
+			"noRules": "本团队暂无作用域告警规则。",
+			"detailTitle": "告警事件详情",
+			"detailDescription": "团队作用域告警详情。确认用于标记跟进状态；静默生效期内会抑制同一规则与范围的后续通知投递。"
 		},
 		"overview": {
 			"teamSummary": "团队概览",

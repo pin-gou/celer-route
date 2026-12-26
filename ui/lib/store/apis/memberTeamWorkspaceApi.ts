@@ -1,4 +1,5 @@
 import { baseApi } from "./baseApi";
+import type { AlertEvent, AlertEventSilenceRequest, AlertRule, AlertSeverity } from "./alertingApi";
 import type { KeyRequest, KeyRequestKind, KeyRequestListParams, KeyRequestListResponse, KeyRequestStatus } from "./keyRequestsApi";
 import type { TeamInvitation, TeamInvitationListResponse, TeamMember, TeamMemberListResponse, TeamRole } from "./teamsApi";
 import type { TeamModelPolicy, UpsertTeamModelPolicyRequest } from "./teamModelPoliciesApi";
@@ -153,6 +154,37 @@ export interface MemberTeamMemberQuotaUpsertRequest {
 export interface MemberTeamMemberQuotaUpsertResponse {
 	message: string;
 	quota: MemberTeamMemberQuota;
+}
+
+export interface MemberTeamAlertEventsListParams {
+	state?: "firing" | "resolved";
+	severity?: AlertSeverity;
+	acknowledged?: "true" | "false";
+	event?: string;
+	status?: string;
+	limit?: number;
+	offset?: number;
+}
+
+export interface MemberTeamAlertEventsListResponse {
+	events: AlertEvent[];
+	total: number;
+	limit: number;
+	offset: number;
+}
+
+export interface MemberTeamAlertRulesListParams {
+	severity?: AlertSeverity;
+	status?: "enabled" | "disabled";
+	limit?: number;
+	offset?: number;
+}
+
+export interface MemberTeamAlertRulesListResponse {
+	rules: AlertRule[];
+	total: number;
+	limit: number;
+	offset: number;
 }
 
 const teamPath = (teamID: string) => `/member/teams/${encodeURIComponent(teamID)}`;
@@ -325,6 +357,62 @@ export const memberTeamWorkspaceApi = baseApi.injectEndpoints({
 			}),
 			invalidatesTags: (_r, _e, { teamID }) => [{ type: "MemberTeamWorkspace", id: teamID }, { type: "MemberSession" }],
 		}),
+		listMemberTeamAlertEvents: builder.query<MemberTeamAlertEventsListResponse, { teamID: string } & MemberTeamAlertEventsListParams>({
+			query: ({ teamID, state, severity, acknowledged, event, status, limit, offset }) => {
+				const params: Record<string, string | number> = {};
+				if (state) params.state = state;
+				if (severity) params.severity = severity;
+				if (acknowledged) params.acknowledged = acknowledged;
+				if (event) params.event = event;
+				if (status) params.status = status;
+				if (limit !== undefined) params.limit = limit;
+				if (offset !== undefined) params.offset = offset;
+				return { url: `${teamPath(teamID)}/alert-events`, method: "GET", params };
+			},
+			providesTags: (_r, _e, { teamID }) => [{ type: "AlertEvents", id: `member-team:${teamID}` }],
+		}),
+		getMemberTeamAlertEvent: builder.query<AlertEvent, { teamID: string; eventID: string }>({
+			query: ({ teamID, eventID }) => ({
+				url: `${teamPath(teamID)}/alert-events/${encodeURIComponent(eventID)}`,
+				method: "GET",
+			}),
+			providesTags: (_r, _e, { teamID, eventID }) => [
+				{ type: "AlertEvents", id: `member-team:${teamID}` },
+				{ type: "AlertEvents", id: eventID },
+			],
+		}),
+		ackMemberTeamAlertEvent: builder.mutation<AlertEvent, { teamID: string; eventID: string }>({
+			query: ({ teamID, eventID }) => ({
+				url: `${teamPath(teamID)}/alert-events/${encodeURIComponent(eventID)}/ack`,
+				method: "POST",
+			}),
+			invalidatesTags: (_r, _e, { teamID, eventID }) => [
+				{ type: "AlertEvents", id: `member-team:${teamID}` },
+				{ type: "AlertEvents", id: eventID },
+			],
+		}),
+		silenceMemberTeamAlertEvent: builder.mutation<AlertEvent, { teamID: string; eventID: string; body: AlertEventSilenceRequest }>({
+			query: ({ teamID, eventID, body }) => ({
+				url: `${teamPath(teamID)}/alert-events/${encodeURIComponent(eventID)}/silence`,
+				method: "POST",
+				body,
+			}),
+			invalidatesTags: (_r, _e, { teamID, eventID }) => [
+				{ type: "AlertEvents", id: `member-team:${teamID}` },
+				{ type: "AlertEvents", id: eventID },
+			],
+		}),
+		listMemberTeamAlertRules: builder.query<MemberTeamAlertRulesListResponse, { teamID: string } & MemberTeamAlertRulesListParams>({
+			query: ({ teamID, severity, status, limit, offset }) => {
+				const params: Record<string, string | number> = {};
+				if (severity) params.severity = severity;
+				if (status) params.status = status;
+				if (limit !== undefined) params.limit = limit;
+				if (offset !== undefined) params.offset = offset;
+				return { url: `${teamPath(teamID)}/alert-rules`, method: "GET", params };
+			},
+			providesTags: (_r, _e, { teamID }) => [{ type: "MemberTeamWorkspace", id: `alerts:${teamID}` }],
+		}),
 	}),
 });
 
@@ -346,4 +434,9 @@ export const {
 	useListMemberTeamQuotasQuery,
 	useUpsertMemberTeamQuotaMutation,
 	useDeleteMemberTeamQuotaMutation,
+	useListMemberTeamAlertEventsQuery,
+	useGetMemberTeamAlertEventQuery,
+	useAckMemberTeamAlertEventMutation,
+	useSilenceMemberTeamAlertEventMutation,
+	useListMemberTeamAlertRulesQuery,
 } = memberTeamWorkspaceApi;

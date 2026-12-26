@@ -42,6 +42,8 @@ import {
 	isCooldownActive,
 	localizeTestWarning,
 	ruleStatusVariant,
+	severityLabel,
+	severityVariant,
 	testResultStatusLabel,
 	thresholdWithUnit,
 	toAlertRuleUpsert,
@@ -324,6 +326,7 @@ export default function AlertRulesTable() {
 							<TableHead>{t("col_name")}</TableHead>
 							<TableHead>{t("col_scope")}</TableHead>
 							<TableHead>{t("col_metric")}</TableHead>
+							<TableHead>{t("col_severity")}</TableHead>
 							<TableHead>{t("col_threshold")}</TableHead>
 							<TableHead>{t("col_status")}</TableHead>
 							<TableHead>{t("col_lastTriggered")}</TableHead>
@@ -335,14 +338,14 @@ export default function AlertRulesTable() {
 					<TableBody>
 						{isLoading ? (
 							<TableRow>
-								<TableCell colSpan={9} className="text-muted-foreground py-8 text-center text-sm">
+								<TableCell colSpan={10} className="text-muted-foreground py-8 text-center text-sm">
 									<Loader2 className="mr-2 inline h-4 w-4 animate-spin" /> {t("loading")}
 								</TableCell>
 							</TableRow>
 						) : error ? (
 							<TableRow>
 								<TableCell
-									colSpan={9}
+									colSpan={10}
 									className="text-destructive py-8 text-center text-sm"
 									title={getErrorMessage(error)}
 									data-testid="alerting-error"
@@ -357,7 +360,7 @@ export default function AlertRulesTable() {
 							</TableRow>
 						) : rules.length === 0 ? (
 							<TableRow>
-								<TableCell colSpan={9} className="text-muted-foreground py-8 text-center text-sm">
+								<TableCell colSpan={10} className="text-muted-foreground py-8 text-center text-sm">
 									{t("empty")}
 								</TableCell>
 							</TableRow>
@@ -380,6 +383,11 @@ export default function AlertRulesTable() {
 											)}
 										</TableCell>
 										<TableCell className="text-xs">{t(`metric_${rule.metric}`)}</TableCell>
+										<TableCell>
+											<Badge variant={severityVariant(rule.severity)} data-testid={`alerting-severity-${rule.id}`}>
+												{severityLabel(rule.severity, t)}
+											</Badge>
+										</TableCell>
 										<TableCell className="text-xs">
 											{t(`comparison_${rule.comparison}`)} {thresholdWithUnit(rule.metric, rule.threshold)}
 										</TableCell>

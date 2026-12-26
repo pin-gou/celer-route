@@ -1281,7 +1281,22 @@
 			"policies": "Model policies",
 			"quotas": "Member quotas",
 			"logs": "Logs",
-			"billing": "Billing"
+			"billing": "Billing",
+			"alerts": "Alerts"
+		},
+		"alerts": {
+			"eventsTitle": "Team alert events",
+			"eventsDescription": "Alert events scoped to this team. Team owners and admins can acknowledge and silence events; only platform administrators manage alert rules and webhook channels.",
+			"scopeNote": "Only events with scope_type=team and scope_id=this team are shown. Other teams' events, global events and team-scoped virtual key events are not visible here; ordinary members cannot open this workspace and never see team alerts.",
+			"totalCount": "{{count}} events",
+			"empty": "No alert events match the current filters.",
+			"colTriggered": "Triggered at",
+			"colActions": "Actions",
+			"rulesTitle": "Team alert rules (read-only)",
+			"rulesDescription": "Rules scoped to this team are read-only here. Rule creation, threshold changes and webhook channels remain platform-admin only.",
+			"noRules": "No alert rules are scoped to this team.",
+			"detailTitle": "Alert event detail",
+			"detailDescription": "Team-scoped alert detail. Ack marks follow-up; silence suppresses notification delivery for future firings of the same rule and scope while active."
 		},
 		"overview": {
 			"teamSummary": "Team summary",
