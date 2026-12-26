@@ -98,6 +98,7 @@ var auditAllowedFields = map[string]struct{}{
 	"blacklisted_models":    {},
 	"reason":                {},
 	"outcome":               {},
+	"status_code":           {},
 }
 
 func truncateAuditString(v string, max int) string {

@@ -31,6 +31,35 @@ export interface MemberTeamWorkspacePricingProfile {
 	configured: boolean;
 }
 
+export interface MemberTeamWorkspaceHealthDay {
+	date: string;
+	request_count: number;
+	success: number;
+	error: number;
+	cancelled: number;
+	prompt_tokens: number;
+	total_tokens: number;
+	total_cost: number;
+}
+
+export interface MemberTeamWorkspaceHealth {
+	available: boolean;
+	window_days?: number;
+	window_start?: string;
+	window_end?: string;
+	total_requests?: number;
+	success_rate?: number;
+	error_rate?: number;
+	average_latency_ms?: number;
+	prompt_tokens?: number;
+	completion_tokens?: number;
+	total_tokens?: number;
+	total_cost?: number;
+	cost_basis?: string;
+	cost_currency?: string;
+	daily?: MemberTeamWorkspaceHealthDay[];
+}
+
 export interface MemberTeamWorkspaceOverview {
 	id: string;
 	name: string;
@@ -53,6 +82,8 @@ export interface MemberTeamWorkspaceOverview {
 	};
 	shared_template_virtual_keys: MemberTeamWorkspaceSharedKey[];
 	team_pricing_profile: MemberTeamWorkspacePricingProfile;
+	/** Additive P3 team health summary (7-day, team-scoped aggregates). */
+	health?: MemberTeamWorkspaceHealth;
 }
 
 export interface MemberTeamWorkspaceOverviewResponse {

@@ -15,6 +15,7 @@ import (
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
+	"github.com/pin-gou/celer-route/framework/temptoken"
 	"github.com/pin-gou/celer-route/plugins/governance"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
@@ -42,10 +43,17 @@ import (
 type MemberVirtualKeyHandler struct {
 	store             configstore.ConfigStore
 	governanceManager GovernanceManager
+	tempTokens        *temptoken.Service
 
 	// nameSuffix produces the random half of a generated VK name. Tests override
 	// it to exercise the collision-retry loop deterministically.
 	nameSuffix func() string
+}
+
+// SetTempTokenService wires the temp-token service so rotating/disabling a key
+// immediately revokes any short-lived member_self_test token bound to it.
+func (h *MemberVirtualKeyHandler) SetTempTokenService(svc *temptoken.Service) {
+	h.tempTokens = svc
 }
 
 // NewMemberVirtualKeyHandler wires the handler. governanceManager may be nil
@@ -329,6 +337,7 @@ func (h *MemberVirtualKeyHandler) rotateVirtualKey(ctx *fasthttp.RequestCtx) {
 		}
 	}
 
+	revokeMemberSelfTestTokens(ctx, h.tempTokens, []string{vk.ID})
 	logAudit("member_vk.rotate", auditActorMember, userID, auditOutcomeOK, "vk_id", vk.ID)
 	persistAuditEvent(ctx, h.store, auditEvent{
 		ActorType:  auditActorMember,
@@ -372,6 +381,7 @@ func (h *MemberVirtualKeyHandler) disableVirtualKey(ctx *fasthttp.RequestCtx) {
 
 	teamName := memberVKTeamName(vk, nil)
 	if !vk.IsActiveValue() {
+		revokeMemberSelfTestTokens(ctx, h.tempTokens, []string{vk.ID})
 		logAudit("member_vk.disable", auditActorMember, userID, auditOutcomeOK,
 			"vk_id", vk.ID, "state", "already_disabled")
 		SendJSON(ctx, map[string]any{
@@ -397,6 +407,7 @@ func (h *MemberVirtualKeyHandler) disableVirtualKey(ctx *fasthttp.RequestCtx) {
 		}
 	}
 
+	revokeMemberSelfTestTokens(ctx, h.tempTokens, []string{vk.ID})
 	logAudit("member_vk.disable", auditActorMember, userID, auditOutcomeOK, "vk_id", vk.ID)
 	persistAuditEvent(ctx, h.store, auditEvent{
 		ActorType:  auditActorMember,

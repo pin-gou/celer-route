@@ -1,0 +1,90 @@
+---
+title: "成员排障、模型接入与密钥自测"
+description: "成员与团队 owner/admin 查看安全日志元数据、7 天健康概览、有效模型目录与客户端配置，并用短期一次性令牌自测虚拟密钥"
+sidebar_position: 7
+---
+
+# 成员排障、模型接入与密钥自测
+
+成员门户在 `/member/*` 下提供自助排障与接入体验：**我的日志**、**可用模型** 与 **密钥自测**；
+团队 owner/admin 在 `/member/teams/{team_id}` 工作台新增 **日志** Tab（安全日志元数据 + 团队健康概览）。
+
+> **安全边界**：本组接口只返回安全元数据。**绝不返回** prompt/response payload（`input_history`、
+> `output_message`、`raw_request`/`raw_response`、tools、图片/音频等）、provider key 元数据
+> （`selected_key_id/name`、`attempt_trail`、routing/plugin 日志、metadata）或 VK 明文。
+> 上游错误正文不会原样返回，仅投影为状态码 + 固定错误类别 + 通用说明。
+
+## 成员日志
+
+### API（成员会话 `bf_member_session`）
+
+| 端点 | 范围 | 说明 |
+|---|---|---|
+| `GET /api/member/logs` | 仅 `user_id = 当前成员` | SQL 级范围过滤；历史空 `user_id` 不返回 |
+| `GET /api/member/logs/{log_id}` | 同上 | 同一用户范围 + log id 在 SQL 中过滤；不存在/他人统一 404 |
+| `GET /api/member/teams/{team_id}/logs` | 团队 owner/admin | 非成员/跨团队/未知团队 404；普通成员 403；按团队日志归属过滤（与团队成本报表共用 `TeamIDs` 语义） |
+| `GET /api/member/teams/{team_id}/logs/{log_id}` | 同上 | 团队范围 + log id 同时过滤；越权/不存在 404 |
+
+查询参数白名单：`status`（或 `error=true`）、`model`/`provider`、`request_id`、`virtual_key_id`、
+`start_time`/`end_time`（RFC3339 或 `YYYY-MM-DD`）、`limit`（默认 50，最大 200）/`offset`。
+`user_ids`、`team_ids`、`content_search`、`metadata_*` 等参数一律忽略，后端始终强制叠加身份/团队范围。
+
+### 返回字段（白名单）
+
+`id`/`request_id`、`timestamp`/`created_at`、`provider`/`provider_display_name`、`model`、`alias`、
+`object`、`status`、`stop_reason`、`latency_ms`、`prompt_tokens`/`completion_tokens`/`total_tokens`、
+`cost`（`cost_basis=actual`，USD）、`cost_accuracy`、`stream`、`virtual_key_id`/`virtual_key_name`、
+`team_id`/`team_name`、`user_id`/`user_display_name`、`content_hidden`/`payload_stripped`，
+以及安全 `error`：`{status_code, category, message}`。
+
+`content_hidden=true` / `payload_stripped=true` 的行仍只返回元数据，不会从对象存储回拉内容。
+
+### 团队健康概览
+
+`GET /api/member/teams/{team_id}/overview` 的响应新增 additive `health` 字段（7 天 UTC 窗口，仅本团队）：
+
+- `total_requests`、`success_rate`、`error_rate`、`average_latency_ms`
+- `prompt_tokens` / `completion_tokens` / `total_tokens`、`total_cost`（actual USD）
+- `daily[]` 按天请求/成功/失败/词元/成本趋势
+
+日志存储不可用时降级为 `{ "available": false }`，不阻塞工作台其它内容；不新增数据库表或后台任务。
+
+## 有效模型目录与接入指引
+
+- `GET /api/member/models`（成员会话）：按当前成员所在 **active** 团队的共享模板配置与
+  `team_model_policies`（黑名单优先，空白名单=全禁）收窄有效模型；跨团队去重并列出可用团队与
+  `shared_config_ready`。通配符 provider 由 model catalog 枚举后过滤，与 `/v1/models` 可用性语义一致。
+  附带 model catalog 的上下文长度、最大输出、能力（tools/vision/tool_choice/modalities/supported_parameters）
+  与目录价（`currency=USD`、`basis=catalog_per_token`；无目录价则省略）；**不返回 provider key 元数据**。
+- `GET /api/member/setup-guide`（additive，保留既有字段）新增：`models`、`teams`、`model_naming`
+  （`provider/model` 命名说明）、`error_codes`（401 key 无效 / 402 预算额度 / 403 策略禁用 / 429 限流 /
+  5xx 上游）、`client_configs`（OpenAI SDK Python/TypeScript、curl、Claude Code、Cursor 的可复制片段，
+  仅使用 `<your_vk_value>`、`<provider/model>` 占位符，不含真实密钥）、`pricing_note`/`models_note`。
+
+前端页面：`/member/models` 与 `/member/setup-guide` 展示模型目录、价格/能力、错误码速查与客户端片段，
+并跳转 `/member/keys` 创建或轮换密钥、`/member/logs` 查看请求元数据。
+
+## 密钥自测（短期一次性临时令牌）
+
+1. 成员在 `/member/keys` 点击某把有效密钥的「测试密钥」，选择允许的模型后发起自测。
+2. 前端调用 `POST /api/member/virtual-keys/{vk_id}/self-test-token`（成员会话）：后端校验 VK 归属本人、
+   active 且未过期（不存在/他人 404，停用/过期 409），签发 **TTL 60s** 的 `member_self_test` temp token
+   （表内只存 hash + 按既有加密策略存储的 token；**不包含 VK 明文**）。
+3. 前端用 `X-Bifrost-Temp-Token` 调用 `POST /api/member/self-test/{id}`：专用中间件通过
+   `temptoken.Service.Validate` 校验 scope 与路由绑定（只允许该 VK 的 execute 路由，不依赖 admin 会话或
+   MCP temp-token 开关）；服务端读取 VK 值到内存，发起一次**固定最小** chat 请求（prompt 固定 `ping`、
+   `max_completion_tokens=8`、`DisableContentLogging=true`），仍走完整网关/治理链（预算、额度、模型策略、
+   限流均生效）。
+4. 返回结果摘要：`{ok, status, status_code, model, provider, latency_ms, request_id, error?}`；
+   不返回上游响应体、provider key 元数据或 VK 值。响应中的 token 明文只返回一次且进入前端局部变量，
+   用完即丢，不进入 Redux/localStorage/日志/审计/通知。
+5. 一次性：执行后删除该 VK 绑定的 token；VK 轮换/停用、成员退出团队、团队移除成员（停用团队作用域 VK）
+   也会联动撤销。签发/使用/失败记录审计 `virtual_key.self_test_token_issue` / `virtual_key.self_test` /
+   `virtual_key.self_test_fail`（不含 token/VK 明文）。
+
+## 明确边界
+
+- 不做 playground 模型对比或任意 prompt 注入自测（仅固定最小请求）。
+- 不开放团队只读账单/对账、外部通知通道或新的 RBAC/SSO。
+- 不改 `framework/logstore` 表结构或迁移；仅在查询过滤层 additive 增加 `LogIDs`/`MemberProjection`。
+- 温度/并发/频次等自测限流未引入独立配额，仍受 VK/用户/团队既有预算与限流约束。

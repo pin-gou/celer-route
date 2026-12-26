@@ -437,7 +437,9 @@
 				"usage": "用量",
 				"setupGuide": "接入指引",
 				"requests": "我的申请",
-				"settings": "账号设置"
+				"settings": "账号设置",
+				"logs": "日志",
+				"models": "模型"
 			},
 			"welcome": "欢迎，{{name}}",
 			"signOut": "退出登录",
@@ -604,6 +606,25 @@
 				"errorNotMember": "您不是该团队的有效成员。",
 				"errorNoTeamConfig": "该团队尚未配置共享密钥。请联系团队管理员先为该团队挂载提供商密钥。",
 				"errorTeamNotReady": "该团队的共享密钥配置尚未就绪。请先联系团队管理员为团队共享密钥补充显式 Provider 密钥，再创建成员密钥。"
+			},
+			"selfTest": {
+				"action": "测试密钥",
+				"title": "测试此虚拟密钥",
+				"description": "使用短期一次性令牌经网关发起一次固定最小 chat 请求；密钥值不会显示或存储。",
+				"keyLabel": "虚拟密钥",
+				"selectKey": "选择一把有效密钥",
+				"modelLabel": "模型",
+				"selectModel": "选择允许的模型",
+				"loadingModels": "正在加载可用模型…",
+				"noModels": "当前没有可用模型。请联系团队管理员检查共享 Provider 配置。",
+				"run": "开始自测",
+				"hint": "发送固定提示词“ping”，并限制词元预算；预算、额度、模型策略与限流仍然生效。",
+				"success": "自测成功",
+				"failed": "自测失败",
+				"resultModel": "模型",
+				"resultLatency": "耗时",
+				"resultRequestId": "请求 ID",
+				"boundaryNote": "仅返回结果摘要——不包含上游响应内容、Provider Key 元数据或密钥值。"
 			}
 		},
 		"memberUsage": {
@@ -671,7 +692,22 @@
 			"modelsAllDenied": "不允许任何模型——该 Provider 已被团队策略禁用。",
 			"modelsWildcard": "允许所有模型（下方列出的禁用模型除外）。",
 			"modelsBlockedLabel": "禁用模型：",
-			"modelsAllBlocked": "所有模型均被禁用。"
+			"modelsAllBlocked": "所有模型均被禁用。",
+			"openModels": "查看模型目录",
+			"openLogs": "打开我的日志",
+			"modelCatalogTitle": "可用模型与价格",
+			"modelCatalogDesc": "模型 ID 以 provider/model 形式返回；价格为模型目录标准价（USD / 词元）。",
+			"clientConfigsTitle": "客户端配置片段",
+			"clientConfigsDesc": "常见客户端的可复制配置片段。请将占位符替换为您自己的密钥值与允许的模型 ID；片段中不包含真实密钥。",
+			"errorCodesTitle": "错误码速查",
+			"errorCodesDesc": "请求失败时常见的网关响应；可在「我的日志」中查看请求 ID 与安全错误摘要。",
+			"errorCode": {
+				"invalid_key": "虚拟密钥缺失、无效、已停用或已过期",
+				"budget_exceeded": "个人额度、团队内成员额度或团队预算已超限",
+				"policy_blocked": "模型/Provider 被团队模型策略或虚拟密钥白名单拦截，或密钥已停用",
+				"rate_limited": "触发限流；请在提示窗口后重试",
+				"upstream_error": "上游 Provider 返回 5xx 错误或请求失败；请在「我的日志」中查看请求 ID"
+			}
 		},
 		"memberLogin": {
 			"title": "成员登录",
@@ -1122,6 +1158,109 @@
 		"allowAllKeysTeamForbidden": "团队归属的虚拟密钥不能允许使用全部提供商密钥，请显式列出团队密钥。",
 		"ssrfBlocked": "目标被严格 SSRF 策略阻断。内网或本机服务请通过部署层受控反向代理、allowlist 或公网入口接入；当前版本不提供放开该策略的设置。"
 	},
+	"memberLogs": {
+		"title": "我的日志",
+		"subtitle": "仅展示您本人请求的元数据；绝不返回提示词/响应内容与 Provider Key 元数据。",
+		"teamTitle": "团队日志",
+		"description": "本团队请求的安全元数据，可按状态、Provider、模型、请求 ID、密钥或时间窗筛选。",
+		"refresh": "刷新",
+		"apply": "应用筛选",
+		"clear": "清空",
+		"retry": "重试",
+		"copied": "已复制",
+		"count": "共 {{total}} 条记录",
+		"empty": "没有符合条件的日志记录。",
+		"pageInfo": "{{start}}–{{end}} / {{total}}",
+		"prev": "上一页",
+		"next": "下一页",
+		"yes": "是",
+		"no": "否",
+		"contentHidden": "内容已隐藏",
+		"payloadStripped": "载荷已剥离",
+		"copyRequestId": "复制请求 ID",
+		"boundaryNote": "此处仅展示元数据；成本为网关实际成本（USD）。绝不返回提示词/响应内容、原始请求/响应体与 Provider Key 元数据。",
+		"filters": {
+			"status": "状态",
+			"all": "全部",
+			"provider": "Provider",
+			"model": "模型",
+			"requestId": "请求 ID",
+			"virtualKey": "虚拟密钥 ID",
+			"startTime": "开始时间",
+			"endTime": "结束时间"
+		},
+		"status": {
+			"success": "成功",
+			"error": "错误",
+			"processing": "处理中",
+			"cancelled": "已取消"
+		},
+		"columns": {
+			"time": "时间",
+			"status": "状态",
+			"model": "Provider / 模型",
+			"latency": "耗时",
+			"tokens": "词元数",
+			"cost": "实际成本（USD）",
+			"member": "成员",
+			"key": "虚拟密钥",
+			"requestId": "请求 ID",
+			"error": "错误摘要"
+		},
+		"detail": {
+			"title": "请求详情",
+			"description": "仅展示安全元数据——不返回提示词/响应内容与 Provider Key 元数据。",
+			"requestId": "请求 ID",
+			"status": "状态",
+			"providerModel": "Provider / 模型",
+			"latency": "耗时",
+			"tokens": "词元（输入 / 输出 / 总计）",
+			"cost": "实际成本",
+			"virtualKey": "虚拟密钥",
+			"teamMember": "成员",
+			"team": "团队",
+			"requestType": "请求类型",
+			"stream": "流式",
+			"timestamp": "请求时间",
+			"createdAt": "记录时间",
+			"notFound": "日志不存在或不在可见范围内。",
+			"errorSummary": "错误摘要",
+			"boundaryNote": "此视图绝不包含提示词/响应内容、原始请求/响应体或 Provider Key 元数据。"
+		}
+	},
+	"memberModels": {
+		"title": "可用模型",
+		"subtitle": "根据您所在活跃团队的共享配置与模型策略收窄后的有效模型，并附带模型目录的能力与价格元数据。",
+		"manageKeys": "创建或轮换密钥",
+		"refresh": "刷新",
+		"ready": "已就绪",
+		"notReady": "未就绪",
+		"teamSummary": "{{providers}} 个 Provider · {{models}} 个模型",
+		"noTeams": "您尚未成为任何团队的活跃成员。",
+		"listTitle": "模型目录（{{count}}）",
+		"empty": "当前没有可用模型。您所在团队的共享 Provider 配置可能尚未就绪。",
+		"deprecated": "已弃用",
+		"contextLength": "上下文 {{count}} 词元",
+		"maxOutput": "最大输出 {{count}}",
+		"columns": {
+			"model": "模型",
+			"context": "上下文",
+			"capabilities": "能力",
+			"pricing": "目录价（USD）",
+			"teams": "可用团队"
+		},
+		"capabilities": {
+			"tools": "工具",
+			"vision": "视觉",
+			"toolChoice": "工具选择"
+		},
+		"pricing": {
+			"input": "输入",
+			"output": "输出",
+			"basis": "口径：{{basis}}",
+			"unavailable": "暂无目录价"
+		}
+	},
 	"memberTeamWorkspace": {
 		"backHome": "返回成员门户",
 		"retry": "重试",
@@ -1140,7 +1279,8 @@
 			"invitations": "邀请",
 			"requests": "申请审批",
 			"policies": "模型策略",
-			"quotas": "成员额度"
+			"quotas": "成员额度",
+			"logs": "日志"
 		},
 		"overview": {
 			"teamSummary": "团队概览",
@@ -1296,6 +1436,18 @@
 			"deleted": "团队内成员额度已删除。",
 			"deleteTitle": "删除 {{member}} 的团队内额度？",
 			"deleteDescription": "删除后该成员仅受个人跨团队总额与团队预算约束，不会修改其个人总额。"
+		},
+		"health": {
+			"title": "团队健康概览（近 7 天）",
+			"description": "近 {{days}} 天团队作用域的请求聚合（网关实际成本口径）。",
+			"unavailable": "日志持久化不可用，当前无法计算团队健康概览。",
+			"requests": "请求数",
+			"successRate": "成功率",
+			"errorRate": "错误率",
+			"avgLatency": "平均耗时",
+			"actualCost": "实际成本（USD）",
+			"tokensShort": "词元",
+			"dailyTrend": "每日请求数"
 		}
 	},
 	"notifications": {

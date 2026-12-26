@@ -13,6 +13,8 @@ import (
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
+	"github.com/pin-gou/celer-route/framework/logstore"
+	"github.com/pin-gou/celer-route/framework/temptoken"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
 )
@@ -33,6 +35,23 @@ import (
 type TeamWorkspaceHandler struct {
 	store             configstore.ConfigStore
 	governanceManager GovernanceManager
+	// logStore powers the additive team health summary on the overview endpoint.
+	// Nil (e.g. gateway without log persistence) omits the health payload.
+	logStore   memberLogsStore
+	tempTokens *temptoken.Service
+}
+
+// SetLogStore wires the log store used for the additive team health overview.
+func (h *TeamWorkspaceHandler) SetLogStore(store logstore.LogStore) {
+	if store != nil {
+		h.logStore = store
+	}
+}
+
+// SetTempTokenService wires the temp-token service so removing a member can
+// revoke any member_self_test token bound to their deactivated team-scoped VKs.
+func (h *TeamWorkspaceHandler) SetTempTokenService(svc *temptoken.Service) {
+	h.tempTokens = svc
 }
 
 type teamWorkspaceAccess struct {
@@ -82,10 +101,21 @@ func teamIDFromWorkspaceCtx(ctx *fasthttp.RequestCtx) string {
 // resolveTeamWorkspaceAccess performs the D1/D2 membership gate and writes the
 // appropriate error response (401/404/500) on failure.
 func (h *TeamWorkspaceHandler) resolveTeamWorkspaceAccess(ctx *fasthttp.RequestCtx) (*teamWorkspaceAccess, bool) {
+	return resolveTeamWorkspaceAccessFor(ctx, h.store)
+}
+
+// resolveTeamWorkspaceAccessFor is the shared D1/D2 team scope gate used by the
+// team workspace and member team logs handlers. Caller identity comes only from
+// the member session; non-member/cross-team/unknown team all fold to 404.
+func resolveTeamWorkspaceAccessFor(ctx *fasthttp.RequestCtx, store configstore.ConfigStore) (*teamWorkspaceAccess, bool) {
 	userID, _ := ctx.UserValue(schemas.BifrostContextKeyMemberUserID).(string)
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
 		SendError(ctx, fasthttp.StatusUnauthorized, "Unauthorized")
+		return nil, false
+	}
+	if store == nil {
+		SendError(ctx, fasthttp.StatusServiceUnavailable, "Config store unavailable")
 		return nil, false
 	}
 	teamID := teamIDFromWorkspaceCtx(ctx)
@@ -93,7 +123,7 @@ func (h *TeamWorkspaceHandler) resolveTeamWorkspaceAccess(ctx *fasthttp.RequestC
 		SendError(ctx, fasthttp.StatusNotFound, "Team not found")
 		return nil, false
 	}
-	team, err := h.store.GetTeam(ctx, teamID)
+	team, err := store.GetTeam(ctx, teamID)
 	if err != nil {
 		if errors.Is(err, configstore.ErrNotFound) {
 			SendError(ctx, fasthttp.StatusNotFound, "Team not found")
@@ -102,7 +132,7 @@ func (h *TeamWorkspaceHandler) resolveTeamWorkspaceAccess(ctx *fasthttp.RequestC
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team: %v", err))
 		return nil, false
 	}
-	membership, err := h.store.GetTeamMembership(ctx, teamID, userID)
+	membership, err := store.GetTeamMembership(ctx, teamID, userID)
 	if err != nil {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team membership: %v", err))
 		return nil, false
@@ -251,6 +281,16 @@ func (h *TeamWorkspaceHandler) overview(ctx *fasthttp.RequestCtx) {
 		},
 		"shared_template_virtual_keys": sharedKeys,
 		"team_pricing_profile":         profileView,
+	}
+	// Additive health summary (P3): strictly team-scoped aggregates from the
+	// existing logstore. Degrades gracefully when logs are unavailable.
+	if h.logStore != nil {
+		if health, herr := buildTeamLogHealth(ctx, h.logStore, access.teamID, 7, now); herr == nil && health != nil {
+			overview["health"] = health
+		} else if herr != nil && logger != nil {
+			logger.Warn("team overview health: failed to aggregate logs for team %s: %v", access.teamID, herr)
+			overview["health"] = map[string]any{"available": false}
+		}
 	}
 	SendJSON(ctx, map[string]any{"overview": overview})
 }
@@ -422,6 +462,7 @@ func (h *TeamWorkspaceHandler) removeMember(ctx *fasthttp.RequestCtx) {
 		After:      map[string]any{"status": tables.TeamMemberStatusRemoved, "user_id": userID, "team_id": access.teamID, "disabled_virtual_keys": disabled, "count": len(disabled)},
 	})
 	notifyTeamMemberRemovedBestEffort(ctx, h.store, access.teamID, userID)
+	revokeMemberSelfTestTokens(ctx, h.tempTokens, disabled)
 	reloadDeactivatedVirtualKeys(ctx, h.governanceManager, disabled, fmt.Sprintf("removing team member %s from team %s", userID, access.teamID))
 	// Evict any team member quota (D5) for the removed member from the hot path.
 	reloadTeamMemberQuota(ctx, h.governanceManager, access.teamID, userID, "removing team member")

@@ -9,6 +9,7 @@ import (
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
+	"github.com/pin-gou/celer-route/framework/temptoken"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
 	"gorm.io/gorm"
@@ -30,6 +31,13 @@ import (
 type MemberTeamsHandler struct {
 	store             configstore.ConfigStore
 	governanceManager GovernanceManager
+	tempTokens        *temptoken.Service
+}
+
+// SetTempTokenService wires the temp-token service so leaving a team revokes
+// any member_self_test token bound to the VKs deactivated by the leave.
+func (h *MemberTeamsHandler) SetTempTokenService(svc *temptoken.Service) {
+	h.tempTokens = svc
 }
 
 // NewMemberTeamsHandler builds the handler. store must be non-nil;
@@ -210,6 +218,7 @@ func (h *MemberTeamsHandler) leaveTeam(ctx *fasthttp.RequestCtx) {
 		}
 	}
 	reloadTeamMemberQuota(ctx, h.governanceManager, teamID, userID, "member left team")
+	revokeMemberSelfTestTokens(ctx, h.tempTokens, disabled)
 	notifyTeamMemberLeftBestEffort(ctx, h.store, teamID, userID)
 
 	SendJSON(ctx, map[string]any{

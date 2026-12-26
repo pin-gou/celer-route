@@ -13,6 +13,7 @@ import (
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/pin-gou/celer-route/framework/logstore"
+	"github.com/pin-gou/celer-route/framework/modelcatalog"
 	governanceplugin "github.com/pin-gou/celer-route/plugins/governance"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
@@ -26,8 +27,17 @@ import (
 // these handlers; the boundary from data-model.md §5.1 is enforced
 // here at the wire layer, not just at the store.
 type MemberPortalHandler struct {
-	store    configstore.ConfigStore
-	logStore logstore.LogStore
+	store        configstore.ConfigStore
+	logStore     logstore.LogStore
+	modelCatalog *modelcatalog.ModelCatalog
+}
+
+// SetModelCatalog wires the runtime model catalog used to enrich the member
+// model list / setup guide with capability and pricing metadata. Optional: when
+// nil, model entries still carry provider/model/team availability without
+// metadata.
+func (h *MemberPortalHandler) SetModelCatalog(mc *modelcatalog.ModelCatalog) {
+	h.modelCatalog = mc
 }
 
 // NewMemberPortalHandler builds the handler. store must be non-nil.
@@ -46,6 +56,7 @@ func (h *MemberPortalHandler) RegisterRoutes(r *router.Router, memberMW ...schem
 	r.GET("/api/member/virtual-keys/{vk_id}/quota", lib.ChainMiddlewares(h.virtualKeyQuota, memberMW...))
 	r.GET("/api/member/usage", lib.ChainMiddlewares(h.usage, memberMW...))
 	r.GET("/api/member/setup-guide", lib.ChainMiddlewares(h.setupGuide, memberMW...))
+	r.GET("/api/member/models", lib.ChainMiddlewares(h.models, memberMW...))
 	r.GET("/api/member/quota", lib.ChainMiddlewares(h.quota, memberMW...))
 }
 
@@ -588,19 +599,114 @@ func (h *MemberPortalHandler) setupGuide(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team access: %v", err))
 		return
 	}
+	models, teams, err := h.buildMemberModels(ctx, teamAccess)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load member models: %v", err))
+		return
+	}
+	baseURL := base + "/v1"
 	SendJSON(ctx, map[string]any{
-		"base_url":        base + "/v1",
+		"base_url":        baseURL,
 		"compatible_with": "openai",
 		"available_keys":  keys,
-		"example_request": fmt.Sprintf("curl %s/v1/chat/completions -H 'Authorization: Bearer <your_vk_value>' -H 'Content-Type: application/json' -d '{\"model\":\"...\",\"messages\":[...]}'", base),
+		"example_request": fmt.Sprintf("curl %s/chat/completions -H 'Authorization: Bearer <your_vk_value>' -H 'Content-Type: application/json' -d '{\"model\":\"<provider/model>\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}'", baseURL),
 		"docs":            memberDocsURL,
 		"team_access":     teamAccess,
+		// Additive P3 fields (existing consumers keep working).
+		"models":         models,
+		"teams":          teams,
+		"model_naming":   memberModelNamingInfo(),
+		"error_codes":    memberSetupGuideErrorCodes(),
+		"client_configs": memberSetupGuideClientConfigs(baseURL, base),
+		"pricing_note":   memberModelPricingNote,
+		"models_note":    memberModelAvailabilityNote,
 	})
 }
 
 // memberDocsURL is the public documentation site members can open without
 // access to the source repository.
 const memberDocsURL = "https://pin-gou.github.io/celer-route/"
+
+func memberModelNamingInfo() map[string]any {
+	return map[string]any{
+		"format":      "provider/model",
+		"description": "Prefix every model id with its provider name when calling the gateway (the model list returns ready-to-use ids in this format).",
+		"examples":    []string{"openai/gpt-4o", "anthropic/claude-sonnet-4", "gemini/gemini-2.5-pro"},
+	}
+}
+
+func memberSetupGuideErrorCodes() []map[string]any {
+	return []map[string]any{
+		{"status": 401, "code": "invalid_key", "meaning": "Virtual key is missing, invalid, disabled or expired"},
+		{"status": 402, "code": "budget_exceeded", "meaning": "Personal quota, team member quota or team budget exceeded"},
+		{"status": 403, "code": "policy_blocked", "meaning": "Model/provider blocked by the team model policy or virtual key allowlist, or the key is disabled"},
+		{"status": 429, "code": "rate_limited", "meaning": "Rate limit exceeded; retry after the indicated window"},
+		{"status": 500, "code": "upstream_error", "meaning": "Upstream provider returned a 5xx error or the request failed; check My logs for the request id"},
+	}
+}
+
+// memberSetupGuideClientConfigs returns copy-paste snippets for common clients.
+// Every snippet uses placeholders only — never a real key value.
+func memberSetupGuideClientConfigs(baseURL, rootURL string) []map[string]any {
+	return []map[string]any{
+		{
+			"id":       "curl",
+			"label":    "curl",
+			"language": "bash",
+			"snippet":  fmt.Sprintf("curl %s/chat/completions \\\n  -H 'Authorization: Bearer <your_vk_value>' \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"model\":\"<provider/model>\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}'", baseURL),
+		},
+		{
+			"id":       "openai_python",
+			"label":    "OpenAI SDK (Python)",
+			"language": "python",
+			"snippet": fmt.Sprintf(`from openai import OpenAI
+
+client = OpenAI(
+    base_url="%s",
+    api_key="<your_vk_value>",
+)
+
+resp = client.chat.completions.create(
+    model="<provider/model>",
+    messages=[{"role": "user", "content": "hello"}],
+)
+print(resp.choices[0].message.content)`, baseURL),
+		},
+		{
+			"id":       "openai_typescript",
+			"label":    "OpenAI SDK (TypeScript)",
+			"language": "typescript",
+			"snippet": fmt.Sprintf(`import OpenAI from "openai";
+
+const client = new OpenAI({
+  baseURL: "%s",
+  apiKey: "<your_vk_value>",
+});
+
+const resp = await client.chat.completions.create({
+  model: "<provider/model>",
+  messages: [{ role: "user", content: "hello" }],
+});
+console.log(resp.choices[0]?.message?.content);`, baseURL),
+		},
+		{
+			"id":       "claude_code",
+			"label":    "Claude Code (environment variables)",
+			"language": "bash",
+			"snippet": fmt.Sprintf(`export ANTHROPIC_BASE_URL="%s"
+export ANTHROPIC_AUTH_TOKEN="<your_vk_value>"
+# Pick a model allowed by your team, e.g. <provider/model>`, rootURL),
+		},
+		{
+			"id":       "cursor",
+			"label":    "Cursor (OpenAI override)",
+			"language": "text",
+			"snippet": fmt.Sprintf(`API Base URL: %s
+API Key: <your_vk_value>
+Model: <provider/model>`, baseURL),
+		},
+	}
+}
 
 // buildTeamAccess derives the per-team provider/model constraints for the
 // setup guide from the same template-VK + team-policy rules used when a member

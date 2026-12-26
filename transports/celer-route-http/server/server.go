@@ -2742,6 +2742,7 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 		userManagementHandler.RegisterRoutes(s.Router, middlewares...)
 
 		memberPortalHandler := handlers.NewMemberPortalHandler(s.Config.ConfigStore, s.Config.LogsStore)
+		memberPortalHandler.SetModelCatalog(s.Config.ModelCatalog)
 		memberPortalHandler.RegisterRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
 
 		// Member self-service VK creation. Needs the governance manager to push
@@ -2752,6 +2753,7 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 			memberVKGovernanceManager = callbacks
 		}
 		memberVKHandler := handlers.NewMemberVirtualKeyHandler(s.Config.ConfigStore, memberVKGovernanceManager)
+		memberVKHandler.SetTempTokenService(s.TempTokens)
 		memberVKHandler.RegisterRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
 
 		// Member team self-service: list joinable teams for the join_team
@@ -2759,12 +2761,24 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 		// Same governance manager so leaving a team evicts deactivated VKs from
 		// the in-memory snapshot immediately.
 		memberTeamsHandler := handlers.NewMemberTeamsHandler(s.Config.ConfigStore, memberGovernanceManager)
+		memberTeamsHandler.SetTempTokenService(s.TempTokens)
 		memberTeamsHandler.RegisterRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
+
+		// Member/team self-service log metadata projection (P3 / D6).
+		memberLogsHandler := handlers.NewMemberLogsHandler(s.Config.ConfigStore, s.Config.LogsStore)
+		memberLogsHandler.RegisterRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
+
+		// Member key self-test (P3 / D7): short-lived single-use member_self_test
+		// temp token minted by session, executed against the gateway pipeline.
+		memberSelfTestHandler := handlers.NewMemberSelfTestHandler(s.Config.ConfigStore, s.TempTokens, s.Client, s.Config.ModelCatalog)
+		memberSelfTestHandler.RegisterRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
 
 		// Team owner/admin workspace (P1): team-scoped member management,
 		// invitations, key-request approvals and model policies. Identity is
 		// derived solely from the member session; non-members fold to 404.
 		teamWorkspaceHandler := handlers.NewTeamWorkspaceHandler(s.Config.ConfigStore, memberGovernanceManager)
+		teamWorkspaceHandler.SetLogStore(s.Config.LogsStore)
+		teamWorkspaceHandler.SetTempTokenService(s.TempTokens)
 		teamWorkspaceHandler.RegisterRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
 
 		// Member in-app notifications (P2b): same store, member-session only.

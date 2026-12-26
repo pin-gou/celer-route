@@ -31,6 +31,12 @@ const (
 	// this token is the sole credential binding the browser session to the
 	// pending authorization request.
 	OAuth2ConsentScopeName = "oauth2_consent"
+
+	// MemberSelfTestScopeName names the short-lived scope a member uses to run
+	// a fixed minimal chat self-test against one of their own active virtual
+	// keys. Bound resource_id is the virtual key ID. The token only authorizes
+	// POST /api/member/self-test/{id} and never carries the virtual key value.
+	MemberSelfTestScopeName = "member_self_test"
 )
 
 // RoutePattern is one (method, path) pair a Scope grants access to. The path

@@ -437,7 +437,9 @@
 				"usage": "Usage",
 				"setupGuide": "Setup guide",
 				"requests": "My requests",
-				"settings": "Account settings"
+				"settings": "Account settings",
+				"logs": "Logs",
+				"models": "Models"
 			},
 			"welcome": "Welcome, {{name}}",
 			"signOut": "Sign out",
@@ -604,6 +606,25 @@
 				"errorNotMember": "You are not an active member of that team.",
 				"errorNoTeamConfig": "This team has no shared key configuration yet. Ask your team administrator to attach the team's provider keys first.",
 				"errorTeamNotReady": "This team's shared key configuration is not ready yet. Ask your team administrator to add explicit provider keys to the team's shared key before creating a member key."
+			},
+			"selfTest": {
+				"action": "Test key",
+				"title": "Test this virtual key",
+				"description": "Runs one fixed minimal chat request through the gateway using a short-lived one-time token. The key value is never shown or stored.",
+				"keyLabel": "Virtual key",
+				"selectKey": "Select an active key",
+				"modelLabel": "Model",
+				"selectModel": "Select an allowed model",
+				"loadingModels": "Loading available models…",
+				"noModels": "No usable models are available yet. Ask your team admin to check the shared provider configuration.",
+				"run": "Run self-test",
+				"hint": "Sends the fixed prompt “ping” with a minimal token budget. Budget, quota, model policy and rate limits still apply.",
+				"success": "Self-test succeeded",
+				"failed": "Self-test failed",
+				"resultModel": "Model",
+				"resultLatency": "Latency",
+				"resultRequestId": "Request ID",
+				"boundaryNote": "Only a result summary is returned — no upstream response payload, provider key metadata or key value."
 			}
 		},
 		"memberUsage": {
@@ -671,7 +692,22 @@
 			"modelsAllDenied": "No models allowed — this provider is blocked by the team policy.",
 			"modelsWildcard": "All models allowed (except any blocked models below).",
 			"modelsBlockedLabel": "Blocked models:",
-			"modelsAllBlocked": "All models blocked."
+			"modelsAllBlocked": "All models blocked.",
+			"openModels": "Browse models",
+			"openLogs": "Open my logs",
+			"modelCatalogTitle": "Available models & pricing",
+			"modelCatalogDesc": "Model ids are returned as provider/model; pricing is catalog list price in USD per token.",
+			"clientConfigsTitle": "Client configuration snippets",
+			"clientConfigsDesc": "Copy-paste snippets for common clients. Replace placeholders with your own key value and an allowed model id; no real key is embedded.",
+			"errorCodesTitle": "Error code quick reference",
+			"errorCodesDesc": "Common gateway responses when a request fails; open My logs for the request id and safe error summary.",
+			"errorCode": {
+				"invalid_key": "Virtual key is missing, invalid, disabled or expired",
+				"budget_exceeded": "Personal quota, team member quota or team budget exceeded",
+				"policy_blocked": "Model/provider blocked by the team model policy or virtual key allowlist, or the key is disabled",
+				"rate_limited": "Rate limit exceeded; retry after the indicated window",
+				"upstream_error": "Upstream provider returned a 5xx error or the request failed; check My logs for the request id"
+			}
 		},
 		"memberLogin": {
 			"title": "Member sign-in",
@@ -1122,6 +1158,109 @@
 		"allowAllKeysTeamForbidden": "A team-owned virtual key cannot allow all provider keys. List the team's keys explicitly.",
 		"ssrfBlocked": "The target is blocked by the strict SSRF policy. Internal or local services must be reached through an operator-managed reverse proxy, allowlist, or public entrypoint; this release does not provide a setting to relax the policy."
 	},
+	"memberLogs": {
+		"title": "My logs",
+		"subtitle": "Request metadata for your own calls only. Prompt/response payloads and provider key metadata are never returned.",
+		"teamTitle": "Team logs",
+		"description": "Safe request metadata for this team's calls. Filter by status, provider, model, request id, key or time window.",
+		"refresh": "Refresh",
+		"apply": "Apply filters",
+		"clear": "Clear",
+		"retry": "Retry",
+		"copied": "Copied",
+		"count": "{{total}} records",
+		"empty": "No log records match these filters.",
+		"pageInfo": "{{start}}–{{end}} of {{total}}",
+		"prev": "Previous",
+		"next": "Next",
+		"yes": "Yes",
+		"no": "No",
+		"contentHidden": "Content hidden",
+		"payloadStripped": "Payload stripped",
+		"copyRequestId": "Copy request ID",
+		"boundaryNote": "Only metadata is shown. Cost is the gateway actual cost (USD). Prompt/response payloads, raw request/response bodies and provider key metadata are never returned.",
+		"filters": {
+			"status": "Status",
+			"all": "All",
+			"provider": "Provider",
+			"model": "Model",
+			"requestId": "Request ID",
+			"virtualKey": "Virtual key ID",
+			"startTime": "From",
+			"endTime": "To"
+		},
+		"status": {
+			"success": "Success",
+			"error": "Error",
+			"processing": "Processing",
+			"cancelled": "Cancelled"
+		},
+		"columns": {
+			"time": "Time",
+			"status": "Status",
+			"model": "Provider / model",
+			"latency": "Latency",
+			"tokens": "Tokens",
+			"cost": "Actual cost (USD)",
+			"member": "Member",
+			"key": "Virtual key",
+			"requestId": "Request ID",
+			"error": "Error summary"
+		},
+		"detail": {
+			"title": "Request detail",
+			"description": "Safe metadata only — prompt/response content and provider key metadata are never returned.",
+			"requestId": "Request ID",
+			"status": "Status",
+			"providerModel": "Provider / model",
+			"latency": "Latency",
+			"tokens": "Tokens (prompt / completion / total)",
+			"cost": "Actual cost",
+			"virtualKey": "Virtual key",
+			"teamMember": "Member",
+			"team": "Team",
+			"requestType": "Request type",
+			"stream": "Streaming",
+			"timestamp": "Request time",
+			"createdAt": "Logged at",
+			"notFound": "Log was not found or is out of scope.",
+			"errorSummary": "Error summary",
+			"boundaryNote": "This view never includes prompt/response payloads, raw request/response bodies, or provider key metadata."
+		}
+	},
+	"memberModels": {
+		"title": "Available models",
+		"subtitle": "Effective models narrowed by your active teams' shared configuration and model policies, with catalog capability and pricing metadata.",
+		"manageKeys": "Create or rotate keys",
+		"refresh": "Refresh",
+		"ready": "Ready",
+		"notReady": "Not ready",
+		"teamSummary": "{{providers}} providers · {{models}} models",
+		"noTeams": "You are not an active member of any team yet.",
+		"listTitle": "Model catalog ({{count}})",
+		"empty": "No models are currently available. Your team's shared provider configuration may not be ready yet.",
+		"deprecated": "Deprecated",
+		"contextLength": "{{count}} tokens context",
+		"maxOutput": "max output {{count}}",
+		"columns": {
+			"model": "Model",
+			"context": "Context",
+			"capabilities": "Capabilities",
+			"pricing": "Catalog price (USD)",
+			"teams": "Available in teams"
+		},
+		"capabilities": {
+			"tools": "Tools",
+			"vision": "Vision",
+			"toolChoice": "Tool choice"
+		},
+		"pricing": {
+			"input": "Input",
+			"output": "Output",
+			"basis": "Basis: {{basis}}",
+			"unavailable": "No catalog price"
+		}
+	},
 	"memberTeamWorkspace": {
 		"backHome": "Back to member portal",
 		"retry": "Retry",
@@ -1140,7 +1279,8 @@
 			"invitations": "Invitations",
 			"requests": "Request approvals",
 			"policies": "Model policies",
-			"quotas": "Member quotas"
+			"quotas": "Member quotas",
+			"logs": "Logs"
 		},
 		"overview": {
 			"teamSummary": "Team summary",
@@ -1296,6 +1436,18 @@
 			"deleted": "Team member quota deleted.",
 			"deleteTitle": "Delete quota for {{member}}?",
 			"deleteDescription": "The member falls back to the personal quota and team budget rules only. This does not change the member's personal cross-team total."
+		},
+		"health": {
+			"title": "Team health (7 days)",
+			"description": "Team-scoped request aggregates over the last {{days}} days (gateway actual cost).",
+			"unavailable": "Log persistence is unavailable, so team health cannot be computed right now.",
+			"requests": "Requests",
+			"successRate": "Success rate",
+			"errorRate": "Error rate",
+			"avgLatency": "Avg latency",
+			"actualCost": "Actual cost (USD)",
+			"tokensShort": "tokens",
+			"dailyTrend": "Daily requests"
 		}
 	},
 	"notifications": {

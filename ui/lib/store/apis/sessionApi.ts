@@ -321,6 +321,74 @@ export interface MemberTeamAccess {
 	providers: MemberTeamProviderAccess[];
 }
 
+export interface MemberModelTeamRef {
+	team_id: string;
+	team_name: string;
+}
+
+export interface MemberModelCapabilities {
+	modality?: string;
+	input_modalities?: string[];
+	output_modalities?: string[];
+	supported_parameters?: string[];
+	tools?: boolean;
+	tool_choice?: boolean;
+	vision?: boolean;
+}
+
+export interface MemberModelPricing {
+	currency: string;
+	basis: string;
+	input_per_token?: string;
+	output_per_token?: string;
+	input_cache_read_per_token?: string;
+	input_cache_write_per_token?: string;
+	request_per_call?: string;
+}
+
+export interface MemberModelEntry {
+	id: string;
+	model: string;
+	provider: string;
+	provider_display_name: string;
+	teams: MemberModelTeamRef[];
+	context_length?: number;
+	max_input_tokens?: number;
+	max_output_tokens?: number;
+	is_deprecated?: boolean;
+	capabilities?: MemberModelCapabilities;
+	pricing?: MemberModelPricing;
+}
+
+export interface MemberModelTeamSummary {
+	team_id: string;
+	team_name: string;
+	shared_config_ready: boolean;
+	provider_count: number;
+	model_count: number;
+}
+
+export interface MemberModelsResponse {
+	models: MemberModelEntry[];
+	total: number;
+	teams: MemberModelTeamSummary[];
+	pricing_note: string;
+	availability_note: string;
+}
+
+export interface MemberSetupGuideErrorCode {
+	status: number;
+	code: string;
+	meaning: string;
+}
+
+export interface MemberSetupGuideClientConfig {
+	id: string;
+	label: string;
+	language: string;
+	snippet: string;
+}
+
 export interface MemberSetupGuideResponse {
 	base_url: string;
 	compatible_with: "openai";
@@ -328,6 +396,18 @@ export interface MemberSetupGuideResponse {
 	example_request: string;
 	docs: string;
 	team_access?: MemberTeamAccess[];
+	// Additive P3 fields (existing fields above stay compatible).
+	models?: MemberModelEntry[];
+	teams?: MemberModelTeamSummary[];
+	model_naming?: {
+		format: string;
+		description: string;
+		examples?: string[];
+	};
+	error_codes?: MemberSetupGuideErrorCode[];
+	client_configs?: MemberSetupGuideClientConfig[];
+	pricing_note?: string;
+	models_note?: string;
 }
 
 export const sessionApi = baseApi.injectEndpoints({
@@ -506,6 +586,12 @@ export const sessionApi = baseApi.injectEndpoints({
 			query: () => ({ url: "/member/setup-guide", method: "GET" }),
 			providesTags: ["MemberSession"],
 		}),
+		// GET /api/member/models — effective models narrowed by active team
+		// shared config + model policies, enriched with catalog metadata.
+		memberModels: builder.query<MemberModelsResponse, void>({
+			query: () => ({ url: "/member/models", method: "GET" }),
+			providesTags: ["MemberSession"],
+		}),
 	}),
 });
 
@@ -530,4 +616,5 @@ export const {
 	useMemberUsageQuery,
 	useMemberQuotaQuery,
 	useMemberSetupGuideQuery,
+	useMemberModelsQuery,
 } = sessionApi;

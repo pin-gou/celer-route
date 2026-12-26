@@ -46,15 +46,20 @@ const (
 
 // SearchFilters represents the available filters for log searches
 type SearchFilters struct {
-	Providers         []string   `json:"providers,omitempty"`
-	Models            []string   `json:"models,omitempty"`
-	Aliases           []string   `json:"aliases,omitempty"`
-	Status            []string   `json:"status,omitempty"`
-	StopReasons       []string   `json:"stop_reasons,omitempty"` // For filtering by stop reason (stop, length, content_filter, refusal, tool_calls, etc.)
-	Objects           []string   `json:"objects,omitempty"`      // For filtering by request type (chat.completion, text.completion, embedding)
-	ParentRequestID   string     `json:"parent_request_id,omitempty"`
-	RootsOnly         bool       `json:"roots_only,omitempty"` // Hide rows whose parent_request_id points at another row matching these same filters, so each chain lists as its root request only. Ignored when ParentRequestID is set.
-	SelectedKeyIDs    []string   `json:"selected_key_ids,omitempty"`
+	Providers       []string `json:"providers,omitempty"`
+	Models          []string `json:"models,omitempty"`
+	Aliases         []string `json:"aliases,omitempty"`
+	Status          []string `json:"status,omitempty"`
+	StopReasons     []string `json:"stop_reasons,omitempty"` // For filtering by stop reason (stop, length, content_filter, refusal, tool_calls, etc.)
+	Objects         []string `json:"objects,omitempty"`      // For filtering by request type (chat.completion, text.completion, embedding)
+	ParentRequestID string   `json:"parent_request_id,omitempty"`
+	RootsOnly       bool     `json:"roots_only,omitempty"` // Hide rows whose parent_request_id points at another row matching these same filters, so each chain lists as its root request only. Ignored when ParentRequestID is set.
+	SelectedKeyIDs  []string `json:"selected_key_ids,omitempty"`
+	// LogIDs restricts the query to specific log row IDs (the request id). Used by
+	// the member self-service log detail endpoint so the ownership/team scope
+	// predicate is applied in the same SQL query that fetches the row, instead of
+	// loading a row by ID and checking ownership afterwards.
+	LogIDs            []string   `json:"log_ids,omitempty"`
 	VirtualKeyIDs     []string   `json:"virtual_key_ids,omitempty"`
 	RoutingRuleIDs    []string   `json:"routing_rule_ids,omitempty"`
 	TeamIDs           []string   `json:"team_ids,omitempty"`
@@ -87,6 +92,13 @@ type SearchFilters struct {
 	// "use the store default" (defaultMaxRankingsLimit); a value <= 0 means
 	// "return every ranked entity", which is what the dashboard export uses.
 	RankingLimit *int `json:"ranking_limit,omitempty"`
+	// MemberProjection adds the small audit-side scalar columns the member
+	// self-service log projection needs (error_details, cost_accuracy,
+	// stop_reason, payload_stripped) to the list query's SELECT. It is strictly
+	// additive and off by default so the admin /api/logs list projection keeps its
+	// existing shape and size. The member handler still projects these rows through
+	// a whitelist DTO and never returns payload fields.
+	MemberProjection bool `json:"member_projection,omitempty"`
 }
 
 // EffectiveRankingLimit resolves the ranking row cap: the store default when

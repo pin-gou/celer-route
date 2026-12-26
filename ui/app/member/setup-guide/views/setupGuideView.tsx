@@ -1,3 +1,4 @@
+import { MemberModelCatalogList } from "@/components/memberModels/modelCatalogList";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -5,7 +6,19 @@ import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import { getErrorMessage, useMemberMeQuery, useMemberSetupGuideQuery } from "@/lib/store";
 import type { MemberSetupGuideResponse } from "@/lib/store/apis/sessionApi";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, BookOpen, ClipboardCopy, ExternalLink, KeyRound, RefreshCw, Terminal, Users, Wifi } from "lucide-react";
+import {
+	AlertTriangle,
+	BookOpen,
+	Boxes,
+	ClipboardCopy,
+	ExternalLink,
+	KeyRound,
+	RefreshCw,
+	ShieldAlert,
+	Terminal,
+	Users,
+	Wifi,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -43,6 +56,9 @@ export default function SetupGuideView() {
 	const { data, isLoading, isError, error, refetch, isFetching } = useMemberSetupGuideQuery();
 	const me = useMemberMeQuery();
 	const teamAccess = data?.team_access ?? [];
+	const models = data?.models ?? [];
+	const errorCodes = data?.error_codes ?? [];
+	const clientConfigs = data?.client_configs ?? [];
 
 	const onCopyBaseURL = (baseURL: string) => {
 		copy(baseURL);
@@ -150,6 +166,15 @@ export default function SetupGuideView() {
 										{t("users.memberSetupGuide.manageKeys")}
 									</Link>
 								</Button>
+								<Button asChild variant="outline" size="sm" data-testid="member-setup-guide-models-link">
+									<Link to="/member/models">
+										<Boxes className="mr-2 h-4 w-4" />
+										{t("users.memberSetupGuide.openModels")}
+									</Link>
+								</Button>
+								<Button asChild variant="outline" size="sm" data-testid="member-setup-guide-logs-link">
+									<Link to="/member/logs">{t("users.memberSetupGuide.openLogs")}</Link>
+								</Button>
 								<span className="text-muted-foreground text-xs">{t("users.memberSetupGuide.manageKeysHint")}</span>
 							</div>
 						</CardContent>
@@ -225,6 +250,31 @@ export default function SetupGuideView() {
 						</CardContent>
 					</Card>
 
+					<Card data-testid="member-setup-guide-model-catalog">
+						<CardHeader>
+							<CardTitle className="flex items-center gap-2 text-base">
+								<Boxes className="h-4 w-4" />
+								{t("users.memberSetupGuide.modelCatalogTitle")}
+							</CardTitle>
+							<CardDescription>
+								{data.model_naming?.description || t("users.memberSetupGuide.modelCatalogDesc")}
+								{data.model_naming?.format ? (
+									<Badge variant="secondary" className="ml-2 font-mono">
+										{data.model_naming.format}
+									</Badge>
+								) : null}
+							</CardDescription>
+						</CardHeader>
+						<CardContent className="space-y-3">
+							<MemberModelCatalogList models={models} testIdPrefix="member-setup-guide-models" />
+							{data.pricing_note ? (
+								<p className="text-muted-foreground text-xs" data-testid="member-setup-guide-pricing-note">
+									{data.pricing_note}
+								</p>
+							) : null}
+						</CardContent>
+					</Card>
+
 					<Card>
 						<CardHeader>
 							<CardTitle className="flex items-center gap-2 text-base">
@@ -235,6 +285,66 @@ export default function SetupGuideView() {
 						</CardHeader>
 						<CardContent>
 							<CodeBlock value={data.example_request} testID="member-setup-guide-example" />
+						</CardContent>
+					</Card>
+
+					<Card data-testid="member-setup-guide-client-configs">
+						<CardHeader>
+							<CardTitle className="flex items-center gap-2 text-base">
+								<Terminal className="h-4 w-4" />
+								{t("users.memberSetupGuide.clientConfigsTitle")}
+							</CardTitle>
+							<CardDescription>{t("users.memberSetupGuide.clientConfigsDesc")}</CardDescription>
+						</CardHeader>
+						<CardContent className="space-y-4">
+							{clientConfigs.map((cfg) => (
+								<div key={cfg.id} className="space-y-1" data-testid={`member-setup-guide-client-config-${cfg.id}`}>
+									<div className="flex items-center gap-2">
+										<span className="text-sm font-medium">{cfg.label}</span>
+										<Badge variant="outline">{cfg.language}</Badge>
+									</div>
+									<CodeBlock value={cfg.snippet} testID={`member-setup-guide-client-snippet-${cfg.id}`} />
+								</div>
+							))}
+						</CardContent>
+					</Card>
+
+					<Card data-testid="member-setup-guide-error-codes">
+						<CardHeader>
+							<CardTitle className="flex items-center gap-2 text-base">
+								<ShieldAlert className="h-4 w-4" />
+								{t("users.memberSetupGuide.errorCodesTitle")}
+							</CardTitle>
+							<CardDescription>{t("users.memberSetupGuide.errorCodesDesc")}</CardDescription>
+						</CardHeader>
+						<CardContent>
+							<ul className="divide-border divide-y text-sm">
+								{errorCodes.map((ec) => (
+									<li
+										key={`${ec.status}-${ec.code}`}
+										className="flex flex-wrap items-center gap-2 py-2"
+										data-testid={`member-setup-guide-error-${ec.status}`}
+									>
+										<Badge variant={ec.status === 402 || ec.status === 403 ? "warning" : ec.status >= 500 ? "destructive" : "secondary"}>
+											{ec.status}
+										</Badge>
+										<span className="font-mono text-xs">{ec.code}</span>
+										<span className="text-muted-foreground text-xs">
+											{ec.code === "invalid_key"
+												? t("users.memberSetupGuide.errorCode.invalid_key")
+												: ec.code === "budget_exceeded"
+													? t("users.memberSetupGuide.errorCode.budget_exceeded")
+													: ec.code === "policy_blocked"
+														? t("users.memberSetupGuide.errorCode.policy_blocked")
+														: ec.code === "rate_limited"
+															? t("users.memberSetupGuide.errorCode.rate_limited")
+															: ec.code === "upstream_error"
+																? t("users.memberSetupGuide.errorCode.upstream_error")
+																: ec.meaning}
+										</span>
+									</li>
+								))}
+							</ul>
 						</CardContent>
 					</Card>
 

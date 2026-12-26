@@ -64,6 +64,18 @@ var oauth2ConsentScope = temptoken.Scope{
 	MaxTTL:           15 * time.Minute,
 }
 
+// memberSelfTestScope authorizes a member's short-lived single-use self-test
+// token. It only allows the fixed self-test execution route; the VK value is
+// loaded server-side from the config store and is never present in the token.
+var memberSelfTestScope = temptoken.Scope{
+	Name: temptoken.MemberSelfTestScopeName,
+	AllowedRoutes: []temptoken.RoutePattern{
+		{Method: "POST", Path: "/api/member/self-test/{id}"},
+	},
+	ResourceIDInPath: "{id}",
+	MaxTTL:           5 * time.Minute,
+}
+
 // RegisterTempTokenScopes registers every scope owned by this handlers
 // package on the given service. Called at server startup once the service
 // has been constructed. Returns an error if any scope is invalid or has
@@ -80,6 +92,9 @@ func RegisterTempTokenScopes(svc *temptoken.Service) error {
 	}
 	if err := svc.Registry().Register(oauth2ConsentScope); err != nil {
 		return fmt.Errorf("temp_token_scopes: register oauth2_consent: %w", err)
+	}
+	if err := svc.Registry().Register(memberSelfTestScope); err != nil {
+		return fmt.Errorf("temp_token_scopes: register member_self_test: %w", err)
 	}
 	return nil
 }

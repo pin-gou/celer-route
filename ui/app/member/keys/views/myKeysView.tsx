@@ -15,12 +15,13 @@ import { getErrorMessage, useDisableMemberVirtualKeyMutation, useMemberMeQuery, 
 import type { MemberVirtualKey } from "@/lib/store/apis/sessionApi";
 import { localizeSecurityErrorMessage } from "@/lib/utils/securityErrorMessages";
 import { Link } from "@tanstack/react-router";
-import { Calendar, ExternalLink, KeyRound, Plus, RefreshCw, RefreshCcw, Settings2, Trash2, Users } from "lucide-react";
+import { Calendar, ExternalLink, KeyRound, Plus, RefreshCw, RefreshCcw, Settings2, ShieldCheck, Trash2, Users } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { CreateMemberKeySheet } from "./createMemberKeySheet";
 import { RotateMemberKeySheet } from "./rotateMemberKeySheet";
+import { SelfTestSheet } from "./selfTestSheet";
 
 const dateFormatter = new Intl.DateTimeFormat(undefined, {
 	year: "numeric",
@@ -51,6 +52,7 @@ export default function MyKeysView() {
 	const [createOpen, setCreateOpen] = useState(false);
 	const [rotateTarget, setRotateTarget] = useState<MemberVirtualKey | null>(null);
 	const [disableTarget, setDisableTarget] = useState<MemberVirtualKey | null>(null);
+	const [selfTestTarget, setSelfTestTarget] = useState<MemberVirtualKey | null>(null);
 
 	const vks = data?.virtual_keys ?? [];
 	const inactiveVks = data?.inactive_virtual_keys ?? [];
@@ -159,6 +161,16 @@ export default function MyKeysView() {
 									</div>
 									<div className="flex flex-wrap items-center gap-2">
 										<Button
+											variant="outline"
+											size="sm"
+											onClick={() => setSelfTestTarget(vk)}
+											disabled={!vk.is_active}
+											data-testid={`member-keys-self-test-${vk.id}`}
+										>
+											<ShieldCheck className="mr-1 h-4 w-4" />
+											{t("users.memberKeys.selfTest.action")}
+										</Button>
+										<Button
 											size="sm"
 											onClick={() => setRotateTarget(vk)}
 											disabled={!vk.is_active}
@@ -263,6 +275,14 @@ export default function MyKeysView() {
 			) : null}
 
 			<CreateMemberKeySheet open={createOpen} onOpenChange={setCreateOpen} onCreated={() => refetch()} />
+			<SelfTestSheet
+				open={!!selfTestTarget}
+				onOpenChange={(open) => {
+					if (!open) setSelfTestTarget(null);
+				}}
+				keys={vks}
+				initialKeyID={selfTestTarget?.id ?? null}
+			/>
 			<RotateMemberKeySheet
 				open={!!rotateTarget}
 				onOpenChange={(open) => {

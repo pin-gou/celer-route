@@ -962,6 +962,7 @@ func canUseMatViewFilters(f SearchFilters) bool {
 		!f.MissingCostOnly &&
 		len(f.CacheHitTypes) == 0 &&
 		len(f.CostAccuracy) == 0 &&
+		len(f.LogIDs) == 0 &&
 		len(f.UserAgents) == 0 &&
 		len(f.TeamIDs) == 0 &&
 		len(f.BusinessUnitIDs) == 0 &&

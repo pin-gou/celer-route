@@ -126,11 +126,23 @@ LLM 预算通常按团队采购（一份套餐 / 一个团队 provider key 池�
 ```
 /member/usage        → 个人总额水位 + 各 active 团队内成员额度水位（team_member_quotas）+ 团队共享预算水位（team_scopes）
                         + 402/403 可能来自个人总额、团队内额度、团队预算或团队模型策略的提示
-/member/setup-guide  → 按团队的可用模型约束（GET /api/member/setup-guide team_access；策略交集/黑名单优先，
-                        不返回任何 provider key 元数据）、跳转 /member/keys、公开文档站点链接
+/member/setup-guide  → 按团队的可用模型约束（team_access）+ 有效模型目录/价格/能力 + provider/model 命名说明
+                        + 错误码速查 + 可复制客户端配置片段（OpenAI SDK Python/TS、curl、Claude Code、Cursor）
+                        + 跳转 /member/keys 创建/轮换密钥与 /member/logs、/member/models；不返回任何 provider key 元数据
+/member/models       → 有效模型清单（按 active 团队共享配置 + 模型策略收窄并跨团队去重；catalog 能力/价格 USD per token）
+/member/logs         → 本人日志安全元数据投影（状态/耗时/词元/actual 成本/实际 provider+model/错误摘要/request_id 复制；
+                        可按状态、provider、模型、request_id、VK、时间窗过滤；绝不返回 prompt/response payload 或 provider key 元数据）
 /member/keys         → active 密钥列表 + 只读「已停用 / 已过期」分区（inactive_virtual_keys；不可在成员端重启用）
+                        + 每行「测试密钥」Sheet（短期一次性 temp token 经网关发起固定最小 chat 自测，不回显 VK 值/token）
 /member/home         → 团队与角色列表 + 退出团队按钮（确认弹窗）；最后一名 active owner 退出返回 409
+团队工作台 /member/teams/{team_id} → 新增「日志」Tab（团队 owner/admin 可读本团队日志安全元数据 + 7 天健康概览卡片；
+                        普通成员 403、非成员/跨团队 404；日志归属过滤与团队成本报表共用 SearchFilters.TeamIDs 语义）
 ```
+
+> 自助排障的安全边界：日志只返回白名单元数据（错误仅 status_code + 固定 category + 通用 message），
+> 不触达 payload/provider key 元数据；临时 token 复用 `temp_tokens`，只绑定 VK ID 不含 VK 明文，60s 一次性，
+> VK 轮换/停用/退出团队/被移除时联动撤销，签发/使用/失败只写安全审计（无 token/VK 明文）。
+> 团队账单/对账与 playground 模型对比不在本阶段范围。
 
 ⑤ 请求时的治理链（每个 LLM 请求）：
 

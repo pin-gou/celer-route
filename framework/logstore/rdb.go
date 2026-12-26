@@ -248,6 +248,9 @@ func (s *RDBLogStore) applyFilters(baseQuery *gorm.DB, filters SearchFilters) *g
 	} else if filters.RootsOnly {
 		baseQuery = s.applyRootsOnlyFilter(baseQuery, filters)
 	}
+	if len(filters.LogIDs) > 0 {
+		baseQuery = baseQuery.Where("id IN ?", filters.LogIDs)
+	}
 	if len(filters.SelectedKeyIDs) > 0 {
 		baseQuery = baseQuery.Where("selected_key_id IN ?", filters.SelectedKeyIDs)
 	}
@@ -1139,7 +1142,11 @@ func (s *RDBLogStore) bulkUpdateCostPostgres(ctx context.Context, updates map[st
 
 // SearchLogs searches for logs in the database without calculating statistics.
 func (s *RDBLogStore) SearchLogs(ctx context.Context, filters SearchFilters, pagination PaginationOptions) (*SearchResult, error) {
-	return s.searchLogs(ctx, filters, pagination, s.listSelectColumns())
+	selectColumns := s.listSelectColumns()
+	if filters.MemberProjection {
+		selectColumns = s.listSelectColumnsForMember()
+	}
+	return s.searchLogs(ctx, filters, pagination, selectColumns)
 }
 
 // SearchLogsForBilling searches with the billing projection.
@@ -1545,6 +1552,18 @@ func normalizeAggregateTimestamp(value any) string {
 // Realtime turn rows are kept intact because the logs table renders them as a
 // combined Tool/User/Assistant summary and needs the full turn context.
 func (s *RDBLogStore) listSelectColumns() string {
+	return s.listSelectColumnsWithExtras(false)
+}
+
+// listSelectColumnsForMember is listSelectColumns plus the small safe scalar
+// columns the member log projection reads (status_code category input lives in
+// error_details, which is deliberately excluded from the admin list for body
+// size). No payload column is added.
+func (s *RDBLogStore) listSelectColumnsForMember() string {
+	return s.listSelectColumnsWithExtras(true)
+}
+
+func (s *RDBLogStore) listSelectColumnsWithExtras(memberProjection bool) string {
 	baseCols := strings.Join([]string{
 		"id", "parent_request_id", "timestamp", "object_type", "provider", "model", "alias",
 		"canonical_model_name", "alias_model_family", "server_side_fallback_model",
@@ -1602,6 +1621,12 @@ func (s *RDBLogStore) listSelectColumns() string {
 		inputHistoryExpr = sqliteLastUserInputHistoryExpr("input_history")
 		responsesInputExpr = sqliteLastUserInputHistoryExpr("responses_input_history")
 		outputMessageExpr = `CASE WHEN object_type = 'realtime.turn' THEN output_message ELSE NULL END AS output_message`
+	}
+
+	if memberProjection {
+		baseCols += ", " + strings.Join([]string{
+			"error_details", "cost_accuracy", "stop_reason", "payload_stripped",
+		}, ", ")
 	}
 
 	return baseCols + ", " + inputHistoryExpr + ", " + responsesInputExpr + ", " + outputMessageExpr
@@ -6194,7 +6219,7 @@ func (s *RDBLogStore) CountByFilter(ctx context.Context, filters SearchFilters) 
 	if filters.StartTime == nil && filters.EndTime == nil &&
 		len(filters.Providers) == 0 && len(filters.Models) == 0 &&
 		len(filters.Status) == 0 && len(filters.SelectedKeyIDs) == 0 &&
-		len(filters.VirtualKeyIDs) == 0 && len(filters.TeamIDs) == 0 &&
+		len(filters.LogIDs) == 0 && len(filters.VirtualKeyIDs) == 0 && len(filters.TeamIDs) == 0 &&
 		len(filters.CustomerIDs) == 0 && len(filters.UserIDs) == 0 &&
 		len(filters.BusinessUnitIDs) == 0 && len(filters.Apps) == 0 &&
 		len(filters.UserAgents) == 0 && len(filters.Objects) == 0 &&
