@@ -144,3 +144,57 @@ WebSocket（管理面）可使用会话校验的短时 ticket/会话凭据。管
   部署必配字段与迁移流程见 [静态加密与 re-encrypt](./encryption)
 - **首次打开开关却看到 CLI 提示** → 正常，此时尚无管理员，按提示用 CLI 创建
   后刷新页面即可
+
+## 多管理员账号与 RBAC（P5a）
+
+除上述 legacy `AuthConfig` 单管理员凭据之外，celer-route 支持在 `admin_users`
+表中创建多个管理员账号并分配四种角色：
+
+| 角色 | 权限概要 |
+|---|---|
+| `platform-admin` | 全部权限（legacy AuthConfig 管理员也始终视作此角色） |
+| `operator` | 基础设施/治理/可观测/告警读写；财务、成员账号、安全配置、审计只读；不能修改价簿/对账、不能管理管理员账号 |
+| `finance` | 财务域（报表/价簿/定价档/对账）读写；其他域只读；不能修改 providers/管理员/安全配置 |
+| `auditor` | 仅日志/报表/审计/告警只读；所有写操作返回 403；其他资源域不可访问 |
+
+- 后端在认证中间件统一执行 method+path 的 RBAC 判定（未知管理端点对
+  platform-admin 以外的角色默认拒绝），详见
+  [多管理员账号与 RBAC](./admin-accounts-rbac)。
+- 平台管理员通过 `/workspace/admin-users` 或 `/api/admin-users*` 管理账号；
+  最后一名 active platform-admin 不可被降级/禁用/删除（`409`）。
+- 登录兼容：`POST /api/session/login` 先尝试 legacy `AuthConfig`，再尝试
+  `admin_users` active 账号；失败统一 `401`（不枚举账号），详见
+  [多管理员账号与 RBAC](./admin-accounts-rbac) 与
+  [登录失败限流与临时锁定](./login-rate-limiting)。
+
+## 管理员 TOTP 2FA
+
+`admin_users` 账号可启用 RFC 6238 TOTP（SHA1/6 位/30 秒/±1 窗口），启用后登录
+返回一次性挑战，验证 TOTP 或一次性备份码后才创建正式会话；legacy
+`AuthConfig` 单管理员继续仅支持密码登录。secret 加密存储且不回显。详见
+[管理员 TOTP 两步验证（2FA）](./admin-2fa)。
+
+## 会话管理
+
+- `GET /api/sessions` 列出 admin/member 会话（token 仅掩码显示）；
+  platform-admin 可查看并强制撤销任意管理员或成员会话，其他管理员只能查看并
+  撤销自己的 admin 会话。
+- `DELETE /api/sessions/{id}` / `POST /api/sessions/{id}/revoke`、
+  `POST /api/sessions/revoke-others`；禁用/删除管理员或重置其密码会立即撤销
+  相关会话。
+- `/workspace/sessions` 提供个人改密码、2FA 设置与会话管理。
+  详见 [管理员会话管理与个人安全](./session-management)。
+
+## 登录限流与边界
+
+管理员与成员登录均有内存失败限流（账号标识 + 客户端 IP，默认 15 分钟窗口 5 次
+失败锁定 15 分钟并指数退避至 1 小时，成功清零；返回 `429` + `Retry-After`）。
+该限流为**单节点内存实现**，多节点/公网部署仍需在网关或反向代理层限流，详见
+[登录失败限流与临时锁定](./login-rate-limiting)。
+
+:::warning 未实现边界
+OIDC / SSO / SAML / LDAP **未实现**（作为后续独立阶段）；成员（member）TOTP/2FA
+未实现；登录失败计数不持久化、不跨节点共享；API key scope / IP allowlist 未实现。
+legacy `AuthConfig` 单管理员登录继续兼容且不需要创建 `admin_users` 即可使用。
+:::
+

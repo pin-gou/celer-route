@@ -1,0 +1,121 @@
+---
+title: "多管理员账号与 RBAC"
+description: "admin_users 多管理员账号、四角色权限矩阵、集中式 method+path 授权与最后管理员保护"
+sidebar_position: 12
+---
+
+# 多管理员账号与 RBAC
+
+除既有的单管理员 `AuthConfig`（用户名/密码）之外，celer-route 支持在
+`admin_users` 表中创建多个控制台管理员账号，并通过**角色 + 资源域 + 读写**
+进行集中式授权。
+
+:::note 兼容旧单账号
+既有的 `AuthConfig.admin_username / admin_password` 登录继续可用，并始终被视作
+**platform-admin**（最高权限）。默认无需新增任何配置或环境变量；不创建
+`admin_users` 账号时，行为与之前完全一致。
+:::
+
+## 账号与字段
+
+`admin_users` 表（迁移 `add_admin_users_table`，幂等可回滚，SQLite/PostgreSQL）：
+
+| 字段 | 说明 |
+|---|---|
+| `id` | UUID |
+| `username` | 唯一、规范化小写（可填邮箱或用户名），登录标识 |
+| `display_name` | 可选显示名 |
+| `password_hash` | bcrypt 哈希（沿用 12 位 + 大小写 + 数字 + 特殊字符策略） |
+| `role` | `platform-admin` / `operator` / `finance` / `auditor` |
+| `status` | `active` / `disabled` |
+| `totp_secret_encrypted` | TOTP secret（启用存储加密时加密落库） |
+| `totp_enabled` | 是否启用 2FA |
+| `totp_backup_codes_hash` | 一次性备份码的 SHA-256 哈希 JSON |
+| `last_login_at` / `created_at` / `updated_at` | 审计时间戳 |
+
+## 角色权限矩阵
+
+权限按资源域 + 读/写定义：读 = `GET/HEAD/OPTIONS`，写 =
+`POST/PUT/PATCH/DELETE`。后端在 `AuthMiddleware` 认证成功后统一执行
+method+path 映射判定（`transports/celer-route-http/handlers/admin_rbac.go`）。
+
+| 资源域 | 代表端点 | platform-admin | operator | finance | auditor |
+|---|---|---|---|---|---|
+| `infrastructure` | `/api/providers*`、`/api/models*`、路由规则、plugins、MCP、RTK、skills、prompt-repo、`/api/governance/{providers,routing-rules,complexity-analyzer-config}` | 读写 | 读写 | 只读 | ❌ |
+| `governance` | `/api/governance/{teams,customers,virtual-keys,budgets,rate-limits,model-configs,key-requests}`、invitations/members/model-policies | 读写 | 读写 | 只读 | ❌ |
+| `users` | `/api/governance/users*`（成员账号管理） | 读写 | 只读 | 只读 | ❌ |
+| `finance` | `/api/reports/*`（成本/价簿/定价档/对账/网关损益/缓存节省/闲置 key/预算预测）、`/api/governance/pricing-overrides*`、`/api/pricing/*` | 读写 | 只读 | 读写 | 只读 |
+| `observability` | `/api/logs*`、`/api/mcp-logs*`、`/api/cache*`（统计/清理） | 读写 | 读写 | 只读 | 只读 |
+| `alerting` | `/api/alert-rules*`、`/api/alert-events*`、`/api/webhooks*`、`/api/notifications*`（含 channels/deliveries） | 读写 | 读写 | 只读 | 只读 |
+| `security` | `/api/config*`、`/api/proxy-config*`、`/api/feature-flags*`、`/api/oauth*`、`/api/oauth2*` | 读写 | 只读 | 只读 | ❌ |
+| `audit` | `/api/audit-logs*` | 只读 | 只读 | 只读 | 只读 |
+| `admin-users` | `/api/admin-users*` | 读写 | ❌ | ❌ | ❌ |
+| `sessions` | `/api/sessions*` | 全量（handler 作用域） | 仅自己（handler 作用域） | 仅自己 | 仅自己 |
+| `session`（自助） | `/api/session/me`、`/api/session/password`、`/api/session/2fa/*`、logout、ws-ticket | 允许 | 允许 | 允许 | 允许 |
+
+要点：
+
+- **未知 admin 端点默认收紧**：未被映射到资源域的路径，只有 `platform-admin`
+  能访问；其他角色一律 `403`。新增端点必须同步更新 `admin_rbac.go` 的映射与
+  权限矩阵测试。
+- **auditor 严格只读**：仅可读取日志/报表/审计/告警，禁止所有写操作；其他
+  资源域（providers/治理/用户/安全）也返回 403。
+- **自服务例外**：任何已登录管理员都可以访问自己的 `/api/session/me`、
+  修改自己的密码、管理自己的 2FA 与会话；`/api/sessions` 的非 platform-admin
+  只能看到并撤销自己的 admin 会话（跨用户/成员会话返回 403）。
+- 前端导航根据 `GET /api/session/me`（以及 `GET /api/config` 的 additive
+  `admin_access`）隐藏无权限菜单；这只是体验优化，**后端 RBAC 仍强制校验**。
+
+## 管理 API（仅 platform-admin）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/api/admin-users` | 列表（支持 `search/role/status/limit/offset`），不返回 hash/secret |
+| `POST` | `/api/admin-users` | 创建（`username` 或 `email`、`display_name`、`password`、`role`）；密码策略校验；重复 409 |
+| `PUT` | `/api/admin-users/{id}` | 更新 `display_name` / `role` / `status` |
+| `POST` | `/api/admin-users/{id}/reset-password` | 设置新密码或自动生成临时密码；撤销该管理员会话；审计不含密码 |
+| `DELETE` | `/api/admin-users/{id}` | 删除账号并撤销会话 |
+
+**最后一名 active platform-admin 保护**：降级、禁用或删除操作在事务内检查
+active platform-admin 数量（排除自身），若会归零则返回 `409 Conflict`。
+`admin_users` 账号被禁用/删除/重置密码时同事务/随后立即撤销其
+`kind=admin AND user_id=?` 会话；中间件每请求都会重新加载 `admin_users` 状态，
+因此禁用与撤销均**即时生效**。
+
+## 登录兼容与错误语义
+
+`POST /api/session/login` 顺序：
+
+1. 若旧版 `AuthConfig` 启用且用户名匹配，先验证 legacy 用户名+bcrypt 密码；
+   成功则创建 legacy admin 会话（`kind=admin, user_id=NULL`），视作
+   platform-admin。
+2. 否则按规范化用户名查找 `admin_users` active 账号并 bcrypt 验证；未启用
+   2FA 时直接创建 `kind=admin, user_id=admin_user.id` 会话；启用 2FA 时返回
+   `{totp_required:true, challenge_token}`，需再调用
+   `POST /api/session/login/2fa` 验证 TOTP/备份码后才创建正式会话（见
+   [管理员 TOTP 2FA](./admin-2fa)）。
+
+密码错误、账号不存在、账号被禁用/非 active 均返回统一的 `401` 且错误消息一致
+（并对不存在账号执行 dummy bcrypt 比较以降低时序差异），不泄露账号是否存在。
+失败计入 [登录失败限流](./login-rate-limiting)。
+
+## 审计
+
+管理员账号创建/更新/重置密码/删除、2FA 启用/关闭/登录、会话撤销等写操作
+写入 `audit_logs`（actor 包含管理员 ID/用户名与 `actor_role`）。审计白名单
+字段**绝不包含密码、密码哈希、TOTP secret、TOTP 码或备份码**。
+
+## 管理界面
+
+- `/workspace/admin-users`（仅 platform-admin 可见）：列表、创建、编辑角色/状态、
+  重置密码（临时密码仅显示一次）、删除；最后一名 platform-admin 保护错误会以
+  409 文案直接提示。
+- `/workspace/sessions`：个人安全中心（改密码、2FA、会话管理），见
+  [会话管理](./session-management)。
+
+## 边界
+
+- 未实现 OIDC / SSO / SAML / LDAP（作为后续独立阶段）。
+- 未实现成员（member）角色 RBAC 扩展——团队角色矩阵仍由
+  [团队工作台](./team-workspace) 的 owner/admin/member 矩阵控制。
+- 未实现 API key scope / IP allowlist。

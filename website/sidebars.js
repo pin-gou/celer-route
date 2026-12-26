@@ -40,6 +40,10 @@ export default {
         'features/unsafe-team-keys',
         'features/mcp-ssrf',
         'features/audit-logs',
+        'features/admin-accounts-rbac',
+        'features/admin-2fa',
+        'features/session-management',
+        'features/login-rate-limiting',
       ],
     },
     {

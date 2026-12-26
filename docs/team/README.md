@@ -313,7 +313,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 | 安全操作缺统一结构化日志与持久审计 | 保留结构化进程日志 + 新增 `audit_logs` 持久化审计（P1）：团队 owner 工作台写操作与 provider rotate、成员 VK rotate/disable、管理员 VK rotate/disable/delete、用户停用/重置令牌/角色状态、标准价簿/定价档/对账 apply、告警规则 CRUD、预算相关写入均写审计；白名单 diff 绝不记录密钥/令牌/密码；admin `/workspace/audit` 与 `GET /api/audit-logs` 查询；**团队审计只读/CSV 导出/留存清理留后续** |
 | 官网缺安全专题与事实错误 | 官网新增静态加密、Provider 凭证轮换、成员安全、unsafe 团队密钥、MCP 严格 SSRF 文档；`dashboard-auth` 修正为 bcrypt 与 cookie/Bearer/Basic/temp token 认证方式；部署文档补齐必配加密字段与迁移流程 |
 
-**后续未实现边界**（显式延后，不阻塞前四条业务流程）：key/salt 轮换工具、MCP 内网放行字段、2FA/TOTP、登录失败锁定/限流、多管理员/RBAC 新资源、成员端/团队 owner 告警中心；团队内成员额度（P2a）、团队日志投影（P2b）、站内通知（P4）、团队只读账单/周期对账单（P4a）、团队告警中心（P4b1）、默认关闭的 SMTP/Slack 外部通知通道（P4b2）与默认关闭的供应商 usage API 对账/定时对账（P4c）已落地，仍待做的有团队审计只读/导出/留存清理与价簿 actor/reason 审计字段（后续阶段）。公网部署建议先在反向代理层做登录接口限流、网络隔离与 TLS 终止。
+**后续未实现边界**（显式延后，不阻塞前四条业务流程）：key/salt 轮换工具、MCP 内网放行字段、OIDC/SSO/SAML/LDAP、member TOTP/2FA、持久化登录失败计数/多节点共享限流、成员端/团队 owner 告警中心；多管理员账号 + RBAC + 登录失败内存限流 + 管理员会话管理 + 管理员 TOTP 2FA（P5a）已落地，团队内成员额度（P2a）、团队日志投影（P2b）、站内通知（P4）、团队只读账单/周期对账单（P4a）、团队告警中心（P4b1）、默认关闭的 SMTP/Slack 外部通知通道（P4b2）与默认关闭的供应商 usage API 对账/定时对账（P4c）已落地，仍待做的有团队审计只读/导出/留存清理、价簿 actor/reason 审计字段与 API key scope/IP allowlist（后续阶段）。公网部署建议先在反向代理层做登录接口限流（内存限流仅单节点）、网络隔离与 TLS 终止。
 
 多团队多成员之后，攻击面和误配置面都放大了；这些加固是前四条业务流程能上生产的前提。
 
@@ -360,6 +360,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 | 阶段 14 | 告警运营化与团队告警中心（P4b1）：alert_rules/alert_events additive severity/created_by_user_id/ack/silence 列与幂等可回滚迁移；`rate_limit_rate`（429 比例）与 `latency_p95_ms` 指标及新增 webhook 事件枚举；ack 幂等、事件静默仅抑制通知/投递且保持冷却/恢复语义不变；管理员 ack/静默端点与 severity/acknowledged 过滤；团队 `/api/member/teams/{team_id}/alert-events*` + 只读 `alert-rules`（D1/D2 授权/404 折叠/跨团队隔离）；触发/恢复/ack/静默审计与团队 owner 告警站内通知；前端 admin severity/ack/静默展示与操作 + 团队工作台「告警」Tab；Go/日志/治理/迁移测试、i18n/build 与文档同步；不做 SMTP/Slack/usage API 对账/多管理员 RBAC/留存清理 |
 | 阶段 15 | 外部通知通道 P4b2（SMTP/Slack，默认关闭）：`notifications.{smtp,slack,delivery}` config.json schema + SecretVar（env/vault）校验；告警 firing 扇出（admin_recipients + team active owner/admin 邮箱去重；静默不投递）；`external_notification_deliveries` 表 + 幂等可回滚迁移；sidekiq 异步投递有界重试/指数退避/超时；SMTP net/smtp 强制 TLS 证书校验与模板头注入防护；Slack https + 严格 SSRF 拨号/重定向拒绝/错误脱敏；管理员状态/测试发送/投递历史端点与 `/workspace/config/notifications` UI、告警事件详情外部投递展示；不做 usage API 对账/多管理员 RBAC/自定义 webhook 新协议/手动重投界面/P2b 通知外部扇出 |
 | 阶段 16 | 供应商 usage API 对账 P4c（默认关闭）：`reconciliation.usage_api`/`schedule` config.json schema + SecretVar 凭据/SSRF-safe base_url 校验；`framework/reconciliation` openai/anthropic/deepseek adapter（超时/有限重试/4xx/5xx 分类/响应上限/USD-only 拒绝非 USD/错误日志脱敏）；capabilities additive 客户端/来源/schedule 安全状态；run 配置可用时真实拉取并支持 error 批次复用/幂等跳过/脱敏错误反馈，run 写审计；`reconciliation_schedule` sidekiq job 默认不注册，启用后按上一完整 UTC 月串行/幂等/多节点确定性 job id 去重/partial success/system actor 审计；前端对账页状态/定时任务/边界说明；不做多币种/FX、价簿 actor/reason/对账快照表、UI 写凭据、不改 `core/` |
+| 阶段 17 | 多管理员账号 + RBAC + 登录防护 + 会话管理 + 管理员 TOTP 2FA（P5a）：`admin_users` 表 + 幂等可回滚迁移（角色 platform-admin/operator/finance/auditor、status active/disabled、bcrypt、TOTP secret 加密敏感列、备份码哈希 JSON）；`/api/admin-users` CRUD/重置密码/删除 + 最后一名 active platform-admin 409 守卫 + 审计不含密码；legacy AuthConfig 登录兼容（platform-admin）；admin_users 登录 + TOTP 挑战/登录 2fa + 禁用即时拒绝；admin/member 登录失败内存限流（账号+IP，窗口/锁定/指数退避/429/清零，单节点边界）；集中式 method+path RBAC（未知端点默认拒绝、auditor 只读、finance 只读/财务写、operator 基础设施读写、self-service 例外）；`/api/sessions` 列表/撤销/revoke-others（platform-admin 可撤销成员会话，token 掩码，撤销即时失效）；`/api/session/me` 与 `/api/config` additive `admin_access` 角色/permissions；前端 `/workspace/admin-users`、`/workspace/sessions`（改密/2FA/会话）、登录页 TOTP 步骤、导航按角色隐藏、中英文 locale+data-testid；RFC 6238 TOTP 标准库实现与加密/审计不回显；不做 OIDC/SSO/SAML/LDAP、member 2FA、持久化失败计数、API key scope/IP allowlist，不改 `core/` |
 
 ## 刻意取舍
 
@@ -384,5 +385,5 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 价簿 actor/reason 审计字段与对账结构化快照留待后续迁移评审；外部 usage API 客户端与默认关闭的定时对账已在 P4c 落地；团队 owner/admin 只读账单与周期对账单已在 P4a 落地（普通成员仍只读本人 actual）。
 目标 4 的未实现边界：多管理员 RBAC 留待 P5；外部 usage API 对账已由 P4c 落地（默认关闭、仅 USD、SecretVar 凭据、SSRF-safe、定时对账默认关闭）；
 告警事件不提供自动重投或告警/快照/通知留存清理。**P4b2 已落地默认关闭的 SMTP / Slack 外部通知通道**（告警事件扇出、SecretVar 凭据不回显、SMTP TLS 证书校验与模板注入防护、Slack 严格 SSRF、sidekiq 有界重试与投递历史、管理员状态/测试发送/历史端点与 UI）；**P4b1 已落地告警运营化与团队告警中心**（严重度、ack/事件级静默、429 比例与延迟 p95 指标、团队工作台告警 Tab、审计与团队 owner 告警通知）；**P2b 已落地站内通知中心**（`notifications` 表、成员/管理员隔离端点、审批/邀请/成员/额度/告警事件接线、密钥到期提醒 job、双端铃铛）；仍未做 P2b 站内通知事件的外部投递、通知留存清理 job、通知重发、团队自定义订阅与任意自定义 webhook 新协议。
-目标 5 的未实现边界：key/salt 轮换工具、MCP `allow_private_network` 字段、2FA/登录限流/多管理员、
-团队审计只读/CSV 导出/审计留存清理 job（持久化审计表/管理员审计中心已落地）。
+目标 5 的未实现边界：key/salt 轮换工具、MCP `allow_private_network` 字段、OIDC/SSO/SAML/LDAP、member TOTP/2FA、持久化/多节点登录限流（内存单节点）、
+团队审计只读/CSV 导出/审计留存清理 job（持久化审计表/管理员审计中心已落地）；**多管理员账号 + RBAC + 登录防护 + 会话管理 + 管理员 TOTP 2FA 已由 P5a 落地**（见阶段 17）。

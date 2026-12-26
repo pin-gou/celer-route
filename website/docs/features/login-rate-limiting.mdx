@@ -1,0 +1,55 @@
+---
+title: "登录失败限流与临时锁定"
+description: "管理员与成员登录失败计数、429 与 Retry-After、账号枚举防护与单节点边界"
+sidebar_position: 15
+---
+
+# 登录失败限流与临时锁定
+
+celer-route 对**管理员登录**（`/api/session/login` 与
+`/api/session/login/2fa`）和**成员登录**（`/api/member/login`）启用登录失败
+限流与临时锁定，默认无需任何配置。
+
+## 默认策略
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| 限流键 | `账号标识 + 客户端 IP` | 管理员前缀 `admin`、成员前缀 `member` 隔离；账号标识规范化小写；IP 取 TCP peer 地址（不信任可伪造的 `X-Forwarded-For`） |
+| 失败窗口 | 15 分钟 | 窗口内累计失败次数 |
+| 失败阈值 | 5 次 | 达到阈值即锁定 |
+| 基础锁定时长 | 15 分钟 | 连续多次触顶按 2× 指数退避 |
+| 最大锁定时长 | 1 小时 | 指数退避封顶 |
+| 成功登录 | 清零 | 清除该账号+IP 的失败记录与锁定级别 |
+
+达到阈值后的请求返回：
+
+- HTTP `429 Too Many Requests`
+- 响应头 `Retry-After: <秒>`
+- 通用错误消息 `Too many failed login attempts. Please try again later.`
+  （不区分账号是否存在）
+
+## 账号枚举防护
+
+- **管理员登录**：账号不存在、账号被禁用/非 active、密码错误、TOTP 错误（未锁定
+  前）均返回统一的 `401` 且消息一致；`/api/session/login` 与 `/api/member/login`
+  失败消息一致。对不存在的管理员账号额外执行一次 dummy bcrypt 比较，降低响应
+  时间差。
+- **成员登录**：不存在/disabled/pending 用户与密码错误同为
+  `401 Invalid email or password`。
+- **锁定行为**：不存在的账号同样计数与锁定，因此攻击者无法通过“被锁 vs 未锁”
+  探测账号是否存在。
+- 成功登录会清零计数（包括密码正确进入 TOTP 挑战时清零密码阶段计数，再对
+  TOTP 失败单独计数）。
+
+## 实现与边界
+
+- 实现位于 `transports/celer-route-http/handlers/loginratelimiter.go`，由
+  `SessionHandler` 与 `MemberSessionHandler` 各自持有（可通过
+  `SetLoginRateLimiter` 注入可测试参数/时钟）。
+- **单节点内存状态**：限流表不落库、不在多节点间共享，进程重启后清空。
+  多节点/公网部署必须同时在反向代理或网关层（如 nginx/Envoy/WAF）做登录接口
+  限流，以覆盖跨节点与重启后的暴力破解。
+- 不做持久化失败计数、跨节点共享、按账号全局锁定（当前键包含 IP，因此不同 IP
+  共享攻击同一账号不会被同一 key 合并；由网关层按账号/IP 维度补充防护）。
+- 限流仅作用于密码/TOTP 登录端点；不影响已认证会话 API。
+- 内存表在超过 4096 条时按窗口 + 最大锁定时间做一次惰性清理，避免长期增长。

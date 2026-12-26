@@ -1,0 +1,61 @@
+---
+title: "管理员 TOTP 两步验证（2FA）"
+description: "RFC 6238 TOTP 绑定、备份码、登录挑战与加密存储边界"
+sidebar_position: 13
+---
+
+# 管理员 TOTP 两步验证（2FA）
+
+celer-route 为 `admin_users` 管理员账号提供基于标准库实现的 RFC 6238 TOTP
+两步验证。**legacy AuthConfig 单管理员账号不支持 TOTP**（继续仅密码登录）；
+建议创建 `admin_users` 账号并使用其登录后启用 2FA。
+
+## 参数与实现
+
+- 算法：HMAC-SHA1，6 位数字，30 秒周期，允许 ±1 个时间窗口（共约 ±30s 误差）。
+- 实现：`framework/auth/totp.go`（Go 标准库 `crypto/hmac`、`crypto/sha1`、
+  `encoding/base32`，无新增第三方依赖）；RFC 6238 测试向量覆盖。
+- 密钥：20 字节随机 secret，Base32 无填充；`otpauth://` URI 供扫码/手动录入。
+- 存储：`admin_users.totp_secret_encrypted`。配置 `encryption_key` 时经表
+  `BeforeSave/AfterFind` 加密/解密，并纳入 `sensitiveTables` 的启动
+  `EncryptPlaintextRows` / `re-encrypt` 流程；未配置 key 时沿用项目既有敏感表
+  明文存储模式（生产应配置 `encryption_key`）。secret 绝不回显到日志、审计或
+  后续 API 响应。
+
+## API 流程
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `POST` | `/api/session/2fa/setup` | 生成待启用 secret；返回一次 `{secret, otpauth_uri, issuer, account, digits, period, algorithm}`；已启用时返回 409 |
+| `POST` | `/api/session/2fa/enable` | 提交 `{code}` 验证当前 TOTP；成功后启用并一次性返回 8 个 `backup_codes` |
+| `POST` | `/api/session/2fa/disable` | 提交 `{password, code}`（code 可为当前 TOTP 或未用备份码）；需密码 + 二次验证 |
+| `POST` | `/api/session/login` | 账号启用 2FA 时，密码正确返回 `{totp_required:true, challenge_token}`，**不创建正式会话** |
+| `POST` | `/api/session/login/2fa` | 提交 `{challenge_token, code}`（`code` 可为 TOTP 或一次性备份码），验证通过后创建 admin 会话 |
+
+- 挑战令牌：内存状态、5 分钟 TTL、单次消费（成功后删除），重启失效；不落库、
+  不设置会话 cookie。这是**单节点**实现，多节点负载均衡下挑战可能落到其他节点
+  （建议会话保持或后续持久化挑战）。
+- 备份码：仅在 `enable` 响应中返回一次；数据库只存 SHA-256 哈希 JSON，每个
+  备份码只能成功登录一次（成功后从哈希数组移除）。`disable` 成功会清空 secret、
+  备份码与启用状态。
+- 失败计入 [登录失败限流](./login-rate-limiting)（按账号 + IP）；`login` 在
+  密码正确后清零密码失败计数，再进入 TOTP 失败计数。
+- 审计：`admin_user.2fa_setup` / `admin_user.2fa_enabled` / `admin_user.2fa_disabled`
+  / `admin_user.login_2fa_failed` 等写入 `audit_logs`；密码、secret、TOTP 码、
+  备份码与哈希均不出现在审计摘要/diff 中。
+
+## 前端体验
+
+- 登录页：密码登录返回 `totp_required` 后切换到 TOTP 步骤，输入 6 位验证码
+  或备份码；可返回密码登录。
+- `/workspace/sessions`：个人安全中心提供 2FA 绑定（展示 secret 与 otpauth URI
+  一次）、启用后一次性展示备份码、关闭 2FA 表单。
+
+## 安全边界
+
+- **不做**成员（member）TOTP/2FA（成员登录仍为密码 + 限流）。
+- **不做** WebAuthn/Passkey、短信或邮件一次性验证码。
+- 挑战令牌不持久化到数据库，重启或跨节点不共享；多节点部署应配合粘性会话或
+  等待后续持久化挑战设计。
+- 不做 TOTP secret 在线轮换后的旧密钥历史（`disable` 后重新 `setup` 会生成新
+  secret 并覆盖旧值；已签发的备份码全部失效）。

@@ -1,0 +1,75 @@
+---
+title: "管理员会话管理与个人安全"
+description: "查看并撤销管理员/成员会话、个人改密码、token 脱敏与即时失效"
+sidebar_position: 14
+---
+
+# 管理员会话管理与个人安全
+
+P5a 为管理员提供会话列表与强制撤销能力，并在 `/workspace/sessions` 提供个人
+安全中心（修改本人密码、TOTP 2FA、会话管理）。
+
+## 会话与身份绑定
+
+`sessions` 表同时承载三类的登录会话：
+
+| 会话 | `kind` | `user_id` | 语义 |
+|---|---|---|---|
+| 旧版配置管理员 | `admin` | `NULL` | legacy AuthConfig 登录，视作 platform-admin |
+| 多管理员账号 | `admin` | `admin_users.id` | `admin_users` 登录 |
+| 成员 | `member` | `users.id` | `/member` 门户登录（cookie `bf_member_session`） |
+
+中间件在**每个请求**都从存储读取 session 行，并：
+- 拒绝已过期或 `kind=member` 的 token 访问管理端点；
+- 对 `kind=admin` 且带 `user_id` 的会话加载对应 `admin_users`，若账号不存在或
+  `status != active` 立即 401；
+- 校验角色并执行 RBAC。
+
+因此撤销/禁用/删除账号**无需等待缓存过期**，下一次请求立即失效。删除
+`admin_users` 或禁用/重置密码会同时删除该管理员所有 `kind=admin,user_id=?`
+会话；重新启用也不会复活旧会话。
+
+## 会话管理 API
+
+| 方法 | 路径 | 权限 |
+|---|---|---|
+| `GET` | `/api/sessions` | 所有已认证管理员；platform-admin 可看全部（admin + member，可按 `kind=admin/member` 过滤），其他角色只返回自己的 admin 会话（`scope=self`） |
+| `DELETE` | `/api/sessions/{id}` | 同上作用域；platform-admin 可强制撤销任意管理/成员会话；其他角色仅能撤销自己的会话（越权 403，不存在 404） |
+| `POST` | `/api/sessions/{id}/revoke` | 等价于 DELETE |
+| `POST` | `/api/sessions/revoke-others` | 撤销当前管理员自己除当前会话外的其他 admin 会话（legacy 管理员撤销其他 legacy 会话） |
+| `POST` | `/api/session/password` | `admin_users` 账号修改本人密码（校验当前密码 + 密码策略），撤销其他会话、保留当前会话；legacy 管理员返回 409，请在安全设置页修改 AuthConfig |
+| `POST` | `/api/session/logout` | 删除当前会话并清除 cookie |
+
+列表响应字段：`id`、`kind`、`actor_type`、`actor`（admin 用户名 / legacy 用户名 /
+成员邮箱）、`user_id`、`token_masked`（只显示前 4 位 + `...` + 后 4 位，**绝不
+返回完整 token/token_hash**）、`created_at`、`expires_at`、`current`、`expired`。
+响应不含 token 明文、密码哈希或 TOTP secret。
+
+会话撤销/批量撤销/密码修改写 `audit_logs`（`session.revoke`、
+`session.revoke_others`、`admin_user.password_changed`），含 `actor_role` 与
+`session_kind`/`revoked_count` 等白名单字段，无敏感值。
+
+## 成员会话的强制踢出
+
+平台管理员（platform-admin，含 legacy 管理员）可在 `/workspace/sessions` 选择
+`kind=member` 或直接调用 `GET /api/sessions?kind=member` 查看成员会话，并通过
+`DELETE /api/sessions/{id}` 强制撤销。撤销后该成员的 `bf_member_session` cookie
+立即失效（成员中间件同样每请求查库并校验用户 `status=active`）。
+
+## 前端
+
+- `/workspace/sessions`（任何已认证管理员可见）：身份/角色卡片、修改密码、
+  2FA 设置（仅 `admin_users`）、活跃会话表格（当前会话标记、过期标记、按类型
+  过滤、单条撤销、撤销其他会话）。撤销当前会话会跳转回 `/login`。
+- 所有交互元素带 `data-testid`（如 `admin-sessions-card`、`admin-sessions-table`、
+  `admin-sessions-revoke-{id}`、`account-security-password-form` 等），中英文
+  locale 同步。
+
+## 边界与风险
+
+- 会话列表不做分页游标超大数据优化，默认 `limit=100`、上限 `500`；按
+  `limit/offset` 分页。
+- 旧版成员会话（`sessions.user_id IS NULL`）无法按用户撤销，只能在列表中按
+  ID 单独撤销或等待自然过期。
+- 被撤销会话的浏览器 cookie 仍会留在客户端，但服务端查不到 session 行，
+  下一次请求即 401 并被前端跳转登录页。
