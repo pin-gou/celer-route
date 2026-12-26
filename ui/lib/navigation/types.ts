@@ -22,6 +22,9 @@ export interface SidebarItem {
 	/** Planned-but-not-shipped surface. Excluded from navigation entirely, in
 	 *  every build, so it never competes for a user's attention. */
 	hidden?: boolean;
+	/** Hidden only because the current admin role lacks read access to this
+	 *  surface (backend RBAC still enforces). Filtered from navigation entirely. */
+	roleHidden?: boolean;
 }
 
 // Sub-item grouping: Settings carries far more entries than any other section,

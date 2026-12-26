@@ -4,7 +4,7 @@ import { Label } from "@/components/ui/label";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher/LanguageSwitcher";
 import { ThemeToggle } from "@/components/themeToggle";
 import { useBranding } from "@/lib/hooks/useBranding";
-import { getErrorMessage, useLoginMutation } from "@/lib/store/apis";
+import { getErrorMessage, useLogin2FAMutation, useLoginMutation } from "@/lib/store/apis";
 import { DEFAULT_POST_LOGIN_PATH, getLoginGotoFromSearch } from "@/lib/utils/loginGoto";
 import { GithubLogoIcon } from "@phosphor-icons/react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
@@ -21,42 +21,74 @@ export default function LoginView() {
 	const [password, setPassword] = useState("");
 	const [showPassword, setShowPassword] = useState(false);
 	const [errorMessage, setErrorMessage] = useState("");
+	const [challengeToken, setChallengeToken] = useState("");
+	const [totpCode, setTotpCode] = useState("");
 	const navigate = useNavigate();
 	const location = useLocation();
 	const [isLoading, setIsLoading] = useState(false);
 	const [login, { isLoading: isLoggingIn }] = useLoginMutation();
+	const [login2FA, { isLoading: isVerifying2FA }] = useLogin2FAMutation();
 
 	useEffect(() => {
 		setMounted(true);
 	}, []);
+
+	const navigateAfterLogin = () => {
+		// Honor the ?goto= redirect (validated against the workspace route
+		// allowlist) so links like /login?goto=/workspace/config/security land
+		// the user exactly where they were headed after login.
+		const gotoPath = getLoginGotoFromSearch(location.searchStr);
+		if (gotoPath) {
+			const [pathAndQuery, hash] = gotoPath.split("#");
+			const [path, queryString] = pathAndQuery.split("?");
+			navigate({
+				to: path,
+				search: queryString ? Object.fromEntries(new URLSearchParams(queryString)) : undefined,
+				hash: hash || undefined,
+			});
+		} else {
+			navigate({ to: DEFAULT_POST_LOGIN_PATH });
+		}
+	};
 
 	const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
 		setIsLoading(true);
 		e.preventDefault();
 		setErrorMessage("");
 		try {
-			await login({ username, password }).unwrap();
-			// Honor the ?goto= redirect (validated against the workspace route
-			// allowlist) so links like /login?goto=/workspace/config/security land
-			// the user exactly where they were headed after login.
-			const gotoPath = getLoginGotoFromSearch(location.searchStr);
-			if (gotoPath) {
-				const [pathAndQuery, hash] = gotoPath.split("#");
-				const [path, queryString] = pathAndQuery.split("?");
-				navigate({
-					to: path,
-					search: queryString ? Object.fromEntries(new URLSearchParams(queryString)) : undefined,
-					hash: hash || undefined,
-				});
-			} else {
-				navigate({ to: DEFAULT_POST_LOGIN_PATH });
+			const res = await login({ username, password }).unwrap();
+			if (res.totp_required && res.challenge_token) {
+				setChallengeToken(res.challenge_token);
+				setTotpCode("");
+				return;
 			}
+			navigateAfterLogin();
 		} catch (error) {
 			const message = getErrorMessage(error);
 			setErrorMessage(message);
 		} finally {
 			setIsLoading(false);
 		}
+	};
+
+	const handleVerify2FA = async (e: React.FormEvent<HTMLFormElement>) => {
+		e.preventDefault();
+		setIsLoading(true);
+		setErrorMessage("");
+		try {
+			await login2FA({ challenge_token: challengeToken, code: totpCode }).unwrap();
+			navigateAfterLogin();
+		} catch (error) {
+			setErrorMessage(getErrorMessage(error));
+		} finally {
+			setIsLoading(false);
+		}
+	};
+
+	const handleBackToPassword = () => {
+		setChallengeToken("");
+		setTotpCode("");
+		setErrorMessage("");
 	};
 
 	const { logoSrc, logoAlt } = useBranding(mounted && resolvedTheme === "dark");
@@ -71,59 +103,119 @@ export default function LoginView() {
 					</div>
 
 					<div className="space-y-2 text-center">
-						<h1 className="text-foreground text-lg font-semibold">{t("welcomeBack")}</h1>
-						<p className="text-muted-foreground text-sm">{t("signInToContinue")}</p>
+						<h1 className="text-foreground text-lg font-semibold" data-testid="login-title">
+							{challengeToken ? t("totpTitle") : t("welcomeBack")}
+						</h1>
+						<p className="text-muted-foreground text-sm">{challengeToken ? t("totpDescription") : t("signInToContinue")}</p>
 					</div>
 
-					<form onSubmit={handleSubmit} className="space-y-5">
-						{errorMessage && <div className="bg-destructive/10 text-destructive rounded-sm p-3 text-sm">{errorMessage}</div>}
-
-						<div className="space-y-2">
-							<Label htmlFor="username" className="text-sm font-medium">
-								{t("username")}
-							</Label>
-							<Input
-								id="username"
-								type="text"
-								placeholder={t("usernamePlaceholder")}
-								value={username}
-								onChange={(e) => setUsername(e.target.value)}
-								required
-								className="text-sm"
-								autoComplete="username"
-							/>
-						</div>
-
-						<div className="space-y-2">
-							<Label htmlFor="password" className="text-sm font-medium">
-								{t("password")}
-							</Label>
-							<div className="relative">
+					{challengeToken ? (
+						<form onSubmit={handleVerify2FA} className="space-y-5" data-testid="login-totp-form">
+							{errorMessage && (
+								<div className="bg-destructive/10 text-destructive rounded-sm p-3 text-sm" data-testid="login-error">
+									{errorMessage}
+								</div>
+							)}
+							<div className="space-y-2">
+								<Label htmlFor="totp-code" className="text-sm font-medium">
+									{t("totpCodeLabel")}
+								</Label>
 								<Input
-									id="password"
-									type={showPassword ? "text" : "password"}
-									placeholder={t("passwordPlaceholder")}
-									value={password}
-									onChange={(e) => setPassword(e.target.value)}
+									id="totp-code"
+									type="text"
+									inputMode="text"
+									autoComplete="one-time-code"
+									placeholder={t("totpCodePlaceholder")}
+									value={totpCode}
+									onChange={(e) => setTotpCode(e.target.value)}
 									required
-									className="pr-10 text-sm"
-									autoComplete="current-password"
+									className="text-sm"
+									data-testid="login-totp-code"
 								/>
-								<button
-									type="button"
-									onClick={() => setShowPassword(!showPassword)}
-									className="text-muted-foreground hover:text-foreground absolute top-1/2 right-3 -translate-y-1/2 transition-colors"
-									aria-label={showPassword ? t("hidePassword") : t("showPassword")}
-								>
-									{showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-								</button>
+								<p className="text-muted-foreground text-xs">{t("totpHint")}</p>
 							</div>
-						</div>
+							<Button
+								type="submit"
+								className="h-9 w-full text-sm"
+								isLoading={isLoading || isVerifying2FA}
+								disabled={isLoading || isVerifying2FA}
+								data-testid="login-totp-submit"
+							>
+								{isLoading || isVerifying2FA ? t("totpVerifying") : t("totpVerify")}
+							</Button>
+							<Button
+								type="button"
+								variant="ghost"
+								className="h-8 w-full text-sm"
+								onClick={handleBackToPassword}
+								data-testid="login-totp-back"
+							>
+								{t("totpBack")}
+							</Button>
+						</form>
+					) : (
+						<form onSubmit={handleSubmit} className="space-y-5" data-testid="login-form">
+							{errorMessage && (
+								<div className="bg-destructive/10 text-destructive rounded-sm p-3 text-sm" data-testid="login-error">
+									{errorMessage}
+								</div>
+							)}
 
-						<Button type="submit" className="h-9 w-full text-sm" isLoading={isLoading} disabled={isLoading}>
-							{isLoading || isLoggingIn ? t("signingIn") : t("signIn")}
-						</Button>
-					</form>
+							<div className="space-y-2">
+								<Label htmlFor="username" className="text-sm font-medium">
+									{t("username")}
+								</Label>
+								<Input
+									id="username"
+									type="text"
+									placeholder={t("usernamePlaceholder")}
+									value={username}
+									onChange={(e) => setUsername(e.target.value)}
+									required
+									className="text-sm"
+									autoComplete="username"
+									data-testid="login-username"
+								/>
+							</div>
+
+							<div className="space-y-2">
+								<Label htmlFor="password" className="text-sm font-medium">
+									{t("password")}
+								</Label>
+								<div className="relative">
+									<Input
+										id="password"
+										type={showPassword ? "text" : "password"}
+										placeholder={t("passwordPlaceholder")}
+										value={password}
+										onChange={(e) => setPassword(e.target.value)}
+										required
+										className="pr-10 text-sm"
+										autoComplete="current-password"
+										data-testid="login-password"
+									/>
+									<button
+										type="button"
+										onClick={() => setShowPassword(!showPassword)}
+										className="text-muted-foreground hover:text-foreground absolute top-1/2 right-3 -translate-y-1/2 transition-colors"
+										aria-label={showPassword ? t("hidePassword") : t("showPassword")}
+									>
+										{showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+									</button>
+								</div>
+							</div>
+
+							<Button
+								type="submit"
+								className="h-9 w-full text-sm"
+								isLoading={isLoading || isLoggingIn}
+								disabled={isLoading || isLoggingIn}
+								data-testid="login-submit"
+							>
+								{isLoading || isLoggingIn ? t("signingIn") : t("signIn")}
+							</Button>
+						</form>
+					)}
 
 					{/* Footer icons — mirrors the main sidebar footer (home + GitHub + theme + language) */}
 					<div className="flex items-center justify-center gap-4 pt-4">

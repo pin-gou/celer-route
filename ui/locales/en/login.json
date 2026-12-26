@@ -10,5 +10,13 @@
 	"hidePassword": "Hide password",
 	"showPassword": "Show password",
 	"checkingAuth": "Checking authentication...",
-	"githubRepository": "GitHub Repository"
+	"githubRepository": "GitHub Repository",
+	"totpTitle": "Two-factor authentication",
+	"totpDescription": "Enter the 6-digit code from your authenticator app, or a one-time backup code.",
+	"totpCodeLabel": "Authentication code",
+	"totpCodePlaceholder": "6-digit code or backup code",
+	"totpHint": "Codes rotate every 30 seconds. Backup codes can be used once.",
+	"totpVerify": "Verify and sign in",
+	"totpVerifying": "Verifying...",
+	"totpBack": "Back to password sign-in"
 }

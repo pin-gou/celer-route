@@ -35,6 +35,7 @@ import {
 	Telescope,
 	Terminal,
 	TrendingDown,
+	UserCog,
 	Users,
 	Webhook,
 } from "lucide-react";
@@ -89,6 +90,22 @@ export function useNavItems() {
 
 	const { data: coreConfig } = useGetCoreConfigQuery({});
 	const isDbConnected = coreConfig?.is_db_connected ?? false;
+	// Role-based navigation hiding (experience only; backend RBAC is
+	// authoritative). When admin_access is absent (older payloads / tests)
+	// every permission check falls back to allowed so existing RBAC behavior
+	// is preserved.
+	const adminPermissions = coreConfig?.admin_access?.permissions;
+	const adminPermissionsKey = adminPermissions?.join(",") ?? "";
+	const hasDomain = (domain: string) => !adminPermissions || adminPermissions.includes(`${domain}:read`);
+	const canInfrastructure = hasDomain("infrastructure");
+	const canGovernance = hasDomain("governance");
+	const canUsers = hasDomain("users");
+	const canFinance = hasDomain("finance");
+	const canObservability = hasDomain("observability");
+	const canAlerting = hasDomain("alerting");
+	const canSecurity = hasDomain("security");
+	const canAudit = hasDomain("audit");
+	const canAdminUsers = hasDomain("admin-users");
 
 	const items: SidebarItem[] = useMemo(
 		() => [
@@ -111,21 +128,24 @@ export function useNavItems() {
 						url: "/workspace/providers",
 						icon: Boxes,
 						description: "Configure models",
-						hasAccess: hasModelProvidersAccess,
+						hasAccess: hasModelProvidersAccess && canInfrastructure,
+						roleHidden: !canInfrastructure,
 					},
 					{
 						title: t("nav.modelCatalog"),
 						url: "/workspace/model-catalog",
 						icon: LayoutGrid,
 						description: "Overview of providers, keys, and usage",
-						hasAccess: hasModelProvidersAccess,
+						hasAccess: hasModelProvidersAccess && canInfrastructure,
+						roleHidden: !canInfrastructure,
 					},
 					{
 						title: t("nav.agentSetup"),
 						url: "/workspace/agent-setup",
 						icon: Terminal,
 						description: "Connect an AI client",
-						hasAccess: hasModelProvidersAccess,
+						hasAccess: hasModelProvidersAccess && canInfrastructure,
+						roleHidden: !canInfrastructure,
 					},
 				],
 			},
@@ -141,14 +161,16 @@ export function useNavItems() {
 						url: "/workspace/routing-rules",
 						icon: Network,
 						description: "Intelligent routing rules",
-						hasAccess: hasRoutingRulesAccess,
+						hasAccess: hasRoutingRulesAccess && canInfrastructure,
+						roleHidden: !canInfrastructure,
 					},
 					{
 						title: t("nav.complexityRouter"),
 						url: "/workspace/complexity-router",
 						icon: GitCompareArrows,
 						description: "Complexity tier routing",
-						hasAccess: hasRoutingRulesAccess,
+						hasAccess: hasRoutingRulesAccess && canInfrastructure,
+						roleHidden: !canInfrastructure,
 					},
 				],
 			},
@@ -157,70 +179,80 @@ export function useNavItems() {
 				url: "/workspace/logs",
 				icon: Telescope,
 				description: "Request logs & monitoring",
-				hasAccess: hasLogsAccess,
+				hasAccess: hasLogsAccess && canObservability,
+				roleHidden: !canObservability,
 				subItems: [
 					{
 						title: t("nav.dashboard"),
 						url: "/workspace/dashboard",
 						icon: ChartColumnBig,
 						description: "Dashboard incl. team & member rankings",
-						hasAccess: hasDashboardAccess,
+						hasAccess: hasDashboardAccess && canObservability,
+						roleHidden: !canObservability,
 					},
 					{
 						title: t("nav.reports"),
 						url: "/workspace/reports",
 						icon: BarChart3,
 						description: "Cost reconciliation & price drift reports",
-						hasAccess: isDbConnected ? hasSettingsAccess : false,
+						hasAccess: isDbConnected ? hasSettingsAccess && canFinance : false,
+						roleHidden: !canFinance,
 						subItems: [
 							{
 								title: t("nav.reportsCost"),
 								url: "/workspace/reports/cost",
 								icon: Coins,
 								description: "Cost allocation by team / member / key / provider",
-								hasAccess: isDbConnected ? hasSettingsAccess : false,
+								hasAccess: isDbConnected ? hasSettingsAccess && canFinance : false,
+								roleHidden: !canFinance,
 							},
 							{
 								title: t("nav.reportsCacheSavings"),
 								url: "/workspace/reports/cache-savings",
 								icon: Database,
 								description: "Semantic cache hit savings",
-								hasAccess: isDbConnected ? hasSettingsAccess : false,
+								hasAccess: isDbConnected ? hasSettingsAccess && canFinance : false,
+								roleHidden: !canFinance,
 							},
 							{
 								title: t("nav.reportsBudgetForecast"),
 								url: "/workspace/reports/budget-forecast",
 								icon: TrendingDown,
 								description: "Budget exhaustion projections",
-								hasAccess: isDbConnected ? hasSettingsAccess : false,
+								hasAccess: isDbConnected ? hasSettingsAccess && canFinance : false,
+								roleHidden: !canFinance,
 							},
 							{
 								title: t("nav.reportsIdleKeys"),
 								url: "/workspace/reports/idle-keys",
 								icon: KeyRound,
 								description: "Idle virtual key report",
-								hasAccess: isDbConnected ? hasSettingsAccess : false,
+								hasAccess: isDbConnected ? hasSettingsAccess && canFinance : false,
+								roleHidden: !canFinance,
 							},
 							{
 								title: t("nav.reportsReconciliation"),
 								url: "/workspace/reports/reconciliation",
 								icon: ClipboardCheck,
 								description: "Billing reconciliation batches",
-								hasAccess: isDbConnected ? hasSettingsAccess : false,
+								hasAccess: isDbConnected ? hasSettingsAccess && canFinance : false,
+								roleHidden: !canFinance,
 							},
 							{
 								title: t("nav.reportsStandardPrices"),
 								url: "/workspace/reports/standard-prices",
 								icon: BarChart3,
 								description: "Standard price snapshots",
-								hasAccess: isDbConnected ? hasSettingsAccess : false,
+								hasAccess: isDbConnected ? hasSettingsAccess && canFinance : false,
+								roleHidden: !canFinance,
 							},
 							{
 								title: t("nav.reportsGatewayDelta"),
 								url: "/workspace/reports/gateway-delta",
 								icon: BarChart3,
 								description: "Gateway price drift delta",
-								hasAccess: isDbConnected ? hasSettingsAccess : false,
+								hasAccess: isDbConnected ? hasSettingsAccess && canFinance : false,
+								roleHidden: !canFinance,
 							},
 						],
 					},
@@ -229,14 +261,16 @@ export function useNavItems() {
 						url: "/workspace/logs",
 						icon: Logs,
 						description: "LLM request logs & monitoring",
-						hasAccess: hasLogsAccess,
+						hasAccess: hasLogsAccess && canObservability,
+						roleHidden: !canObservability,
 					},
 					{
 						title: t("nav.timeline"),
 						url: "/workspace/logs/timeline",
 						icon: History,
 						description: "Request timeline & Gantt chart",
-						hasAccess: hasLogsAccess,
+						hasAccess: hasLogsAccess && canObservability,
+						roleHidden: !canObservability,
 					},
 					{
 						title: t("nav.mcpLogs"),
@@ -266,7 +300,8 @@ export function useNavItems() {
 						url: "/workspace/plugins",
 						icon: Puzzle,
 						description: "Manage custom plugins",
-						hasAccess: hasPluginsAccess,
+						hasAccess: hasPluginsAccess && canInfrastructure,
+						roleHidden: !canInfrastructure,
 					},
 					{
 						title: t("nav.mcpGateway"),
@@ -385,49 +420,69 @@ export function useNavItems() {
 				url: "/workspace/governance/users",
 				icon: Users,
 				description: "Manage member accounts & invitations",
-				hasAccess: isDbConnected ? hasSettingsAccess : false,
+				hasAccess: isDbConnected ? hasSettingsAccess && canUsers : false,
+				roleHidden: !canUsers,
 			},
 			{
 				title: t("nav.teams"),
 				url: "/workspace/governance/teams",
 				icon: Building2,
 				description: "Manage teams, members & team policies",
-				hasAccess: isDbConnected ? hasSettingsAccess : false,
+				hasAccess: isDbConnected ? hasSettingsAccess && canGovernance : false,
+				roleHidden: !canGovernance,
 			},
 			{
 				title: t("nav.keyRequests"),
 				url: "/workspace/governance/key-requests",
 				icon: ClipboardList,
 				description: "Review member key requests",
-				hasAccess: isDbConnected ? hasSettingsAccess : false,
+				hasAccess: isDbConnected ? hasSettingsAccess && canGovernance : false,
+				roleHidden: !canGovernance,
 			},
 			{
 				title: t("nav.auditLogs"),
 				url: "/workspace/audit",
 				icon: ShieldCheck,
 				description: "Persistent security audit log center",
-				hasAccess: isDbConnected ? hasSettingsAccess : false,
+				hasAccess: isDbConnected ? hasSettingsAccess && canAudit : false,
+				roleHidden: !canAudit,
+			},
+			{
+				title: t("nav.adminUsers"),
+				url: "/workspace/admin-users",
+				icon: UserCog,
+				description: "Manage administrator accounts and roles",
+				hasAccess: isDbConnected && canAdminUsers,
+				roleHidden: !canAdminUsers,
+			},
+			{
+				title: t("nav.accountSecurity"),
+				url: "/workspace/sessions",
+				icon: KeyRound,
+				description: "Personal security, 2FA and active sessions",
+				hasAccess: true,
 			},
 			{
 				title: t("nav.alerting"),
 				url: "/workspace/alerting",
 				icon: BellRing,
 				description: "Alert rules & incident delivery",
-				hasAccess: isDbConnected ? hasSettingsAccess : false,
+				hasAccess: isDbConnected ? hasSettingsAccess && canAlerting : false,
+				roleHidden: !canAlerting,
 				subItems: [
 					{
 						title: t("nav.alertingRules"),
 						url: "/workspace/alerting",
 						icon: BellRing,
 						description: "Alert rules",
-						hasAccess: isDbConnected ? hasSettingsAccess : false,
+						hasAccess: isDbConnected ? hasSettingsAccess && canAlerting : false,
 					},
 					{
 						title: t("nav.alertingEvents"),
 						url: "/workspace/alerting/events",
 						icon: History,
 						description: "Alert event center",
-						hasAccess: isDbConnected ? hasSettingsAccess : false,
+						hasAccess: isDbConnected ? hasSettingsAccess && canAlerting : false,
 					},
 				],
 			},
@@ -436,56 +491,64 @@ export function useNavItems() {
 				url: "/workspace/reports",
 				icon: BarChart3,
 				description: "Cost reconciliation & price drift reports",
-				hasAccess: isDbConnected ? hasSettingsAccess : false,
+				hasAccess: isDbConnected ? hasSettingsAccess && canFinance : false,
+				roleHidden: !canFinance,
 				subItems: [
 					{
 						title: t("nav.reportsCost"),
 						url: "/workspace/reports/cost",
 						icon: Coins,
 						description: "Cost allocation by team / member / key / provider",
-						hasAccess: isDbConnected ? hasSettingsAccess : false,
+						hasAccess: isDbConnected ? hasSettingsAccess && canFinance : false,
+						roleHidden: !canFinance,
 					},
 					{
 						title: t("nav.reportsCacheSavings"),
 						url: "/workspace/reports/cache-savings",
 						icon: Database,
 						description: "Semantic cache hit savings",
-						hasAccess: isDbConnected ? hasSettingsAccess : false,
+						hasAccess: isDbConnected ? hasSettingsAccess && canFinance : false,
+						roleHidden: !canFinance,
 					},
 					{
 						title: t("nav.reportsBudgetForecast"),
 						url: "/workspace/reports/budget-forecast",
 						icon: TrendingDown,
 						description: "Budget exhaustion projections",
-						hasAccess: isDbConnected ? hasSettingsAccess : false,
+						hasAccess: isDbConnected ? hasSettingsAccess && canFinance : false,
+						roleHidden: !canFinance,
 					},
 					{
 						title: t("nav.reportsIdleKeys"),
 						url: "/workspace/reports/idle-keys",
 						icon: KeyRound,
 						description: "Idle virtual key report",
-						hasAccess: isDbConnected ? hasSettingsAccess : false,
+						hasAccess: isDbConnected ? hasSettingsAccess && canFinance : false,
+						roleHidden: !canFinance,
 					},
 					{
 						title: t("nav.reportsReconciliation"),
 						url: "/workspace/reports/reconciliation",
 						icon: ClipboardCheck,
 						description: "Billing reconciliation batches",
-						hasAccess: isDbConnected ? hasSettingsAccess : false,
+						hasAccess: isDbConnected ? hasSettingsAccess && canFinance : false,
+						roleHidden: !canFinance,
 					},
 					{
 						title: t("nav.reportsStandardPrices"),
 						url: "/workspace/reports/standard-prices",
 						icon: BarChart3,
 						description: "Standard price snapshots",
-						hasAccess: isDbConnected ? hasSettingsAccess : false,
+						hasAccess: isDbConnected ? hasSettingsAccess && canFinance : false,
+						roleHidden: !canFinance,
 					},
 					{
 						title: t("nav.reportsGatewayDelta"),
 						url: "/workspace/reports/gateway-delta",
 						icon: BarChart3,
 						description: "Gateway price drift delta",
-						hasAccess: isDbConnected ? hasSettingsAccess : false,
+						hasAccess: isDbConnected ? hasSettingsAccess && canFinance : false,
+						roleHidden: !canFinance,
 					},
 				],
 			},
@@ -502,7 +565,8 @@ export function useNavItems() {
 				url: "/workspace/config",
 				icon: Settings2Icon,
 				description: "celer-route settings",
-				hasAccess: hasSettingsAccess,
+				hasAccess: hasSettingsAccess && canSecurity,
+				roleHidden: !canSecurity,
 				subItems: [
 					// Access & security
 					{
@@ -583,6 +647,7 @@ export function useNavItems() {
 			hasSettingsAccess,
 			hasGovernanceAccess,
 			isDbConnected,
+			adminPermissionsKey,
 			t,
 		],
 	);
@@ -593,9 +658,9 @@ export function useNavItems() {
 	const accessibleItems: SidebarItem[] = useMemo(() => {
 		return items
 			.map((item) => {
-				if (item.hidden) return null;
+				if (item.hidden || item.roleHidden) return null;
 				if (item.subItems?.length) {
-					const subItems = item.subItems.filter((sub) => !sub.hidden);
+					const subItems = item.subItems.filter((sub) => !sub.hidden && !sub.roleHidden);
 					if (subItems.length === 0) return null;
 					return { ...item, subItems, hasAccess: item.hasAccess !== false };
 				}

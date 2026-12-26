@@ -38,4 +38,5 @@ export * from "./invitationsApi";
 export * from "./teamsApi";
 export * from "./teamModelPoliciesApi";
 export * from "./usersApi";
+export * from "./adminSecurityApi";
 export * from "./webhooksApi";

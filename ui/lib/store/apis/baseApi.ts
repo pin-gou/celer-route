@@ -251,6 +251,9 @@ export const baseApi = createApi({
 		"MemberTeamWorkspace",
 		"MemberNotifications",
 		"AdminNotifications",
+		"AdminSession",
+		"AdminUsers",
+		"AdminSessions",
 	],
 	endpoints: () => ({}),
 });

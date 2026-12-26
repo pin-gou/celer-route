@@ -79,6 +79,8 @@
 		"alertingRules": "Alert rules",
 		"alertingEvents": "Event center",
 		"auditLogs": "Audit logs",
+		"adminUsers": "Administrators",
+		"accountSecurity": "Security & sessions",
 		"notificationChannels": "Notification Channels"
 	},
 	"action": {

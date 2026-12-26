@@ -3,10 +3,16 @@ import { baseApi, clearAuthStorage } from "./baseApi";
 export interface LoginRequest {
 	username: string;
 	password: string;
+	totp_code?: string;
 }
 
 export interface LoginResponse {
 	message: string;
+	role?: string;
+	legacy?: boolean;
+	user?: import("./adminSecurityApi").AdminAccount;
+	totp_required?: boolean;
+	challenge_token?: string;
 }
 
 export interface IsAuthEnabledResponse {

@@ -776,11 +776,24 @@ export interface StorageEncryptionStatus {
 	plaintext_rows_by_table?: Record<string, number>;
 }
 
+export interface AdminAccess {
+	role: string;
+	permissions: string[];
+	legacy_admin: boolean;
+	auth_bypassed: boolean;
+	username: string;
+	user_id: string;
+	display_name?: string;
+	totp_enabled: boolean;
+	totp_available: boolean;
+}
+
 export interface BifrostConfig {
 	client_config: CoreConfig;
 	framework_config: FrameworkConfig;
 	auth_config?: AuthConfig;
 	storage_encryption?: StorageEncryptionStatus;
+	admin_access?: AdminAccess;
 	/** Present only while no admin account exists yet. True when the operator
 	 *  configured a bootstrap setup_token (config.json / BIFROST_SETUP_TOKEN) that
 	 *  the first PUT /api/config must include; false means the HTTP path cannot

@@ -79,6 +79,8 @@
 		"alertingRules": "告警规则",
 		"alertingEvents": "事件中心",
 		"auditLogs": "审计日志",
+		"adminUsers": "管理员账号",
+		"accountSecurity": "安全与会话",
 		"notificationChannels": "通知通道"
 	},
 	"action": {
