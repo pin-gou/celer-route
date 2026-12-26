@@ -66,6 +66,20 @@ type AlertEventDeliveryResult struct {
 	LastAttemptAt time.Time `json:"last_attempt_at"`
 }
 
+// AlertEventExternalDelivery is the admin-only safe projection of an
+// external SMTP/Slack delivery row linked to an alert event. It omits the
+// rendered body and never contains credentials or URLs.
+type AlertEventExternalDelivery struct {
+	ID        string     `json:"id"`
+	Channel   string     `json:"channel"`
+	Recipient string     `json:"recipient,omitempty"`
+	Status    string     `json:"status"`
+	Attempts  int        `json:"attempts"`
+	LastError string     `json:"last_error,omitempty"`
+	SentAt    *time.Time `json:"sent_at,omitempty"`
+	UpdatedAt time.Time  `json:"updated_at"`
+}
+
 type TableAlertEvent struct {
 	ID                   string     `gorm:"primaryKey;type:varchar(36)" json:"id"`
 	RuleID               string     `gorm:"type:varchar(36);not null;index:idx_alert_events_rule" json:"rule_id"`
@@ -91,13 +105,14 @@ type TableAlertEvent struct {
 	// (missing rule = orphan), scope_name resolves the scope target's display
 	// name when the backing table is available, and delivery_results/
 	// delivery_summary join webhook_deliveries by async_job_id=event.id.
-	RuleName        string                     `gorm:"-" json:"rule_name,omitempty"`
-	RuleDeleted     bool                       `gorm:"-" json:"rule_deleted,omitempty"`
-	Metric          string                     `gorm:"-" json:"metric,omitempty"`
-	ScopeName       string                     `gorm:"-" json:"scope_name,omitempty"`
-	Channels        []AlertEventChannelSummary `gorm:"-" json:"channels,omitempty"`
-	DeliveryResults []AlertEventDeliveryResult `gorm:"-" json:"delivery_results,omitempty"`
-	DeliverySummary string                     `gorm:"-" json:"delivery_summary,omitempty"`
+	RuleName           string                       `gorm:"-" json:"rule_name,omitempty"`
+	RuleDeleted        bool                         `gorm:"-" json:"rule_deleted,omitempty"`
+	Metric             string                       `gorm:"-" json:"metric,omitempty"`
+	ScopeName          string                       `gorm:"-" json:"scope_name,omitempty"`
+	Channels           []AlertEventChannelSummary   `gorm:"-" json:"channels,omitempty"`
+	DeliveryResults    []AlertEventDeliveryResult   `gorm:"-" json:"delivery_results,omitempty"`
+	DeliverySummary    string                       `gorm:"-" json:"delivery_summary,omitempty"`
+	ExternalDeliveries []AlertEventExternalDelivery `gorm:"-" json:"external_deliveries,omitempty"`
 }
 
 // TableName sets the backing table.

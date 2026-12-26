@@ -521,6 +521,14 @@ export function useNavItems() {
 						hasAccess: hasSettingsAccess,
 						group: 0,
 					},
+					{
+						title: t("nav.notificationChannels"),
+						url: "/workspace/config/notifications",
+						icon: BellRing,
+						description: "SMTP and Slack notification channels",
+						hasAccess: hasSettingsAccess,
+						group: 0,
+					},
 					// Runtime
 					{
 						title: t("nav.logsSettings"),

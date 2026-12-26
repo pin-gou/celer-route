@@ -25,6 +25,7 @@ export default {
         'features/team-billing',
         'features/team-alerts',
         'features/notifications',
+        'features/notification-channels',
         'features/member-troubleshooting',
       ],
     },

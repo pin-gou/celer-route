@@ -232,6 +232,8 @@ export const baseApi = createApi({
 		"CircuitBreakerPolicies",
 		"CircuitBreakerState",
 		"AlertChannels",
+		"NotificationChannels",
+		"NotificationDeliveries",
 		"AlertRules",
 		"AlertHistory",
 		"WebhookEndpoints",

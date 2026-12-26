@@ -2804,6 +2804,26 @@ func (m *MockConfigStore) DeleteNotificationsBefore(ctx context.Context, before 
 	return 0, nil
 }
 
+// External notification delivery stubs (P4b2).
+func (m *MockConfigStore) CreateExternalNotificationDelivery(ctx context.Context, delivery *tables.TableExternalNotificationDelivery) error {
+	return nil
+}
+func (m *MockConfigStore) UpdateExternalNotificationDelivery(ctx context.Context, delivery *tables.TableExternalNotificationDelivery) error {
+	return nil
+}
+func (m *MockConfigStore) GetExternalNotificationDeliveryByID(ctx context.Context, id string) (*tables.TableExternalNotificationDelivery, error) {
+	return nil, nil
+}
+func (m *MockConfigStore) ListDueExternalNotificationDeliveries(ctx context.Context, now time.Time, limit int) ([]tables.TableExternalNotificationDelivery, error) {
+	return nil, nil
+}
+func (m *MockConfigStore) ListExternalNotificationDeliveries(ctx context.Context, params configstore.ExternalNotificationDeliveriesQueryParams) ([]tables.TableExternalNotificationDelivery, int64, error) {
+	return nil, 0, nil
+}
+func (m *MockConfigStore) ListExternalNotificationDeliveriesByEventIDs(ctx context.Context, eventIDs []string) (map[string][]tables.TableExternalNotificationDelivery, error) {
+	return map[string][]tables.TableExternalNotificationDelivery{}, nil
+}
+
 // Helper functions for tests
 
 // createTempDir creates a temporary directory for test files

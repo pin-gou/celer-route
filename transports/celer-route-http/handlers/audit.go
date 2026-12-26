@@ -106,6 +106,7 @@ var auditAllowedFields = map[string]struct{}{
 	"reason":                  {},
 	"outcome":                 {},
 	"status_code":             {},
+	"channel":                 {},
 }
 
 func truncateAuditString(v string, max int) string {

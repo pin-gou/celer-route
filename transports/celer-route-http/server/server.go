@@ -26,6 +26,7 @@ import (
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/pin-gou/celer-route/framework/encrypt"
+	"github.com/pin-gou/celer-route/framework/extnotify"
 	"github.com/pin-gou/celer-route/framework/logstore"
 	"github.com/pin-gou/celer-route/framework/modelcatalog"
 	"github.com/pin-gou/celer-route/framework/modelcatalog/live"
@@ -280,6 +281,9 @@ type BifrostHTTPServer struct {
 	// alertMetricJobOnce guards the one-time registration + periodic ticker
 	// for the background spend_rate / error_rate alert metric job.
 	alertMetricJobOnce sync.Once
+	// externalNotificationJobOnce guards the one-time registration + periodic
+	// ticker for the opt-in external notification delivery drain job.
+	externalNotificationJobOnce sync.Once
 
 	// Background live model catalog refresher. Guarded because the framework
 	// config handler can restart it from a request goroutine while the boot
@@ -2792,6 +2796,41 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 	// Admin in-app notifications (P2b): admin middleware only, audience='admin'.
 	adminNotificationsHandler := handlers.NewNotificationsHandler(s.Config.ConfigStore)
 	adminNotificationsHandler.RegisterAdminRoutes(s.Router, middlewares...)
+
+	// External notification channels (P4b2): SMTP/Slack are opt-in and
+	// default disabled. The service never performs network I/O on the request
+	// path; queued deliveries are drained by a partitioned sidekiq job.
+	extNotifyService := extnotify.NewService(s.Config.ConfigStore, s.Config.Notifications, logger)
+	if extNotifyService.Config().Enabled() && s.SidekiqRunner != nil && s.Config.ConfigStore != nil {
+		extNotifyService.SetEnqueuer(s.SidekiqRunner)
+		s.externalNotificationJobOnce.Do(func() {
+			extJob := jobs.NewExternalNotificationDeliveryJob(extNotifyService, logger)
+			s.SidekiqRunner.Register(extJob.Kind(), extJob.Handle)
+			tickerCtx := ctx
+			if tickerCtx == nil {
+				tickerCtx = context.Background()
+			}
+			go func() {
+				defer recoverServerGoroutinePanic("external-notification-delivery")
+				ticker := time.NewTicker(jobs.ExternalNotificationDeliveryInterval)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-tickerCtx.Done():
+						return
+					case <-ticker.C:
+						if _, err := jobs.EnqueueExternalNotificationDeliveryNow(tickerCtx, s.SidekiqRunner); err != nil {
+							if logger != nil {
+								logger.Warn("failed to enqueue periodic external notification delivery job: %v", err)
+							}
+						}
+					}
+				}
+			}()
+		})
+	}
+	notificationChannelsHandler := handlers.NewNotificationChannelsHandler(s.Config.ConfigStore, extNotifyService)
+	notificationChannelsHandler.RegisterRoutes(s.Router, middlewares...)
 	if promptsHandler != nil {
 		promptsHandler.RegisterRoutes(s.Router, middlewares...)
 	}
@@ -2818,6 +2857,9 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 			// both without any extra plumbing. Without this seam a freshly
 			// created rule wouldn't fire until the cache TTL elapsed.
 			evaluator := governance.NewAlertEvaluator(s.Config.ConfigStore, logger, s.WebhookDispatcher)
+			if extNotifyService.Config().Enabled() {
+				evaluator.SetExternalNotifier(extNotifyService)
+			}
 			gp.SetAlertEvaluator(evaluator)
 			alertingHandler.SetRulesCache(evaluator.Rules())
 			// Phase 7: background spend_rate / error_rate evaluation. The

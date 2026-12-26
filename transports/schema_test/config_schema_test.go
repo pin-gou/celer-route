@@ -1813,3 +1813,56 @@ func TestSchemaProviderCooldownPolicy(t *testing.T) {
 		}
 	})
 }
+
+func TestSchemaExternalNotificationChannels(t *testing.T) {
+	compiled := compileSchema(t)
+
+	valid := []struct {
+		name string
+		cfg  string
+	}{
+		{
+			name: "absent notifications defaults to disabled",
+			cfg:  `{}`,
+		},
+		{
+			name: "disabled channels with empty fields",
+			cfg:  `{"notifications":{"smtp":{"enabled":false},"slack":{"enabled":false}}}`,
+		},
+		{
+			name: "smtp enabled with env secret reference",
+			cfg:  `{"notifications":{"smtp":{"enabled":true,"host":"smtp.example.com","port":587,"username":"bot","password":"env.SMTP_PASSWORD","from":"alerts@example.com","reply_to":"ops@example.com","tls_mode":"starttls","admin_recipients":["admin@example.com"]},"delivery":{"max_attempts":3,"retry_backoff_initial_seconds":30,"retry_backoff_max_seconds":300,"attempt_timeout_seconds":10}}}`,
+		},
+		{
+			name: "slack enabled with secret object",
+			cfg:  `{"notifications":{"slack":{"enabled":true,"webhook_url":{"ref":"env.SLACK_WEBHOOK_URL","type":"env"},"channel":"#alerts","username":"celer-route"}}}`,
+		},
+	}
+	for _, tc := range valid {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateConfig(t, compiled, tc.cfg); err != nil {
+				t.Fatalf("config should be valid: %v", err)
+			}
+		})
+	}
+
+	invalid := []struct {
+		name string
+		cfg  string
+	}{
+		{name: "unknown notifications field", cfg: `{"notifications":{"pager":{"enabled":true}}}`},
+		{name: "unknown smtp field (no insecure skip)", cfg: `{"notifications":{"smtp":{"enabled":false,"insecure_skip_verify":true}}}`},
+		{name: "invalid tls mode", cfg: `{"notifications":{"smtp":{"enabled":false,"tls_mode":"none"}}}`},
+		{name: "invalid smtp port", cfg: `{"notifications":{"smtp":{"enabled":false,"port":0}}}`},
+		{name: "unknown slack field (no allow_private_network)", cfg: `{"notifications":{"slack":{"enabled":false,"allow_private_network":true}}}`},
+		{name: "secret object unknown field", cfg: `{"notifications":{"slack":{"enabled":false,"webhook_url":{"value":"x","extra":1}}}}`},
+		{name: "attempt timeout over max", cfg: `{"notifications":{"delivery":{"attempt_timeout_seconds":121}}}`},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateConfig(t, compiled, tc.cfg); err == nil {
+				t.Fatalf("config should be invalid: %s", tc.cfg)
+			}
+		})
+	}
+}

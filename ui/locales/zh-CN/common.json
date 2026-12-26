@@ -78,7 +78,8 @@
 		"keyRequests": "成员申请",
 		"alertingRules": "告警规则",
 		"alertingEvents": "事件中心",
-		"auditLogs": "审计日志"
+		"auditLogs": "审计日志",
+		"notificationChannels": "通知通道"
 	},
 	"action": {
 		"save": "保存",

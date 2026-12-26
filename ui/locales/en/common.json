@@ -78,7 +78,8 @@
 		"keyRequests": "Key Requests",
 		"alertingRules": "Alert rules",
 		"alertingEvents": "Event center",
-		"auditLogs": "Audit logs"
+		"auditLogs": "Audit logs",
+		"notificationChannels": "Notification Channels"
 	},
 	"action": {
 		"save": "Save",

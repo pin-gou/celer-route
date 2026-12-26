@@ -495,6 +495,7 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"add_team_member_quotas_table"}, run: migrationAddTeamMemberQuotasTable},
 	{IDs: []string{"add_notifications_table"}, run: migrationAddNotificationsTable},
 	{IDs: []string{"add_alert_event_operational_columns"}, run: migrationAddAlertEventOperationalColumns},
+	{IDs: []string{"add_external_notification_deliveries_table"}, run: migrationAddExternalNotificationDeliveriesTable},
 }
 
 // quoteSQLiteIdentifier quotes a SQLite identifier, escaping any double quotes.
@@ -13058,4 +13059,58 @@ func migrationAddVirtualKeyLastUsedAtColumn(ctx context.Context, db *gorm.DB, lo
 		return fmt.Errorf("error while running add_virtual_key_last_used_at_column migration: %s", err.Error())
 	}
 	return nil
+}
+
+// migrationAddExternalNotificationDeliveriesTable creates the P4b2 external
+// notification delivery queue/history table. Idempotent (HasTable/HasIndex)
+// and rollback-safe; no existing table or column is touched.
+func migrationAddExternalNotificationDeliveriesTable(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_external_notification_deliveries_table"
+	logger.Info("[configstore] starting migration %s", migrationName)
+	defer logger.Info("[configstore] finished migration %s", migrationName)
+	m := migrator.New(db, migrator.DefaultOptions, []*migrator.Migration{externalNotificationDeliveriesTableMigration(ctx, logger)})
+	if err := m.Migrate(); err != nil {
+		return fmt.Errorf("error while running %s migration: %s", migrationName, err.Error())
+	}
+	return nil
+}
+
+func externalNotificationDeliveriesTableMigration(ctx context.Context, logger schemas.Logger) *migrator.Migration {
+	migrationName := "add_external_notification_deliveries_table"
+	return &migrator.Migration{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			mg := tx.Migrator()
+			if !mg.HasTable(&tables.TableExternalNotificationDelivery{}) {
+				if err := mg.CreateTable(&tables.TableExternalNotificationDelivery{}); err != nil {
+					return fmt.Errorf("create external_notification_deliveries: %w", err)
+				}
+			}
+			for _, idx := range []string{
+				"idx_ext_notif_deliveries_channel_created",
+				"idx_ext_notif_deliveries_event_created",
+				"idx_ext_notif_deliveries_event_id",
+				"idx_ext_notif_deliveries_status_retry",
+			} {
+				if mg.HasIndex(&tables.TableExternalNotificationDelivery{}, idx) {
+					continue
+				}
+				if err := mg.CreateIndex(&tables.TableExternalNotificationDelivery{}, idx); err != nil {
+					return fmt.Errorf("create index %s: %w", idx, err)
+				}
+			}
+			return nil
+		},
+		Rollback: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			mg := tx.Migrator()
+			if mg.HasTable(&tables.TableExternalNotificationDelivery{}) {
+				if err := mg.DropTable(&tables.TableExternalNotificationDelivery{}); err != nil {
+					return fmt.Errorf("drop external_notification_deliveries: %w", err)
+				}
+			}
+			return nil
+		},
+	}
 }

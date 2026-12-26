@@ -260,5 +260,13 @@
 	"testStatus_not_subscribed": "未订阅对应事件",
 	"testStatus_endpoint_not_found": "未找到端点",
 	"cooldownMinutes": "{{count}} 分钟",
-	"timezoneNote": "时间戳以 UTC 存储，按您所在时区显示。"
+	"timezoneNote": "时间戳以 UTC 存储，按您所在时区显示。",
+	"eventDetail_externalDeliveries": "外部通知（SMTP / Slack）",
+	"eventDetail_externalDeliveriesNote": "与该告警事件关联的 SMTP/Slack 脱敏投递记录。外部通道默认关闭，需显式启用。",
+	"eventDetail_externalDeliveriesEmpty": "该事件暂无外部通知投递记录。",
+	"externalDeliveryStatus_queued": "排队中",
+	"externalDeliveryStatus_sent": "已发送",
+	"externalDeliveryStatus_failed": "失败",
+	"externalDeliveryStatus_disabled": "已关闭",
+	"externalDeliveryAttempts": "尝试次数：{{count}}"
 }

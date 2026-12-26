@@ -7,7 +7,8 @@ sidebar_position: 7
 # 告警运营化与团队告警中心
 
 本节覆盖 P4b1：在既有管理员告警闭环（规则 / 事件 / webhook 投递 / 预算投影）之上补充
-运营字段与团队工作台告警中心。**不包含** SMTP / Slack / 邮件外部通道、外部 usage API 对账、
+运营字段与团队工作台告警中心。告警事件的可选 SMTP / Slack 外部通道见
+[外部通知通道](./notification-channels)（默认关闭）；**不包含** 外部 usage API 对账、
 多管理员 RBAC 或通知/告警留存清理。
 
 ## 数据模型与迁移
@@ -85,5 +86,6 @@ sidebar_position: 7
 
 ## 边界
 
-- 不做 SMTP / Slack / 邮件外部通道（P4b2）；不做外部 usage API 对账（P4c）；不做多管理员 RBAC（P5）；
+- 告警事件可选 SMTP / Slack 外部通道已按安全边界提供（默认关闭，见
+  [外部通知通道](./notification-channels)）；不做外部 usage API 对账（P4c）；不做多管理员 RBAC（P5）；
   不新增通知/告警留存清理；不提供告警事件自动重投；无新增配置项/环境变量/后台 ticker；未修改 `core/`。

@@ -456,6 +456,36 @@ func (s *RDBConfigStore) enrichAlertEvents(ctx context.Context, events []tables.
 
 	scopeNames := resolveAlertScopeNames(db, events)
 
+	// Best-effort external notification delivery enrichment. The table is
+	// additive (P4b2); a missing/unreadable table must never break event lists.
+	externalByEvent := make(map[string][]tables.AlertEventExternalDelivery)
+	if len(eventIDs) > 0 {
+		var extRows []tables.TableExternalNotificationDelivery
+		if err := db.Model(&tables.TableExternalNotificationDelivery{}).
+			Where("event_id IN ?", eventIDs).
+			Order("created_at ASC").
+			Order("id ASC").
+			Find(&extRows).Error; err == nil {
+			for i := range extRows {
+				row := extRows[i]
+				if row.EventID == nil {
+					continue
+				}
+				key := *row.EventID
+				externalByEvent[key] = append(externalByEvent[key], tables.AlertEventExternalDelivery{
+					ID:        row.ID,
+					Channel:   row.Channel,
+					Recipient: row.Recipient,
+					Status:    row.Status,
+					Attempts:  row.Attempts,
+					LastError: row.LastError,
+					SentAt:    row.SentAt,
+					UpdatedAt: row.UpdatedAt,
+				})
+			}
+		}
+	}
+
 	for i := range events {
 		ev := &events[i]
 		if rule, ok := rulesByID[ev.RuleID]; ok {
@@ -484,6 +514,11 @@ func (s *RDBConfigStore) enrichAlertEvents(ctx context.Context, events []tables.
 
 		if ev.ScopeID != "" {
 			ev.ScopeName = scopeNames[ev.ScopeType+"\x00"+ev.ScopeID]
+		}
+		if ext, ok := externalByEvent[ev.ID]; ok && len(ext) > 0 {
+			ev.ExternalDeliveries = ext
+		} else {
+			ev.ExternalDeliveries = nil
 		}
 
 		records := deliveriesByEvent[ev.ID]

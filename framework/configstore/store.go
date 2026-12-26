@@ -802,6 +802,15 @@ type ConfigStore interface {
 	DeleteNotificationsByTeamBefore(ctx context.Context, teamID string, before time.Time) (int64, error)
 	DeleteNotificationsBefore(ctx context.Context, before time.Time) (int64, error)
 
+	// External notification deliveries (P4b2): durable queue/history for
+	// opt-in SMTP/Slack alert channels. Rows never store credentials or URLs.
+	CreateExternalNotificationDelivery(ctx context.Context, delivery *tables.TableExternalNotificationDelivery) error
+	UpdateExternalNotificationDelivery(ctx context.Context, delivery *tables.TableExternalNotificationDelivery) error
+	GetExternalNotificationDeliveryByID(ctx context.Context, id string) (*tables.TableExternalNotificationDelivery, error)
+	ListDueExternalNotificationDeliveries(ctx context.Context, now time.Time, limit int) ([]tables.TableExternalNotificationDelivery, error)
+	ListExternalNotificationDeliveries(ctx context.Context, params ExternalNotificationDeliveriesQueryParams) ([]tables.TableExternalNotificationDelivery, int64, error)
+	ListExternalNotificationDeliveriesByEventIDs(ctx context.Context, eventIDs []string) (map[string][]tables.TableExternalNotificationDelivery, error)
+
 	// Model parameters
 	GetModelParameters(ctx context.Context) ([]tables.TableModelParameters, error)
 	GetModelParametersByModel(ctx context.Context, model string) (*tables.TableModelParameters, error)

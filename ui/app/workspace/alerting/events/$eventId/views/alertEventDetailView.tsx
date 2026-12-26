@@ -312,6 +312,47 @@ export default function AlertEventDetailView() {
 						<p className="text-muted-foreground">{t("eventDetail_channels")}</p>
 						<EventDeliveryResults event={event} t={t} testIdPrefix="alert-event-detail" />
 					</div>
+					<div className="space-y-1 border-t pt-3 text-xs" data-testid="alert-event-detail-external-deliveries">
+						<p className="text-muted-foreground">{t("eventDetail_externalDeliveries")}</p>
+						<p className="text-muted-foreground">{t("eventDetail_externalDeliveriesNote")}</p>
+						{(event.external_deliveries ?? []).length === 0 ? (
+							<p className="text-muted-foreground" data-testid="alert-event-detail-external-deliveries-empty">
+								{t("eventDetail_externalDeliveriesEmpty")}
+							</p>
+						) : (
+							<div className="space-y-2">
+								{(event.external_deliveries ?? []).map((delivery) => (
+									<div
+										key={delivery.id}
+										className="flex flex-col gap-0.5"
+										data-testid={`alert-event-detail-external-delivery-${delivery.id}`}
+									>
+										<div className="flex flex-wrap items-center gap-1">
+											<span className="font-medium uppercase">{delivery.channel}</span>
+											{delivery.recipient && <span className="text-muted-foreground">{delivery.recipient}</span>}
+											<Badge
+												variant={
+													delivery.status === "sent"
+														? "default"
+														: delivery.status === "failed"
+															? "destructive"
+															: delivery.status === "queued"
+																? "secondary"
+																: "outline"
+												}
+											>
+												{["queued", "sent", "failed", "disabled"].includes(delivery.status)
+													? t(`externalDeliveryStatus_${delivery.status}`)
+													: delivery.status}
+											</Badge>
+											<span className="text-muted-foreground">{t("externalDeliveryAttempts", { count: delivery.attempts })}</span>
+										</div>
+										{delivery.last_error && <span className="text-destructive break-words">{delivery.last_error}</span>}
+									</div>
+								))}
+							</div>
+						)}
+					</div>
 				</CardContent>
 			</Card>
 		</div>

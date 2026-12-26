@@ -1457,6 +1457,184 @@
         "additionalProperties": false
       }
     },
+    "notifications": {
+      "type": "object",
+      "description": "Opt-in external notification channels (SMTP email and Slack incoming webhook). Every channel defaults to disabled (enabled=false): when disabled or absent the gateway writes no delivery rows and makes no network calls (identical to prior behavior). This section is read from config.json only (not persisted/editable through the API): credentials are SecretVar references (literal or \"env.VAR\" / \"vault.path\") and are never returned by GET /api/config, status APIs, audit logs, or error messages. No new environment variable is required by default.",
+      "properties": {
+        "smtp": {
+          "type": "object",
+          "description": "SMTP email channel for alert notifications. Default disabled. When enabled, host/port/from are required and TLS certificate verification is mandatory: tls_mode defaults to starttls (requires server STARTTLS) and implicit TLS is supported; there is intentionally no insecure_skip_verify option. Loopback/private/CGNAT/link-local/metadata SMTP hosts are blocked by the strict SSRF dialer; internal relays require an operator-reviewed proxy/allowlist design. Email templates sanitize rule/team names against header injection and never include credentials, tokens, VKs or request payloads; links are internal relative paths only.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Enable SMTP delivery. Default false; disabled allows the remaining fields to be empty and guarantees zero network requests. Enabling an invalid config fails startup loudly without echoing credentials."
+            },
+            "host": {
+              "type": "string",
+              "description": "SMTP server hostname or public IP (bare host, no scheme/path/port). Loopback, private, CGNAT, link-local and metadata targets are rejected."
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535,
+              "description": "SMTP port (e.g. 587 for STARTTLS, 465 for implicit TLS). Required when enabled."
+            },
+            "username": {
+              "type": "string",
+              "description": "Optional SMTP AUTH username. When set, password must be provided and resolve when enabled."
+            },
+            "password": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "value": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "plain_text",
+                        "env",
+                        "vault"
+                      ]
+                    },
+                    "env_var": {
+                      "type": "string"
+                    },
+                    "from_env": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ],
+              "description": "SMTP password as a SecretVar (literal or \"env.VAR\" / \"vault.path\" reference). Never echoed by API/UI/status/logs/audit/errors."
+            },
+            "from": {
+              "type": "string",
+              "description": "Sender email address (bare address). Required when enabled; validated format."
+            },
+            "reply_to": {
+              "type": "string",
+              "description": "Optional Reply-To bare email address."
+            },
+            "tls_mode": {
+              "type": "string",
+              "enum": [
+                "starttls",
+                "implicit"
+              ],
+              "default": "starttls",
+              "description": "TLS policy: starttls (default, mandatory STARTTLS upgrade) or implicit (TLS from connect, e.g. port 465). Certificate and hostname verification are always on; there is no insecure_skip_verify option."
+            },
+            "admin_recipients": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Optional administrator alert recipient email addresses. Each must be a valid bare address and is deduplicated with active team owner/admin user emails for team-scoped alerts."
+            }
+          },
+          "additionalProperties": false
+        },
+        "slack": {
+          "type": "object",
+          "description": "Slack incoming-webhook channel for alert notifications. Default disabled. Only incoming webhooks are supported (no bot token) to minimize permissions. The webhook URL is a SecretVar (contains a bearer-like token) and is never echoed in APIs/UI/logs/audit/errors. Outbound requests require https and use the strict SSRF-safe dialer: loopback/private/CGNAT/link-local/metadata targets are blocked with no allow_private_network override, redirects are refused, and message bodies contain only safe alert summaries and internal relative links.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Enable Slack delivery. Default false; disabled guarantees zero network requests and no delivery rows. Enabling requires a valid https public webhook_url that resolves."
+            },
+            "webhook_url": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "value": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "plain_text",
+                        "env",
+                        "vault"
+                      ]
+                    },
+                    "env_var": {
+                      "type": "string"
+                    },
+                    "from_env": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ],
+              "description": "Slack incoming webhook URL as a SecretVar (literal or \"env.VAR\" / \"vault.path\" reference). Must be https and resolve to a public address when enabled; never logged or returned."
+            },
+            "channel": {
+              "type": "string",
+              "description": "Optional Slack channel override included in the incoming webhook payload (non-secret recipient label)."
+            },
+            "username": {
+              "type": "string",
+              "description": "Optional Slack username prefix included in the incoming webhook payload."
+            }
+          },
+          "additionalProperties": false
+        },
+        "delivery": {
+          "type": "object",
+          "description": "Bounded asynchronous delivery policy shared by both channels. Deliveries run in a sidekiq job (never on the request hot path) with exponential retry backoff and sanitized failure history.",
+          "properties": {
+            "max_attempts": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10,
+              "default": 3,
+              "description": "Total delivery attempts before a row is marked failed (default 3). Retries use exponential backoff."
+            },
+            "retry_backoff_initial_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 30,
+              "description": "Delay before the first retry in seconds; doubles per retry (default 30)."
+            },
+            "retry_backoff_max_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 300,
+              "description": "Cap on retry backoff in seconds (default 300)."
+            },
+            "attempt_timeout_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 120,
+              "default": 10,
+              "description": "End-to-end timeout for one delivery attempt in seconds (default 10)."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "mcp": {
       "type": "object",
       "description": "Model Context Protocol configuration",

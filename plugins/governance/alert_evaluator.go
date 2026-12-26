@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/pin-gou/celer-route/core/schemas"
 	configstoreTables "github.com/pin-gou/celer-route/framework/configstore/tables"
+	"github.com/pin-gou/celer-route/framework/extnotify"
 	"github.com/pin-gou/celer-route/framework/webhooks"
 )
 
@@ -28,11 +29,12 @@ import (
 // rules is the in-process TTL cache in front of ListAlertRulesForScope —
 // see alertrulecache.go for the rationale (G6/C-4).
 type AlertEvaluator struct {
-	store      AlertEvaluatorStore
-	rules      *AlertRuleCache
-	logger     schemas.Logger
-	dispatcher *webhooks.Dispatcher
-	now        func() time.Time
+	store            AlertEvaluatorStore
+	rules            *AlertRuleCache
+	logger           schemas.Logger
+	dispatcher       *webhooks.Dispatcher
+	externalNotifier AlertExternalNotifier
+	now              func() time.Time
 
 	// Hard-threshold (402) notifications have no alert rule to borrow a
 	// cooldown from, so they use an in-process TTL map keyed by
@@ -92,6 +94,22 @@ type AlertEvaluatorStore interface {
 	// ListEnabledAlertRulesByMetric enumerates enabled rules for one metric
 	// across all scopes for background evaluators such as error_rate.
 	ListEnabledAlertRulesByMetric(ctx context.Context, metric string) ([]configstoreTables.TableAlertRule, error)
+}
+
+// AlertExternalNotifier receives firing alert events for opt-in external
+// channel fanout (SMTP/Slack). It must be asynchronous/non-network on the
+// request path; extnotify.Service implements it by queuing durable rows and
+// scheduling a sidekiq drain job.
+type AlertExternalNotifier interface {
+	FanoutAlert(ctx context.Context, input extnotify.AlertEventInput)
+}
+
+// SetExternalNotifier wires the external notification service. Nil disables
+// external fanout (default: no SMTP/Slack config).
+func (e *AlertEvaluator) SetExternalNotifier(n AlertExternalNotifier) {
+	if e != nil {
+		e.externalNotifier = n
+	}
 }
 
 // NewAlertEvaluator builds a stopped evaluator. dispatcher may be nil when
@@ -383,6 +401,7 @@ func (e *AlertEvaluator) fireAndEnqueue(
 		return
 	}
 	e.persistAdminNotification(ctx, rule, event)
+	e.fanoutExternal(ctx, rule, event)
 	if e.dispatcher == nil || len(rule.Channels) == 0 {
 		return
 	}
@@ -403,6 +422,41 @@ func (e *AlertEvaluator) fireAndEnqueue(
 			e.logger.Warn("alert: mark event %s delivery as failed failed: %v", event.ID, err)
 		}
 	}
+}
+
+// fanoutExternal queues opt-in SMTP/Slack deliveries for a firing alert. It is
+// independent from the existing webhook channel path (rules without webhook
+// channels still fan out) and is best-effort: panics/failures never affect
+// alert persistence or the request path. Silenced firings never reach here
+// (fireAndEnqueue returns early above).
+func (e *AlertEvaluator) fanoutExternal(ctx context.Context, rule *configstoreTables.TableAlertRule, event *configstoreTables.TableAlertEvent) {
+	if e == nil || e.externalNotifier == nil || rule == nil || event == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil && e.logger != nil {
+			e.logger.Warn("alert: external notification fanout for event %s panicked: %v", event.ID, r)
+		}
+	}()
+	severity := strings.TrimSpace(event.Severity)
+	if severity == "" {
+		severity = rule.EffectiveSeverity()
+	}
+	input := extnotify.AlertEventInput{
+		EventID:       event.ID,
+		EventType:     event.Event,
+		RuleID:        rule.ID,
+		RuleName:      rule.Name,
+		ScopeType:     event.ScopeType,
+		ScopeID:       event.ScopeID,
+		Severity:      severity,
+		Metric:        rule.Metric,
+		MetricValue:   event.MetricValue,
+		Threshold:     event.Threshold,
+		TriggeredAt:   event.TriggeredAt,
+		SilencedUntil: event.SilencedUntil,
+	}
+	e.externalNotifier.FanoutAlert(ctx, input)
 }
 
 // alertNotificationWriter is an optional capability of the config store used

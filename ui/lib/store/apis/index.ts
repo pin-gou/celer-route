@@ -33,6 +33,7 @@ export * from "./memberTeamBillingApi";
 export * from "./memberLogsApi";
 export * from "./auditLogsApi";
 export * from "./notificationsApi";
+export * from "./notificationChannelsApi";
 export * from "./invitationsApi";
 export * from "./teamsApi";
 export * from "./teamModelPoliciesApi";

@@ -125,6 +125,17 @@ export interface AlertEventDeliveryResult {
 	last_attempt_at?: string;
 }
 
+export interface AlertEventExternalDelivery {
+	id: string;
+	channel: string;
+	recipient?: string;
+	status: string;
+	attempts: number;
+	last_error?: string;
+	sent_at?: string | null;
+	updated_at: string;
+}
+
 export interface AlertEvent {
 	id: string;
 	rule_id: string;
@@ -151,6 +162,7 @@ export interface AlertEvent {
 	channels?: AlertEventChannelSummary[];
 	delivery_results?: AlertEventDeliveryResult[];
 	delivery_summary?: string;
+	external_deliveries?: AlertEventExternalDelivery[];
 }
 
 export interface AlertRuleDetailResponse {

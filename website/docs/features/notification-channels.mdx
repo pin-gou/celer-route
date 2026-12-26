@@ -1,0 +1,148 @@
+---
+title: "外部通知通道（SMTP / Slack）"
+description: "默认关闭、SecretVar 凭据、严格 SSRF 与 TLS 校验的告警外部投递通道：config.json 配置、状态/测试发送 API、投递历史与排障"
+sidebar_position: 7
+---
+
+# 外部通知通道（SMTP / Slack）
+
+celer-route 在既有签名 webhook 之外，提供**默认关闭**的外部通知通道，用于把**告警事件**
+（P4b1 告警中心的 firing 事件）异步投递到：
+
+- **SMTP 邮件**：管理员收件人 `admin_recipients`；团队作用域告警额外发送给该团队 active
+  `owner`/`admin` 的用户邮箱（自动去重，仅 active 用户）。
+- **Slack Incoming Webhook**：一条固定格式的安全摘要消息到全局配置的 webhook（仅支持
+  incoming webhook，不支持 bot token，权限面最小）。
+
+> **默认零副作用**：不配置或 `enabled=false` 时，不会写入投递记录、不会入队任务、不会发起任何
+> 网络请求，行为与未引入本功能前完全一致；不新增任何必需环境变量。既有 webhook 协议/签名与
+> 投递路径保持不变。
+
+## 配置（仅 `config.json`）
+
+外部通道配置位于 `config.json` 顶层 `notifications` 段。**本轮仅支持 `config.json`（或环境变量
+引用）配置，不提供 API/UI 写入**，因此凭据永远不需要经过 API/UI 回传；修改后重启生效。
+
+```json
+{
+  "notifications": {
+    "smtp": {
+      "enabled": false,
+      "host": "smtp.example.com",
+      "port": 587,
+      "username": "notify-bot",
+      "password": "env.SMTP_PASSWORD",
+      "from": "alerts@example.com",
+      "reply_to": "ops@example.com",
+      "tls_mode": "starttls",
+      "admin_recipients": ["admin@example.com"]
+    },
+    "slack": {
+      "enabled": false,
+      "webhook_url": "env.SLACK_WEBHOOK_URL",
+      "channel": "#alerts",
+      "username": "celer-route"
+    },
+    "delivery": {
+      "max_attempts": 3,
+      "retry_backoff_initial_seconds": 30,
+      "retry_backoff_max_seconds": 300,
+      "attempt_timeout_seconds": 10
+    }
+  }
+}
+```
+
+### SecretVar 与脱敏
+
+- `smtp.password` 与 `slack.webhook_url` 使用 `SecretVar`：可写字符串字面量，或
+  `"env.VAR_NAME"` / `"vault.path"` 引用（对象形式 `{"ref": "...", "type": "env"}` 也支持）。
+- 凭据**不会**出现在 `GET /api/config`、通道状态 API、UI、审计记录、进程日志或任何错误响应中；
+  Slack 错误信息不包含完整 URL/query/token。
+- 状态 API 只暴露 `enabled` / `configured` / `credential_source`（`config`、`env`、`vault`）等
+  安全元数据。
+
+### 配置校验
+
+- `enabled=false` 时允许字段为空（可暂存配置后再启用）。
+- 启用 SMTP 时必填 `host`、`port`（1–65535）、`from`；`reply_to` 与 `admin_recipients` 必须为合法
+  裸邮箱地址；设置 `username` 时 `password` 必须可解析。
+- 启用 Slack 时 `webhook_url` 必须可解析且为 `https`、公网主机。
+- 启用状态下配置非法会**启动失败并给出明确错误**（错误信息不回显凭据/URL）。未知字段、
+  `insecure_skip_verify`、`allow_private_network` 等字段会被 schema 拒绝。
+
+### TLS 策略（SMTP）
+
+- `tls_mode` 默认 `starttls`（强制要求服务器支持 STARTTLS 并升级）；`implicit` 用于 465 等
+  连接即 TLS 的场景。
+- **证书与主机名校验强制开启**，不提供 `insecure_skip_verify` 选项；尝试禁用会被拒绝。
+- SMTP 服务器主机同样经过严格地址校验：拒绝 loopback / 私有 / CGNAT / link-local / 元数据
+  地址（含 `localhost`、`metadata.google.internal`）。内网邮件中继需走运维评审的代理/allowlist
+  方案，本版本不新增放行字段。
+
+### SSRF 防护（Slack）
+
+- 仅允许 `https`，拒绝 userinfo、`127.0.0.1`、RFC1918 私有地址、`100.64.0.0/10` CGNAT、
+  `169.254.169.254` / link-local / 元数据主机等。
+- 出站 HTTP 客户端使用 `core/network.SSRFSafeDialContext` 严格拨号（每次拨号重新解析并校验
+  全部解析 IP，防 DNS rebinding），拒绝重定向，不继承环境代理。
+- 不提供 `allow_private_network` 放宽开关。
+
+### 模板与内容安全
+
+- 邮件/消息正文只包含固定摘要与安全字段：事件类型、严重度、规则名、团队名、指标值/阈值、
+  触发时间与站内相对链接；**不包含** provider key、VK 明文、密码/令牌、请求 payload。
+- 用户可控字段（规则名、团队名等）会去除控制字符/换行、折叠空白、脱敏疑似密钥赋值/前缀；
+  邮件 Subject 单行编码，正文 base64 传输，防止邮件头注入。
+- 链接仅站内相对路径（如 `/workspace/alerting/events/{id}`、`/member/teams/{team_id}`），
+  不携带 query/fragment/token/session。
+
+## 异步投递、有界重试与静默语义
+
+- 告警事件 firing 时，告警评估器仅在事件**未被静默**时调用外部扇出；静默有效期内不创建外部
+  投递记录（事件记录、冷却与 `resolved_at` 恢复语义不变）。
+- 扇出只写入 `external_notification_deliveries` 表中的 `queued` 行并唤醒后台任务，**不在请求
+  热路径做任何网络 I/O**。
+- sidekiq 任务 `external_notification_delivery`（按分区键串行）异步消费到期行：
+  - 成功：`status=sent`、记录 `attempts`/`sent_at`、清空错误。
+  - 可重试失败（超时、网络错误、429/5xx、SMTP 4xx）：`status=queued` + 指数退避
+    `next_retry_at`，达到 `max_attempts`（默认 3）后转为 `failed`。
+  - 永久失败（TLS 校验失败、SSRF 阻断、SMTP 5xx、Slack 4xx/3xx）：直接 `failed`。
+  - 通道在投递前被关闭/未配置：该行转为 `disabled`，**不发起网络请求**。
+  - `last_error` 入库前脱敏并截断（URL/密钥值不落库）。
+- 仅当至少一个通道启用时才注册任务与 30 秒周期补偿 ticker；默认关闭时不增加后台开销。
+- 本阶段不投递引用/邀请/重置/临时 token 链接，也不把 P2b 站内通知事件扇出到外部通道；外部
+  通道仅服务于告警事件。
+
+## 管理端点与 UI
+
+所有端点仅管理员会话可访问：
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/notifications/channels/status` | 返回 `smtp`/`slack` 的 `enabled`、`configured`、`status`（`disabled` / `not_configured` / `enabled`）、`credential_source`、安全元数据与最近投递摘要；不含任何凭据/完整 URL |
+| `POST /api/notifications/channels/test` | body `{"channel":"smtp"\|"slack"}`：真实执行一次测试投递。未启用/未配置返回 `disabled` / `not_configured`（绝不假成功）；真实结果 `sent` / `failed` + 脱敏错误；写审计（不含凭据），并记录 `event_type=test` 的投递行 |
+| `GET /api/notifications/deliveries` | 分页投递历史，支持 `channel`、`status`、`event_type`、`event_id`、`limit`、`offset` 过滤；不返回渲染正文与凭据 |
+
+管理端 UI 位于 **设置 → 通知通道**（`/workspace/config/notifications`）：展示两个通道的默认关闭
+提示、状态/凭据来源/最近投递、测试发送按钮与真实结果、投递历史列表/过滤/分页/脱敏错误；不显示
+明文凭据，也不提供表单改密（仅 `config.json`）。告警事件详情页的投递区会显示与该事件关联的
+外部投递记录（安全投影，不含正文/凭据）。
+
+## 数据库与迁移
+
+- 新表 `external_notification_deliveries`：`channel`、`event_type`、`event_id`、`team_id`、
+  `recipient`（SMTP 邮箱或 Slack 非敏感渠道标签）、`subject`/`body`/`link`（安全模板）、
+  `status`（`queued`/`sent`/`failed`/`disabled`）、`attempts`、`last_error`（脱敏）、
+  `next_retry_at`、`sent_at`、`created_at`/`updated_at`。
+- 迁移 `add_external_notification_deliveries_table` 已注册到 `configstoreMigrationSteps`，
+  幂等且可回滚（SQLite / PostgreSQL）。
+- 不存储 token、密码、完整 webhook URL 或请求 payload。
+
+## 明确边界
+
+- 不做 usage API 对账（P4c）、多币种/FX、多管理员 RBAC/SSO（P5）或多管理员通知回执。
+- 不新增任意自定义 webhook 新协议；既有签名 webhook 订阅与投递语义不变。
+- 不提供告警事件手动重投界面（投递层已有有界异步重试与历史可查）。
+- 不默认启用任何通道；不提供 SMTP/Slack 的 API 写配置或凭据回显。
+- 不做 P2b 站内通知事件的外部邮件扇出、通知留存清理、团队自定义通知订阅。

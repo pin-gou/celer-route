@@ -260,5 +260,13 @@
 	"testStatus_not_subscribed": "Not subscribed to this event",
 	"testStatus_endpoint_not_found": "Endpoint not found",
 	"cooldownMinutes": "{{count}} min",
-	"timezoneNote": "Timestamps are stored in UTC and displayed in your local timezone."
+	"timezoneNote": "Timestamps are stored in UTC and displayed in your local timezone.",
+	"eventDetail_externalDeliveries": "External notifications (SMTP / Slack)",
+	"eventDetail_externalDeliveriesNote": "Sanitized SMTP/Slack delivery history linked to this alert event. External channels are opt-in and disabled by default.",
+	"eventDetail_externalDeliveriesEmpty": "No external notification deliveries recorded for this event.",
+	"externalDeliveryStatus_queued": "Queued",
+	"externalDeliveryStatus_sent": "Sent",
+	"externalDeliveryStatus_failed": "Failed",
+	"externalDeliveryStatus_disabled": "Disabled",
+	"externalDeliveryAttempts": "attempts: {{count}}"
 }

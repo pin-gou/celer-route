@@ -31,6 +31,7 @@ import (
 	configstoreTables "github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/pin-gou/celer-route/framework/encrypt"
 	"github.com/pin-gou/celer-route/framework/envutils"
+	"github.com/pin-gou/celer-route/framework/extnotify"
 	"github.com/pin-gou/celer-route/framework/featureflags"
 	"github.com/pin-gou/celer-route/framework/kvstore"
 	"github.com/pin-gou/celer-route/framework/logstore"
@@ -216,6 +217,7 @@ type ConfigData struct {
 	FrameworkConfig   *framework.FrameworkConfig            `json:"framework,omitempty"`
 	MCP               *schemas.MCPConfig                    `json:"mcp,omitempty"`
 	Webhooks          []*WebhookEndpointConfig              `json:"webhooks,omitempty"`
+	Notifications     *extnotify.Config                     `json:"notifications,omitempty"`
 	Governance        *configstore.GovernanceConfig         `json:"governance,omitempty"`
 	VectorStoreConfig *vectorstore.Config                   `json:"vector_store,omitempty"`
 	ConfigStoreConfig *configstore.Config                   `json:"config_store,omitempty"`
@@ -522,6 +524,7 @@ func (cd *ConfigData) UnmarshalJSON(data []byte) error {
 		Providers             map[string]configstore.ProviderConfig `json:"providers"`
 		MCP                   *schemas.MCPConfig                    `json:"mcp,omitempty"`
 		Webhooks              []*WebhookEndpointConfig              `json:"webhooks,omitempty"`
+		Notifications         *extnotify.Config                     `json:"notifications,omitempty"`
 		Governance            *configstore.GovernanceConfig         `json:"governance,omitempty"`
 		VectorStoreConfig     json.RawMessage                       `json:"vector_store,omitempty"`
 		ConfigStoreConfig     json.RawMessage                       `json:"config_store,omitempty"`
@@ -552,6 +555,7 @@ func (cd *ConfigData) UnmarshalJSON(data []byte) error {
 	cd.Providers = temp.Providers
 	cd.MCP = temp.MCP
 	cd.Webhooks = temp.Webhooks
+	cd.Notifications = temp.Notifications
 	cd.Governance = temp.Governance
 	cd.Plugins = temp.Plugins
 	cd.WebSocket = temp.WebSocket
@@ -668,6 +672,11 @@ type Config struct {
 	// empty URLTemplate disables the catalog module (endpoint returns empty
 	// bundles). Defaults are applied by RemoteCatalogConfig.CheckAndSetDefaults.
 	RemoteCatalog *RemoteCatalogConfig
+
+	// Notifications holds the config.json-only external notification channel
+	// config (SMTP/Slack). Defaults to all channels disabled; never persisted
+	// or serialized by GET /api/config.
+	Notifications *extnotify.Config
 
 	// SetupToken is the resolved operator-provisioned bootstrap secret (see
 	// ConfigData.SetupToken / resolveSetupToken). Empty when the operator hasn't
@@ -1064,6 +1073,13 @@ func LoadConfig(ctx context.Context, configDirPath string) (*Config, error) {
 	loadMCPConfig(ctx, config, &configData)
 	// 7. Webhook endpoints
 	loadWebhooksConfig(ctx, config, &configData)
+	// 7a. External notification channels (config.json-only, default disabled).
+	// Enabled channels are validated strictly here so a misconfigured URL,
+	// email, TLS mode or missing required field fails startup loudly without
+	// ever echoing credentials.
+	if err := loadNotificationsConfig(config, &configData); err != nil {
+		return nil, err
+	}
 	// 8. Governance config
 	loadGovernanceConfig(ctx, config, &configData)
 	// 9. Auth config
@@ -2710,6 +2726,22 @@ func syncWebhookEndpointsFromFile(ctx context.Context, config *Config, fileEndpo
 			logger.Warn("failed to delete webhook endpoint %q: %v", existing[i].Name, err)
 		}
 	}
+}
+
+// loadNotificationsConfig normalizes and validates the external notification
+// channel config (config.json-only; never persisted or returned by GET
+// /api/config). Absent config => all channels disabled.
+func loadNotificationsConfig(config *Config, configData *ConfigData) error {
+	var cfg *extnotify.Config
+	if configData != nil {
+		cfg = configData.Notifications
+	}
+	cfg = cfg.Normalize()
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("invalid notifications configuration: %w", err)
+	}
+	config.Notifications = cfg
+	return nil
 }
 
 // loadGovernanceConfig loads and merges governance config from file

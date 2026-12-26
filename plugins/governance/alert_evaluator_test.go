@@ -9,6 +9,7 @@ import (
 
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
+	"github.com/pin-gou/celer-route/framework/extnotify"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1043,4 +1044,81 @@ func TestAlertEvaluatorErrorRateFiresResolvesAndSkipsUnavailable(t *testing.T) {
 	})
 	assert.Equal(t, int64(1), store.resolveRows)
 	require.NotNil(t, first.ResolvedAt)
+}
+
+type recordingExternalNotifier struct {
+	mu     sync.Mutex
+	inputs []extnotify.AlertEventInput
+}
+
+func (n *recordingExternalNotifier) FanoutAlert(_ context.Context, in extnotify.AlertEventInput) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.inputs = append(n.inputs, in)
+}
+
+func (n *recordingExternalNotifier) snapshot() []extnotify.AlertEventInput {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]extnotify.AlertEventInput(nil), n.inputs...)
+}
+
+// TestAlertEvaluatorExternalFanoutRespectsSilenceAndDoesNotDependOnWebhookChannels
+// pins the P4b2 hook: firing alert events call the external notifier even when
+// the rule has no webhook channels, the input carries the safe fields only, and
+// an active event-level silence suppresses external fanout without affecting
+// event/cooldown semantics.
+func TestAlertEvaluatorExternalFanoutRespectsSilenceAndDoesNotDependOnWebhookChannels(t *testing.T) {
+	store := newFakeAlertStore()
+	store.rules = []tables.TableAlertRule{
+		{
+			ID: "rule-team", Name: "team budget",
+			ScopeType: tables.AlertScopeTeam, ScopeID: "team-a",
+			Metric: tables.AlertMetricBudgetUsagePercent, Severity: tables.AlertSeverityCritical,
+			Comparison: tables.AlertComparisonGTE, Threshold: 80,
+			CooldownMinutes: 60, Status: tables.AlertStatusEnabled,
+		},
+	}
+	teamID := "team-a"
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	eval := NewAlertEvaluator(store, noopLogger{}, nil)
+	eval.now = func() time.Time { return now }
+	notifier := &recordingExternalNotifier{}
+	eval.SetExternalNotifier(notifier)
+	result := &EvaluationResult{
+		Decision: DecisionAllow,
+		BudgetInfo: []*tables.TableBudget{
+			{ID: "budget-1", TeamID: &teamID, MaxLimit: 100, CurrentUsage: 85},
+		},
+	}
+
+	eval.EvaluateSoftThresholds(context.Background(), result)
+	inputs := notifier.snapshot()
+	require.Len(t, inputs, 1, "firing event must fan out to external channels even with no webhook channels")
+	assert.Equal(t, "team-a", inputs[0].ScopeID)
+	assert.Equal(t, tables.AlertScopeTeam, inputs[0].ScopeType)
+	assert.Equal(t, tables.AlertSeverityCritical, inputs[0].Severity)
+	assert.Equal(t, "team budget", inputs[0].RuleName)
+	assert.NotEmpty(t, inputs[0].EventID)
+	assert.Nil(t, inputs[0].SilencedUntil)
+
+	// Silence the first event: later firings inside the silence window record
+	// events but must not call the external notifier.
+	var firstID string
+	for id := range store.events {
+		firstID = id
+	}
+	require.NotEmpty(t, firstID)
+	until := now.Add(2 * time.Hour)
+	store.events[firstID].SilencedUntil = &until
+	now = now.Add(90 * time.Minute)
+	eval.EvaluateSoftThresholds(context.Background(), result)
+	assert.Equal(t, 2, store.createCalls)
+	assert.Len(t, notifier.snapshot(), 1, "silenced firing must not fan out externally")
+
+	// After silence and cooldown expire, fanout resumes.
+	now = until.Add(2 * time.Hour)
+	eval.EvaluateSoftThresholds(context.Background(), result)
+	assert.Equal(t, 3, store.createCalls)
+	require.Len(t, notifier.snapshot(), 2)
 }
