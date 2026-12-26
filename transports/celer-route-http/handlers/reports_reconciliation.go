@@ -957,6 +957,22 @@ func (h *ReportsReconciliationHandler) apply(ctx *fasthttp.RequestCtx) {
 	plan.CanApply = false
 	plan.BlockedReason = ""
 	plan.Note = applyNote
+	auditStore := auditStoreFrom(h.store)
+	if auditStore != nil {
+		actor := auditAdminActor(ctx, auditStore)
+		logAudit("reconciliation.apply", auditActorAdmin, actor, auditOutcomeOK,
+			"reconciliation_id", batch.ID, "provider", batch.Provider, "rows", fmt.Sprintf("%d", changed))
+		persistAuditEvent(ctx, auditStore, auditEvent{
+			ActorType:  auditActorAdmin,
+			ActorID:    actor,
+			Action:     "reconciliation.apply",
+			TargetType: "billing_reconciliation",
+			TargetID:   batch.ID,
+			Summary:    fmt.Sprintf("applied reconciliation batch for %s (%d datasheet rows)", batch.Provider, changed),
+			Before:     map[string]any{"status": "matched"},
+			After:      map[string]any{"status": batch.Status, "reconciliation_id": batch.ID, "provider": batch.Provider, "ratio": plan.CorrectionRatio, "count": changed},
+		})
+	}
 	SendJSON(ctx, map[string]any{
 		"reconciliation":             batch,
 		"datasheet_rows_written":     changed,

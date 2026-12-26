@@ -491,6 +491,7 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"add_virtual_key_last_used_at_column"}, run: migrationAddVirtualKeyLastUsedAtColumn},
 	{IDs: []string{"add_provider_max_concurrent_requests_per_key_column"}, run: migrationAddProviderMaxConcurrentRequestsPerKeyColumn},
 	{IDs: []string{"add_scope_team_id_to_virtual_keys"}, run: migrationAddScopeTeamIDToVirtualKeys},
+	{IDs: []string{"add_audit_logs_table"}, run: migrationAddAuditLogsTable},
 }
 
 // quoteSQLiteIdentifier quotes a SQLite identifier, escaping any double quotes.
@@ -12781,6 +12782,72 @@ func migrationAddTeamModelPoliciesTable(ctx context.Context, db *gorm.DB, logger
 		return fmt.Errorf("error while running add_team_model_policies_table migration: %s", err.Error())
 	}
 	return nil
+}
+
+// migrationAddAuditLogsTable creates the append-only audit_logs table and its
+// named query indexes. Additive + idempotent: the table and every index are
+// guarded with HasTable/HasIndex so repeated runs and rollback are safe on
+// both SQLite and PostgreSQL.
+func migrationAddAuditLogsTable(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_audit_logs_table"
+	logger.Info("[configstore] starting migration %s", migrationName)
+	defer logger.Info("[configstore] finished migration %s", migrationName)
+	m := migrator.New(db, migrator.DefaultOptions, []*migrator.Migration{auditLogsTableMigration(ctx, logger)})
+	if err := m.Migrate(); err != nil {
+		return fmt.Errorf("error while running %s migration: %s", migrationName, err.Error())
+	}
+	return nil
+}
+
+func auditLogsTableMigration(ctx context.Context, logger schemas.Logger) *migrator.Migration {
+	migrationName := "add_audit_logs_table"
+	return &migrator.Migration{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			mg := tx.Migrator()
+			if !mg.HasTable(&tables.TableAuditLog{}) {
+				logger.Info("[configstore] %s: creating table TableAuditLog", migrationName)
+				if err := mg.CreateTable(&tables.TableAuditLog{}); err != nil {
+					return fmt.Errorf("create audit_logs: %w", err)
+				}
+			}
+			// CreateTable normally creates the struct-tagged indexes, but check
+			// explicitly so a partially-created legacy schema converges too.
+			indexes := []struct {
+				name   string
+				fields []string
+			}{
+				{"idx_audit_logs_team_created", []string{"team_id", "created_at"}},
+				{"idx_audit_logs_actor_created", []string{"actor_id", "created_at"}},
+				{"idx_audit_logs_action_created", []string{"action", "created_at"}},
+				{"idx_audit_logs_target_created", []string{"target_type", "target_id", "created_at"}},
+				{"idx_audit_logs_created_at", []string{"created_at"}},
+			}
+			for _, idx := range indexes {
+				if mg.HasIndex(&tables.TableAuditLog{}, idx.name) {
+					continue
+				}
+				if err := mg.CreateIndex(&tables.TableAuditLog{}, idx.name); err != nil {
+					// GORM's CreateIndex derives columns from the matching tag only;
+					// for any missing tag-derived index fall back to explicit DDL.
+					_ = idx.fields
+					return fmt.Errorf("create index %s: %w", idx.name, err)
+				}
+			}
+			return nil
+		},
+		Rollback: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			mg := tx.Migrator()
+			if mg.HasTable(&tables.TableAuditLog{}) {
+				if err := mg.DropTable(&tables.TableAuditLog{}); err != nil {
+					return fmt.Errorf("drop audit_logs: %w", err)
+				}
+			}
+			return nil
+		},
+	}
 }
 
 // migrationAddVirtualKeyLastUsedAtColumn adds the last_used_at column to

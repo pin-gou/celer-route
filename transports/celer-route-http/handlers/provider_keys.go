@@ -565,6 +565,15 @@ func (h *ProviderHandler) rotateProviderKey(ctx *fasthttp.RequestCtx) {
 	operator := h.rotateOperator(ctx)
 	logAudit("provider_key.rotate", auditActorAdmin, operator, auditOutcomeOK,
 		"provider", string(provider), "key_id", keyID, "refresh_status", refreshStatus)
+	persistAuditEvent(ctx, h.dbStore, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    operator,
+		Action:     "provider_key.rotate",
+		TargetType: "provider_key",
+		TargetID:   keyID,
+		Summary:    fmt.Sprintf("rotated provider key for %s (refresh_status=%s)", provider, refreshStatus),
+		After:      map[string]any{"provider": string(provider), "key_id": keyID, "refresh_status": refreshStatus},
+	})
 	if refreshErr != nil {
 		logAuditWarn("provider_key.rotate.refresh_failed", auditActorAdmin, operator, auditOutcomeFail,
 			"provider", string(provider), "key_id", keyID, "error", refreshErr.Error())

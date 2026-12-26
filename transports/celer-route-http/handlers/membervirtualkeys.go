@@ -330,6 +330,16 @@ func (h *MemberVirtualKeyHandler) rotateVirtualKey(ctx *fasthttp.RequestCtx) {
 	}
 
 	logAudit("member_vk.rotate", auditActorMember, userID, auditOutcomeOK, "vk_id", vk.ID)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorMember,
+		ActorID:    userID,
+		Action:     "member_vk.rotate",
+		TargetType: "virtual_key",
+		TargetID:   vk.ID,
+		TeamID:     memberVKAuditTeamID(vk),
+		Summary:    fmt.Sprintf("rotated member virtual key %s", vk.Name),
+		After:      map[string]any{"vk_id": vk.ID, "name": vk.Name, "is_active": vk.IsActiveValue()},
+	})
 	SendJSON(ctx, map[string]any{
 		"message":     "Virtual key rotated successfully",
 		"virtual_key": memberVirtualKeySecretView(vk, memberVKTeamName(vk, nil)),
@@ -388,6 +398,17 @@ func (h *MemberVirtualKeyHandler) disableVirtualKey(ctx *fasthttp.RequestCtx) {
 	}
 
 	logAudit("member_vk.disable", auditActorMember, userID, auditOutcomeOK, "vk_id", vk.ID)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorMember,
+		ActorID:    userID,
+		Action:     "member_vk.disable",
+		TargetType: "virtual_key",
+		TargetID:   vk.ID,
+		TeamID:     memberVKAuditTeamID(vk),
+		Summary:    fmt.Sprintf("disabled member virtual key %s", vk.Name),
+		Before:     map[string]any{"is_active": true},
+		After:      map[string]any{"vk_id": vk.ID, "name": vk.Name, "is_active": false},
+	})
 	SendJSON(ctx, map[string]any{
 		"message":     "Virtual key disabled successfully",
 		"virtual_key": memberVirtualKeyPublicView(vk, teamName),

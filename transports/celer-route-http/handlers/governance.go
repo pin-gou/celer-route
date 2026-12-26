@@ -1990,6 +1990,21 @@ func (h *GovernanceHandler) createVirtualKey(ctx *fasthttp.RequestCtx) {
 	}
 	// Reverse-map governance from the model configs just written, for display.
 	h.hydrateVKGovernance(ctx, preloadedVk)
+	auditVK := preloadedVk
+	if auditVK == nil {
+		auditVK = &vk
+	}
+	actor := adminActorFromStore(ctx, h.configStore)
+	persistAuditEvent(ctx, h.configStore, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "virtual_key.create",
+		TargetType: "virtual_key",
+		TargetID:   auditVK.ID,
+		TeamID:     memberVKAuditTeamID(auditVK),
+		Summary:    fmt.Sprintf("created virtual key %s", auditVK.Name),
+		After:      map[string]any{"vk_id": auditVK.ID, "name": auditVK.Name, "is_active": auditVK.IsActiveValue(), "team_id": memberVKAuditTeamID(auditVK)},
+	})
 
 	SendJSON(ctx, map[string]any{
 		"message":     "Virtual key created successfully",
@@ -2132,6 +2147,26 @@ func (h *GovernanceHandler) mutateVirtualKeyBudgetOverride(ctx *fasthttp.Request
 		return
 	}
 
+	action := "budget.override_update"
+	if clear {
+		action = "budget.override_delete"
+	}
+	teamID := ""
+	if budget.TeamID != nil {
+		teamID = *budget.TeamID
+	}
+	actor := adminActorFromStore(ctx, h.configStore)
+	logAudit(action, auditActorAdmin, actor, auditOutcomeOK, "budget_id", budget.ID, "vk_id", vkID)
+	persistAuditEvent(ctx, h.configStore, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     action,
+		TargetType: "budget",
+		TargetID:   budget.ID,
+		TeamID:     teamID,
+		Summary:    fmt.Sprintf("mutated virtual key budget override for vk %s", vkID),
+		After:      map[string]any{"budget_id": budget.ID, "vk_id": vkID, "max_limit": budget.MaxLimit, "override_amount": budget.OverrideAmount, "override_mode": budget.OverrideMode, "override_cycles": budget.OverrideCyclesRemaining},
+	})
 	SendJSON(ctx, BudgetOverrideResponse{
 		Budget:            budget,
 		EffectiveMaxLimit: budget.EffectiveMaxLimit(),
@@ -2193,6 +2228,7 @@ func (h *GovernanceHandler) updateVirtualKey(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, 500, "Failed to retrieve virtual key")
 		return
 	}
+	previousActive := vk.IsActiveValue()
 	providerSet := map[schemas.ModelProvider]struct{}{}
 	if len(req.ProviderConfigs) > 0 {
 		providerSet, err = h.getConfiguredProviderSet(ctx)
@@ -2696,7 +2732,23 @@ func (h *GovernanceHandler) updateVirtualKey(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	logAudit("virtual_key.update", auditActorAdmin, adminActorFromStore(ctx, h.configStore), auditOutcomeOK, "vk_id", vk.ID)
+	actor := adminActorFromStore(ctx, h.configStore)
+	logAudit("virtual_key.update", auditActorAdmin, actor, auditOutcomeOK, "vk_id", vk.ID)
+	action := "virtual_key.update"
+	if previousActive != vk.IsActiveValue() && !vk.IsActiveValue() {
+		action = "virtual_key.disable"
+	}
+	persistAuditEvent(ctx, h.configStore, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     action,
+		TargetType: "virtual_key",
+		TargetID:   vk.ID,
+		TeamID:     memberVKAuditTeamID(vk),
+		Summary:    fmt.Sprintf("updated virtual key %s", vk.Name),
+		Before:     map[string]any{"is_active": previousActive},
+		After:      map[string]any{"vk_id": vk.ID, "name": vk.Name, "is_active": vk.IsActiveValue(), "team_id": memberVKAuditTeamID(vk)},
+	})
 	SendJSON(ctx, map[string]interface{}{
 		"message":     "Virtual key updated successfully",
 		"virtual_key": preloadedVk,
@@ -2741,6 +2793,16 @@ func (h *GovernanceHandler) rotateVirtualKey(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	logAudit("virtual_key.rotate", auditActorAdmin, actor, auditOutcomeOK, "vk_id", vkID)
+	persistAuditEvent(ctx, h.configStore, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "virtual_key.rotate",
+		TargetType: "virtual_key",
+		TargetID:   vkID,
+		TeamID:     memberVKAuditTeamID(preloadedVk),
+		Summary:    fmt.Sprintf("rotated virtual key %s", vkID),
+		After:      map[string]any{"vk_id": vkID},
+	})
 	SendJSON(ctx, map[string]interface{}{
 		"message":     "Virtual key rotated successfully",
 		"virtual_key": preloadedVk,
@@ -2790,6 +2852,16 @@ func (h *GovernanceHandler) rotateVirtualKeys(ctx *fasthttp.RequestCtx) {
 			continue
 		}
 		logAudit("virtual_key.rotate", auditActorAdmin, actor, auditOutcomeOK, "vk_id", id)
+		persistAuditEvent(ctx, h.configStore, auditEvent{
+			ActorType:  auditActorAdmin,
+			ActorID:    actor,
+			Action:     "virtual_key.rotate",
+			TargetType: "virtual_key",
+			TargetID:   id,
+			TeamID:     memberVKAuditTeamID(vk),
+			Summary:    fmt.Sprintf("rotated virtual key %s", id),
+			After:      map[string]any{"vk_id": id},
+		})
 		rotated = append(rotated, vk)
 	}
 
@@ -2841,7 +2913,18 @@ func (h *GovernanceHandler) deleteVirtualKey(ctx *fasthttp.RequestCtx) {
 		// But we ignore this error because its not
 		logger.Error("failed to remove virtual key: %v", err)
 	}
-	logAudit("virtual_key.delete", auditActorAdmin, adminActorFromStore(ctx, h.configStore), auditOutcomeOK, "vk_id", vk.ID)
+	actor := adminActorFromStore(ctx, h.configStore)
+	logAudit("virtual_key.delete", auditActorAdmin, actor, auditOutcomeOK, "vk_id", vk.ID)
+	persistAuditEvent(ctx, h.configStore, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "virtual_key.delete",
+		TargetType: "virtual_key",
+		TargetID:   vk.ID,
+		TeamID:     memberVKAuditTeamID(vk),
+		Summary:    fmt.Sprintf("deleted virtual key %s", vk.Name),
+		After:      map[string]any{"vk_id": vk.ID, "name": vk.Name},
+	})
 	SendJSON(ctx, map[string]interface{}{
 		"message": "Virtual key deleted successfully",
 	})
@@ -2996,6 +3079,17 @@ func (h *GovernanceHandler) createTeam(ctx *fasthttp.RequestCtx) {
 		logger.Error("failed to reload team: %v", err)
 		preloadedTeam = &team
 	}
+	actor := adminActorFromStore(ctx, h.configStore)
+	persistAuditEvent(ctx, h.configStore, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "team.create",
+		TargetType: "team",
+		TargetID:   team.ID,
+		TeamID:     team.ID,
+		Summary:    fmt.Sprintf("created team %s", team.Name),
+		After:      map[string]any{"team_id": team.ID, "name": team.Name, "count": len(team.Budgets)},
+	})
 	SendJSON(ctx, map[string]interface{}{
 		"message": "Team created successfully",
 		"team":    preloadedTeam,
@@ -3263,6 +3357,17 @@ func (h *GovernanceHandler) updateTeam(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, 500, "Team updated but calendar alignment did not take effect")
 		return
 	}
+	actor := adminActorFromStore(ctx, h.configStore)
+	persistAuditEvent(ctx, h.configStore, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "team.update",
+		TargetType: "team",
+		TargetID:   team.ID,
+		TeamID:     team.ID,
+		Summary:    fmt.Sprintf("updated team %s", team.Name),
+		After:      map[string]any{"team_id": team.ID, "name": team.Name, "count": len(team.Budgets)},
+	})
 	SendJSON(ctx, map[string]interface{}{
 		"message": "Team updated successfully",
 		"team":    preloadedTeam,
@@ -3301,6 +3406,17 @@ func (h *GovernanceHandler) deleteTeam(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, 500, "Failed to delete team")
 		return
 	}
+	actor := adminActorFromStore(ctx, h.configStore)
+	persistAuditEvent(ctx, h.configStore, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "team.delete",
+		TargetType: "team",
+		TargetID:   team.ID,
+		TeamID:     team.ID,
+		Summary:    fmt.Sprintf("deleted team %s", team.Name),
+		After:      map[string]any{"team_id": team.ID, "name": team.Name},
+	})
 	SendJSON(ctx, map[string]interface{}{
 		"message": "Team deleted successfully",
 	})
@@ -3442,6 +3558,16 @@ func (h *GovernanceHandler) createCustomer(ctx *fasthttp.RequestCtx) {
 		logger.Error("failed to reload customer: %v", err)
 		preloadedCustomer = &customer
 	}
+	actor := adminActorFromStore(ctx, h.configStore)
+	persistAuditEvent(ctx, h.configStore, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "customer.create",
+		TargetType: "customer",
+		TargetID:   customer.ID,
+		Summary:    fmt.Sprintf("created customer %s", customer.Name),
+		After:      map[string]any{"name": customer.Name, "count": len(customer.Budgets)},
+	})
 	SendJSON(ctx, map[string]interface{}{
 		"message":  "Customer created successfully",
 		"customer": preloadedCustomer,
@@ -3629,6 +3755,16 @@ func (h *GovernanceHandler) updateCustomer(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
+	actor := adminActorFromStore(ctx, h.configStore)
+	persistAuditEvent(ctx, h.configStore, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "customer.update",
+		TargetType: "customer",
+		TargetID:   customer.ID,
+		Summary:    fmt.Sprintf("updated customer %s", customer.Name),
+		After:      map[string]any{"name": customer.Name, "count": len(customer.Budgets)},
+	})
 	SendJSON(ctx, map[string]interface{}{
 		"message":  "Customer updated successfully",
 		"customer": preloadedCustomer,
@@ -3661,6 +3797,16 @@ func (h *GovernanceHandler) deleteCustomer(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, 500, "Failed to delete customer")
 		return
 	}
+	actor := adminActorFromStore(ctx, h.configStore)
+	persistAuditEvent(ctx, h.configStore, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "customer.delete",
+		TargetType: "customer",
+		TargetID:   customer.ID,
+		Summary:    fmt.Sprintf("deleted customer %s", customer.Name),
+		After:      map[string]any{"name": customer.Name},
+	})
 	SendJSON(ctx, map[string]interface{}{
 		"message": "Customer deleted successfully",
 	})
@@ -4179,6 +4325,16 @@ func (h *GovernanceHandler) createModelConfig(ctx *fasthttp.RequestCtx) {
 		preloadedMC = &mc
 	}
 	h.resolveModelConfigScopeName(ctx, preloadedMC, map[string]string{})
+	actor := adminActorFromStore(ctx, h.configStore)
+	persistAuditEvent(ctx, h.configStore, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "model_config.create",
+		TargetType: "model_config",
+		TargetID:   mc.ID,
+		Summary:    fmt.Sprintf("created model config %s", mc.ModelName),
+		After:      map[string]any{"model": mc.ModelName, "scope_type": mc.Scope, "count": len(mc.Budgets)},
+	})
 	SendJSON(ctx, map[string]interface{}{
 		"message":      "Model config created successfully",
 		"model_config": preloadedMC,
@@ -4316,6 +4472,16 @@ func (h *GovernanceHandler) updateModelConfig(ctx *fasthttp.RequestCtx) {
 		}
 	}
 	h.resolveModelConfigScopeName(ctx, updatedMC, map[string]string{})
+	actor := adminActorFromStore(ctx, h.configStore)
+	persistAuditEvent(ctx, h.configStore, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "model_config.update",
+		TargetType: "model_config",
+		TargetID:   mc.ID,
+		Summary:    fmt.Sprintf("updated model config %s", mc.ModelName),
+		After:      map[string]any{"model": mc.ModelName, "scope_type": mc.Scope, "count": len(mc.Budgets)},
+	})
 	SendJSON(ctx, map[string]interface{}{
 		"message":      "Model config updated successfully",
 		"model_config": updatedMC,
@@ -4350,6 +4516,16 @@ func (h *GovernanceHandler) deleteModelConfig(ctx *fasthttp.RequestCtx) {
 		logger.Error("failed to remove model config from memory: %v", err)
 		// Continue anyway, the config is deleted from DB
 	}
+	actor := adminActorFromStore(ctx, h.configStore)
+	persistAuditEvent(ctx, h.configStore, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "model_config.delete",
+		TargetType: "model_config",
+		TargetID:   mcID,
+		Summary:    fmt.Sprintf("deleted model config %s", mcID),
+		After:      map[string]any{"model_config_id": mcID},
+	})
 	SendJSON(ctx, map[string]interface{}{
 		"message": "Model config deleted successfully",
 	})

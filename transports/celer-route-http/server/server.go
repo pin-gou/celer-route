@@ -2722,7 +2722,17 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 		// the in-memory snapshot immediately.
 		memberTeamsHandler := handlers.NewMemberTeamsHandler(s.Config.ConfigStore, memberGovernanceManager)
 		memberTeamsHandler.RegisterRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
+
+		// Team owner/admin workspace (P1): team-scoped member management,
+		// invitations, key-request approvals and model policies. Identity is
+		// derived solely from the member session; non-members fold to 404.
+		teamWorkspaceHandler := handlers.NewTeamWorkspaceHandler(s.Config.ConfigStore, memberGovernanceManager)
+		teamWorkspaceHandler.RegisterRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
 	}
+	// Persistent audit query surface (admin-only, read-only). Registered
+	// outside the member-auth block because it is an admin route.
+	auditLogsHandler := handlers.NewAuditLogsHandler(s.Config.ConfigStore)
+	auditLogsHandler.RegisterRoutes(s.Router, middlewares...)
 	if promptsHandler != nil {
 		promptsHandler.RegisterRoutes(s.Router, middlewares...)
 	}

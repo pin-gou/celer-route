@@ -2723,6 +2723,17 @@ func (m *MockConfigStore) DeleteTeamModelPolicy(ctx context.Context, teamID, pro
 	return nil
 }
 
+// Audit log stubs.
+func (m *MockConfigStore) CreateAuditLog(ctx context.Context, entry *tables.TableAuditLog) error {
+	return nil
+}
+func (m *MockConfigStore) GetAuditLogByID(ctx context.Context, id string) (*tables.TableAuditLog, error) {
+	return nil, nil
+}
+func (m *MockConfigStore) ListAuditLogs(ctx context.Context, params configstore.AuditLogQueryParams) ([]tables.TableAuditLog, int64, error) {
+	return nil, 0, nil
+}
+
 // Helper functions for tests
 
 // createTempDir creates a temporary directory for test files

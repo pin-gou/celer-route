@@ -183,6 +183,17 @@ func (h *StandardPriceHandler) upsert(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "failed to save standard price: "+err.Error())
 		return
 	}
+	actor := auditAdminActor(ctx, h.store)
+	logAudit("standard_price.create", auditActorAdmin, actor, auditOutcomeOK, "price_id", row.ID, "provider", row.Provider, "model", row.Model)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "standard_price.create",
+		TargetType: "standard_price",
+		TargetID:   row.ID,
+		Summary:    fmt.Sprintf("created standard price version for %s/%s", row.Provider, row.Model),
+		After:      map[string]any{"price_id": row.ID, "provider": row.Provider, "model": row.Model},
+	})
 	SendJSON(ctx, row)
 }
 
@@ -221,6 +232,17 @@ func (h *StandardPriceHandler) delete(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, "failed to delete standard price: "+err.Error())
 		return
 	}
+	actor := auditAdminActor(ctx, h.store)
+	logAudit("standard_price.delete", auditActorAdmin, actor, auditOutcomeOK, "price_id", id, "provider", row.Provider, "model", row.Model)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "standard_price.delete",
+		TargetType: "standard_price",
+		TargetID:   id,
+		Summary:    fmt.Sprintf("deleted future standard price version for %s/%s", row.Provider, row.Model),
+		After:      map[string]any{"price_id": id, "provider": row.Provider, "model": row.Model},
+	})
 	SendJSON(ctx, map[string]any{"ok": true})
 }
 
@@ -423,6 +445,17 @@ func (h *StandardPriceHandler) sync(ctx *fasthttp.RequestCtx) {
 		}
 		created = len(rowsToCreate)
 	}
+	if !dryRun {
+		actor := auditAdminActor(ctx, h.store)
+		persistAuditEvent(ctx, h.store, auditEvent{
+			ActorType:  auditActorAdmin,
+			ActorID:    actor,
+			Action:     "standard_price.sync",
+			TargetType: "standard_price",
+			Summary:    fmt.Sprintf("synced standard prices (created=%d skipped=%d)", created, len(ordered)-len(rowsToCreate)),
+			After:      map[string]any{"count": created, "skipped": len(ordered) - len(rowsToCreate)},
+		})
+	}
 	SendJSON(ctx, map[string]any{
 		"created":    created,
 		"proposed":   len(rowsToCreate),
@@ -615,6 +648,17 @@ func (h *StandardPriceHandler) upsertProfile(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "failed to upsert team pricing profile: "+err.Error())
 		return
 	}
+	actor := auditAdminActor(ctx, h.store)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "team_pricing_profile.upsert",
+		TargetType: "team_pricing_profile",
+		TargetID:   teamID,
+		TeamID:     teamID,
+		Summary:    fmt.Sprintf("updated team pricing profile (mode=%s)", mode),
+		After:      map[string]any{"team_id": teamID, "mode": mode, "margin_multiplier": req.MarginMultiplier},
+	})
 	SendJSON(ctx, row)
 }
 
@@ -639,6 +683,17 @@ func (h *StandardPriceHandler) deleteProfile(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, "failed to delete team pricing profile: "+err.Error())
 		return
 	}
+	actor := auditAdminActor(ctx, h.store)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "team_pricing_profile.delete",
+		TargetType: "team_pricing_profile",
+		TargetID:   teamID,
+		TeamID:     teamID,
+		Summary:    "deleted team pricing profile; reverted to default standard x1.0",
+		After:      map[string]any{"team_id": teamID},
+	})
 	SendJSON(ctx, map[string]any{"ok": true})
 }
 

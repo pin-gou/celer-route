@@ -246,10 +246,30 @@ func (h *UserManagementHandler) updateUser(ctx *fasthttp.RequestCtx) {
 	if oldRole != user.Role {
 		logAudit("user.role_change", auditActorAdmin, actor, auditOutcomeOK,
 			"user_id", user.ID, "role", user.Role, "previous_role", oldRole)
+		persistAuditEvent(ctx, h.store, auditEvent{
+			ActorType:  auditActorAdmin,
+			ActorID:    actor,
+			Action:     "user.role_change",
+			TargetType: "user",
+			TargetID:   user.ID,
+			Summary:    fmt.Sprintf("changed user role from %s to %s", oldRole, user.Role),
+			Before:     map[string]any{"role": oldRole},
+			After:      map[string]any{"role": user.Role, "user_id": user.ID, "email": user.Email},
+		})
 	}
 	if payload.Status != nil && oldStatus != user.Status {
 		logAudit("user.status_change", auditActorAdmin, actor, auditOutcomeOK,
 			"user_id", user.ID, "status", user.Status, "previous_status", oldStatus)
+		persistAuditEvent(ctx, h.store, auditEvent{
+			ActorType:  auditActorAdmin,
+			ActorID:    actor,
+			Action:     "user.status_change",
+			TargetType: "user",
+			TargetID:   user.ID,
+			Summary:    fmt.Sprintf("changed user status from %s to %s", oldStatus, user.Status),
+			Before:     map[string]any{"status": oldStatus},
+			After:      map[string]any{"status": user.Status, "user_id": user.ID, "email": user.Email},
+		})
 	}
 	SendJSON(ctx, map[string]any{"user": memberUserView(user)})
 }
@@ -292,6 +312,16 @@ func (h *UserManagementHandler) disableUser(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	logAudit("user.disable", auditActorAdmin, actor, auditOutcomeOK, "user_id", user.ID)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "user.disable",
+		TargetType: "user",
+		TargetID:   user.ID,
+		Summary:    fmt.Sprintf("disabled user %s", user.Email),
+		Before:     map[string]any{"status": tables.UserStatusActive},
+		After:      map[string]any{"status": tables.UserStatusDisabled, "user_id": user.ID, "email": user.Email},
+	})
 	SendJSON(ctx, map[string]any{"user": memberUserView(user)})
 }
 
@@ -392,6 +422,16 @@ func (h *UserManagementHandler) resetPasswordToken(ctx *fasthttp.RequestCtx) {
 	}
 	logAudit("user.reset_password_token", auditActorAdmin, actor, auditOutcomeOK,
 		"user_id", userID, "invitation_id", inv.ID, "team_id", inv.TeamID, "role", inv.RoleInTeam)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "user.reset_password_token",
+		TargetType: "user",
+		TargetID:   userID,
+		TeamID:     inv.TeamID,
+		Summary:    fmt.Sprintf("issued password reset token for %s", user.Email),
+		After:      map[string]any{"user_id": userID, "team_id": inv.TeamID, "invitation_id": inv.ID, "role_in_team": inv.RoleInTeam},
+	})
 	SendJSONWithStatus(ctx, map[string]any{
 		"token":      inv.Token,
 		"link":       "/invite/" + inv.Token,

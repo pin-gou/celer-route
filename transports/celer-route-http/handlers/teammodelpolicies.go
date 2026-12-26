@@ -163,11 +163,19 @@ func (h *TeamModelPoliciesHandler) UpsertTeamModelPolicy(ctx *fasthttp.RequestCt
 		}
 	}
 
+	previous, _ := h.configStore.GetTeamModelPolicy(ctx, teamID, provider)
+	actorType, actorID := auditRequestActor(ctx, h.configStore)
 	row := &configstoreTables.TableTeamModelPolicy{
 		TeamID:            teamID,
 		Provider:          provider,
 		AllowedModels:     append([]string(nil), payload.AllowedModels...),
 		BlacklistedModels: append([]string(nil), payload.BlacklistedModels...),
+	}
+	if previous != nil && previous.CreatedByUserID != nil {
+		row.CreatedByUserID = previous.CreatedByUserID
+	} else if actorID != "" {
+		actorCopy := actorID
+		row.CreatedByUserID = &actorCopy
 	}
 	if err := h.configStore.UpsertTeamModelPolicy(ctx, row); err != nil {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("failed to upsert team model policy: %v", err))
@@ -179,6 +187,21 @@ func (h *TeamModelPoliciesHandler) UpsertTeamModelPolicy(ctx *fasthttp.RequestCt
 		SendError(ctx, fasthttp.StatusInternalServerError, "failed to reload team model policy after write")
 		return
 	}
+	ev := auditEvent{
+		ActorType:  actorType,
+		ActorID:    actorID,
+		Action:     "team_model_policy.upsert",
+		TargetType: "team_model_policy",
+		TargetID:   provider,
+		TeamID:     teamID,
+		Summary:    fmt.Sprintf("updated team model policy for provider %s", provider),
+		After:      map[string]any{"provider": provider, "allowed_models": payload.AllowedModels, "blacklisted_models": payload.BlacklistedModels},
+	}
+	if previous != nil {
+		ev.Before = map[string]any{"provider": previous.Provider, "allowed_models": previous.AllowedModels, "blacklisted_models": previous.BlacklistedModels}
+	}
+	logAudit(ev.Action, actorType, actorID, auditOutcomeOK, "team_id", teamID, "provider", provider)
+	persistAuditEvent(ctx, h.configStore, ev)
 	SendJSON(ctx, teamModelPolicyToPayload(loaded))
 }
 
@@ -191,6 +214,7 @@ func (h *TeamModelPoliciesHandler) DeleteTeamModelPolicy(ctx *fasthttp.RequestCt
 	if !ok {
 		return
 	}
+	previous, _ := h.configStore.GetTeamModelPolicy(ctx, teamID, provider)
 	if err := h.configStore.DeleteTeamModelPolicy(ctx, teamID, provider); err != nil {
 		if errors.Is(err, configstore.ErrNotFound) {
 			SendError(ctx, fasthttp.StatusNotFound, "team model policy not found")
@@ -199,6 +223,21 @@ func (h *TeamModelPoliciesHandler) DeleteTeamModelPolicy(ctx *fasthttp.RequestCt
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("failed to delete team model policy: %v", err))
 		return
 	}
+	actorType, actorID := auditRequestActor(ctx, h.configStore)
+	ev := auditEvent{
+		ActorType:  actorType,
+		ActorID:    actorID,
+		Action:     "team_model_policy.delete",
+		TargetType: "team_model_policy",
+		TargetID:   provider,
+		TeamID:     teamID,
+		Summary:    fmt.Sprintf("deleted team model policy for provider %s", provider),
+	}
+	if previous != nil {
+		ev.Before = map[string]any{"provider": previous.Provider, "allowed_models": previous.AllowedModels, "blacklisted_models": previous.BlacklistedModels}
+	}
+	logAudit(ev.Action, actorType, actorID, auditOutcomeOK, "team_id", teamID, "provider", provider)
+	persistAuditEvent(ctx, h.configStore, ev)
 	ctx.SetStatusCode(fasthttp.StatusNoContent)
 }
 

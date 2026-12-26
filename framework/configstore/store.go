@@ -31,6 +31,22 @@ type VirtualKeyQueryParams struct {
 	ForUserAssignment                  bool   // When true, exclude VKs assigned to any entity (team, customer, access profile, or user) — intended for user-assignment pickers
 }
 
+// AuditLogQueryParams narrows the persistent audit log query. All string
+// filters are exact matches; StartTime/EndTime bound created_at inclusively.
+type AuditLogQueryParams struct {
+	Action     string
+	ActorType  string
+	ActorID    string
+	ActorEmail string
+	TargetType string
+	TargetID   string
+	TeamID     string
+	StartTime  *time.Time
+	EndTime    *time.Time
+	Limit      int
+	Offset     int
+}
+
 // IdleVirtualKeyFilter narrows the idle-key report server-side. Search is a
 // case-insensitive substring match against the virtual key's name or id;
 // OnlyActive drops disabled VKs from the result. Both are additive over the
@@ -732,6 +748,11 @@ type ConfigStore interface {
 	GetTeamModelPolicy(ctx context.Context, teamID, provider string) (*tables.TableTeamModelPolicy, error)
 	UpsertTeamModelPolicy(ctx context.Context, policy *tables.TableTeamModelPolicy) error
 	DeleteTeamModelPolicy(ctx context.Context, teamID, provider string) error
+
+	// Persistent audit logs (append-only). Query methods never mutate rows.
+	CreateAuditLog(ctx context.Context, entry *tables.TableAuditLog) error
+	GetAuditLogByID(ctx context.Context, id string) (*tables.TableAuditLog, error)
+	ListAuditLogs(ctx context.Context, params AuditLogQueryParams) ([]tables.TableAuditLog, int64, error)
 
 	// Model parameters
 	GetModelParameters(ctx context.Context) ([]tables.TableModelParameters, error)

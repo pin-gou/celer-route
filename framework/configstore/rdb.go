@@ -6770,6 +6770,88 @@ func (s *RDBConfigStore) DeactivateTeamMemberScopedVirtualKeys(ctx context.Conte
 // CreateInvitation inserts a new invitations row. The BeforeSave hook
 // normalizes the email and enforces role/status enums, so callers just
 // populate the read/write fields and pass the struct in.
+// CreateAuditLog appends one persistent audit row. Audit rows are immutable:
+// there is intentionally no update or delete method on the store interface.
+func (s *RDBConfigStore) CreateAuditLog(ctx context.Context, entry *tables.TableAuditLog) error {
+	if entry == nil {
+		return errors.New("audit log entry is required")
+	}
+	if entry.ID == "" {
+		entry.ID = uuid.NewString()
+	}
+	if entry.CreatedAt.IsZero() {
+		entry.CreatedAt = time.Now().UTC()
+	} else {
+		entry.CreatedAt = entry.CreatedAt.UTC()
+	}
+	return s.DB().WithContext(ctx).Create(entry).Error
+}
+
+// GetAuditLogByID returns one audit row, or (nil, nil) when no row matches.
+func (s *RDBConfigStore) GetAuditLogByID(ctx context.Context, id string) (*tables.TableAuditLog, error) {
+	var row tables.TableAuditLog
+	if err := s.DB().WithContext(ctx).First(&row, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &row, nil
+}
+
+// ListAuditLogs returns audit rows matching the exact-match filters plus time
+// window, newest first, together with the total matching count.
+func (s *RDBConfigStore) ListAuditLogs(ctx context.Context, params AuditLogQueryParams) ([]tables.TableAuditLog, int64, error) {
+	q := s.DB().WithContext(ctx).Model(&tables.TableAuditLog{})
+	if params.Action != "" {
+		q = q.Where("action = ?", params.Action)
+	}
+	if params.ActorType != "" {
+		q = q.Where("actor_type = ?", params.ActorType)
+	}
+	if params.ActorID != "" {
+		q = q.Where("actor_id = ?", params.ActorID)
+	}
+	if params.ActorEmail != "" {
+		q = q.Where("LOWER(actor_email) = ?", strings.ToLower(strings.TrimSpace(params.ActorEmail)))
+	}
+	if params.TargetType != "" {
+		q = q.Where("target_type = ?", params.TargetType)
+	}
+	if params.TargetID != "" {
+		q = q.Where("target_id = ?", params.TargetID)
+	}
+	if params.TeamID != "" {
+		q = q.Where("team_id = ?", params.TeamID)
+	}
+	if params.StartTime != nil {
+		q = q.Where("created_at >= ?", params.StartTime.UTC())
+	}
+	if params.EndTime != nil {
+		q = q.Where("created_at <= ?", params.EndTime.UTC())
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	limit := params.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	offset := params.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	var rows []tables.TableAuditLog
+	if err := q.Order("created_at DESC").Order("id DESC").Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	return rows, total, nil
+}
+
 func (s *RDBConfigStore) CreateInvitation(ctx context.Context, inv *tables.TableInvitation) error {
 	return s.DB().WithContext(ctx).Create(inv).Error
 }

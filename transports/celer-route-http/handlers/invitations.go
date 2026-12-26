@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/fasthttp/router"
-	"github.com/google/uuid"
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/auth"
 	"github.com/pin-gou/celer-route/framework/configstore"
@@ -16,7 +15,6 @@ import (
 	"github.com/pin-gou/celer-route/framework/encrypt"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
-	"gorm.io/gorm"
 )
 
 // InvitationHandler exposes the admin-side invitation CRUD endpoints
@@ -119,20 +117,8 @@ func (h *InvitationHandler) createInvitation(ctx *fasthttp.RequestCtx) {
 	}
 	creatorID := h.adminUserIDFromContext(ctx)
 
-	now := time.Now().UTC()
-	inv := &tables.TableInvitation{
-		ID:              uuid.New().String(),
-		TeamID:          teamID,
-		Email:           email,
-		Token:           uuid.New().String(),
-		RoleInTeam:      role,
-		Status:          tables.InvitationStatusPending,
-		CreatedByUserID: creatorID,
-		ExpiresAt:       now.Add(ttl),
-		CreatedAt:       now,
-		UpdatedAt:       now,
-	}
-	if err := h.store.CreateInvitation(ctx, inv); err != nil {
+	inv, err := createInvitationRecord(ctx, h.store, teamID, email, role, creatorID, ttl)
+	if err != nil {
 		logAudit("invitation.create", auditActorAdmin, creatorID, auditOutcomeFail,
 			"team_id", teamID, "reason", "create_failed")
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to create invitation: %v", err))
@@ -140,6 +126,16 @@ func (h *InvitationHandler) createInvitation(ctx *fasthttp.RequestCtx) {
 	}
 	logAudit("invitation.create", auditActorAdmin, creatorID, auditOutcomeOK,
 		"team_id", teamID, "invitation_id", inv.ID, "role", inv.RoleInTeam)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    creatorID,
+		Action:     "invitation.create",
+		TargetType: "invitation",
+		TargetID:   inv.ID,
+		TeamID:     teamID,
+		Summary:    fmt.Sprintf("created invitation for %s as %s", inv.Email, inv.RoleInTeam),
+		After:      map[string]any{"team_id": teamID, "invitation_id": inv.ID, "email": inv.Email, "role_in_team": inv.RoleInTeam, "status": inv.Status},
+	})
 	SendJSONWithStatus(ctx, map[string]any{
 		"invitation": invitationView(inv),
 		"link":       "/invite/" + inv.Token,
@@ -194,30 +190,34 @@ func (h *InvitationHandler) revokeInvitation(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "invitation id is required")
 		return
 	}
-	inv, err := h.store.GetInvitationByID(ctx, invID)
-	if err != nil {
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load invitation: %v", err))
-		return
-	}
-	if inv == nil {
-		SendError(ctx, fasthttp.StatusNotFound, "Invitation not found")
-		return
-	}
-	if inv.Status != tables.InvitationStatusPending {
-		SendError(ctx, fasthttp.StatusConflict, "Only pending invitations can be revoked")
-		return
-	}
-	inv.MarkRevoked()
-	inv.UpdatedAt = time.Now().UTC()
 	actor := h.adminUserIDFromContext(ctx)
-	if err := h.store.UpdateInvitation(ctx, inv); err != nil {
-		logAudit("invitation.revoke", auditActorAdmin, actor, auditOutcomeFail,
-			"team_id", inv.TeamID, "invitation_id", inv.ID, "reason", "update_failed")
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to revoke invitation: %v", err))
+	inv, err := revokeInvitationRecord(ctx, h.store, "", invID, false)
+	if err != nil {
+		switch {
+		case errors.Is(err, errTeamManagementInvitationNotFound):
+			SendError(ctx, fasthttp.StatusNotFound, "Invitation not found")
+		case errors.Is(err, errTeamManagementInvitationNotReady):
+			SendError(ctx, fasthttp.StatusConflict, "Only pending invitations can be revoked")
+		default:
+			logAudit("invitation.revoke", auditActorAdmin, actor, auditOutcomeFail,
+				"invitation_id", invID, "reason", "update_failed")
+			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to revoke invitation: %v", err))
+		}
 		return
 	}
 	logAudit("invitation.revoke", auditActorAdmin, actor, auditOutcomeOK,
 		"team_id", inv.TeamID, "invitation_id", inv.ID)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "invitation.revoke",
+		TargetType: "invitation",
+		TargetID:   inv.ID,
+		TeamID:     inv.TeamID,
+		Summary:    fmt.Sprintf("revoked invitation for %s", inv.Email),
+		Before:     map[string]any{"status": tables.InvitationStatusPending},
+		After:      map[string]any{"status": inv.Status, "role_in_team": inv.RoleInTeam, "invitation_id": inv.ID, "team_id": inv.TeamID},
+	})
 	SendJSON(ctx, map[string]any{"invitation": invitationView(inv)})
 }
 
@@ -247,8 +247,19 @@ func (h *InvitationHandler) resendInvitation(ctx *fasthttp.RequestCtx) {
 		}
 		return
 	}
-	logAudit("invitation.resend", auditActorAdmin, h.adminUserIDFromContext(ctx), auditOutcomeOK,
+	actor := h.adminUserIDFromContext(ctx)
+	logAudit("invitation.resend", auditActorAdmin, actor, auditOutcomeOK,
 		"team_id", teamID, "invitation_id", inv.ID)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "invitation.resend",
+		TargetType: "invitation",
+		TargetID:   inv.ID,
+		TeamID:     teamID,
+		Summary:    fmt.Sprintf("resent invitation for %s", inv.Email),
+		After:      map[string]any{"team_id": teamID, "invitation_id": inv.ID, "role_in_team": inv.RoleInTeam, "status": inv.Status},
+	})
 	SendJSON(ctx, map[string]any{
 		"token":      inv.Token,
 		"link":       "/invite/" + inv.Token,
@@ -335,55 +346,35 @@ func (h *InvitationHandler) updateTeamMemberRole(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	if _, err := h.store.GetTeam(ctx, teamID); err != nil {
-		if errors.Is(err, configstore.ErrNotFound) {
-			SendError(ctx, fasthttp.StatusNotFound, "Team not found")
-			return
-		}
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team: %v", err))
-		return
-	}
-
-	member, err := h.store.GetTeamMembership(ctx, teamID, userID)
+	member, oldRole, err := updateTeamMemberRoleRecord(ctx, h.store, teamID, userID, role)
 	if err != nil {
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team member: %v", err))
-		return
-	}
-	if member == nil || member.Status == tables.TeamMemberStatusRemoved {
-		SendError(ctx, fasthttp.StatusNotFound, "Team member not found")
-		return
-	}
-
-	oldRole := member.RoleInTeam
-	if oldRole != role {
-		err := h.store.ExecuteTransaction(ctx, func(tx *gorm.DB) error {
-			// Only demoting an ACTIVE owner can reduce the active-owner count;
-			// invited/removed owner rows do not count as the team's owner.
-			if member.Status == tables.TeamMemberStatusActive && oldRole == tables.TeamMemberRoleOwner && role != tables.TeamMemberRoleOwner {
-				owners, cerr := h.store.CountActiveTeamOwners(ctx, teamID, tx)
-				if cerr != nil {
-					return cerr
-				}
-				if owners <= 1 {
-					return configstore.ErrLastTeamOwner
-				}
-			}
-			return h.store.UpdateTeamMemberRole(ctx, teamID, userID, role, tx)
-		})
-		if err != nil {
-			switch {
-			case errors.Is(err, configstore.ErrLastTeamOwner):
-				SendError(ctx, fasthttp.StatusConflict, "Cannot demote the last active team owner; promote another member to owner first")
-			case errors.Is(err, configstore.ErrNotFound):
-				SendError(ctx, fasthttp.StatusNotFound, "Team member not found")
-			default:
-				SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to update team member role: %v", err))
-			}
-			return
+		switch {
+		case errors.Is(err, errTeamManagementTeamNotFound):
+			SendError(ctx, fasthttp.StatusNotFound, "Team not found")
+		case errors.Is(err, errTeamManagementMemberNotFound):
+			SendError(ctx, fasthttp.StatusNotFound, "Team member not found")
+		case errors.Is(err, configstore.ErrLastTeamOwner):
+			SendError(ctx, fasthttp.StatusConflict, "Cannot demote the last active team owner; promote another member to owner first")
+		default:
+			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to update team member role: %v", err))
 		}
-		logAudit("team_member.role_change", auditActorAdmin, h.adminUserIDFromContext(ctx), auditOutcomeOK,
+		return
+	}
+	if oldRole != role {
+		actor := h.adminUserIDFromContext(ctx)
+		logAudit("team_member.role_change", auditActorAdmin, actor, auditOutcomeOK,
 			"team_id", teamID, "user_id", userID, "role", role, "previous_role", oldRole)
-		member.RoleInTeam = role
+		persistAuditEvent(ctx, h.store, auditEvent{
+			ActorType:  auditActorAdmin,
+			ActorID:    actor,
+			Action:     "team_member.role_change",
+			TargetType: "team_member",
+			TargetID:   userID,
+			TeamID:     teamID,
+			Summary:    fmt.Sprintf("changed team member role from %s to %s", oldRole, role),
+			Before:     map[string]any{"role_in_team": oldRole},
+			After:      map[string]any{"role_in_team": role, "user_id": userID, "team_id": teamID},
+		})
 	}
 
 	SendJSON(ctx, map[string]any{
@@ -414,25 +405,21 @@ func (h *InvitationHandler) removeTeamMember(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	if _, err := h.store.GetTeam(ctx, teamID); err != nil {
-		if errors.Is(err, configstore.ErrNotFound) {
-			SendError(ctx, fasthttp.StatusNotFound, "Team not found")
-			return
-		}
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team: %v", err))
-		return
-	}
-
-	member, err := h.store.GetTeamMembership(ctx, teamID, userID)
+	disabled, alreadyRemoved, err := removeTeamMemberRecord(ctx, h.store, teamID, userID)
 	if err != nil {
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team member: %v", err))
+		switch {
+		case errors.Is(err, errTeamManagementTeamNotFound):
+			SendError(ctx, fasthttp.StatusNotFound, "Team not found")
+		case errors.Is(err, errTeamManagementMemberNotFound):
+			SendError(ctx, fasthttp.StatusNotFound, "Team member not found")
+		case errors.Is(err, configstore.ErrLastTeamOwner):
+			SendError(ctx, fasthttp.StatusConflict, "Cannot remove the last active team owner; promote another member to owner first")
+		default:
+			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to remove team member: %v", err))
+		}
 		return
 	}
-	if member == nil {
-		SendError(ctx, fasthttp.StatusNotFound, "Team member not found")
-		return
-	}
-	if member.Status == tables.TeamMemberStatusRemoved {
+	if alreadyRemoved {
 		SendJSON(ctx, map[string]any{
 			"message":               "Team member was already removed",
 			"disabled_virtual_keys": []string{},
@@ -440,61 +427,21 @@ func (h *InvitationHandler) removeTeamMember(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	// One transaction: the status flip and the key deactivation must not
-	// diverge (a removed member with live team-scoped keys still burns the
-	// team's quota, and a disabled key set with an active membership is a
-	// confusing half-state). The handler owns the transaction so the fake
-	// store in tests exercises the same call sequence as production.
-	var disabled []string
-	err = h.store.ExecuteTransaction(ctx, func(tx *gorm.DB) error {
-		// Removing the last active owner would leave the team ownerless, so
-		// check in the same transaction as the status flip.
-		if member.Status == tables.TeamMemberStatusActive && member.RoleInTeam == tables.TeamMemberRoleOwner {
-			owners, cerr := h.store.CountActiveTeamOwners(ctx, teamID, tx)
-			if cerr != nil {
-				return cerr
-			}
-			if owners <= 1 {
-				return configstore.ErrLastTeamOwner
-			}
-		}
-		if err := h.store.UpdateTeamMemberStatus(ctx, teamID, userID, tables.TeamMemberStatusRemoved, tx); err != nil {
-			return err
-		}
-		ids, err := h.store.DeactivateTeamMemberScopedVirtualKeys(ctx, teamID, userID, tx)
-		if err != nil {
-			return err
-		}
-		disabled = ids
-		return nil
-	})
-	if err != nil {
-		switch {
-		case errors.Is(err, configstore.ErrLastTeamOwner):
-			SendError(ctx, fasthttp.StatusConflict, "Cannot remove the last active team owner; promote another member to owner first")
-		case errors.Is(err, configstore.ErrNotFound):
-			SendError(ctx, fasthttp.StatusNotFound, "Team member not found")
-		default:
-			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to remove team member: %v", err))
-		}
-		return
-	}
-
-	logAudit("team_member.remove", auditActorAdmin, h.adminUserIDFromContext(ctx), auditOutcomeOK,
+	actor := h.adminUserIDFromContext(ctx)
+	logAudit("team_member.remove", auditActorAdmin, actor, auditOutcomeOK,
 		"team_id", teamID, "user_id", userID, "disabled_virtual_keys", fmt.Sprintf("%d", len(disabled)))
-
-	// The DB flags are authoritative, but the governance plugin evaluates
-	// against an in-memory snapshot. Evict the deactivated keys now so a removed
-	// member cannot keep spending the team quota until the next reload. A reload
-	// failure must not fail the request: the membership/status writes already
-	// committed, and the next config load will pick the flags up.
-	if h.governanceManager != nil {
-		for _, vkID := range disabled {
-			if _, err := h.governanceManager.ReloadVirtualKey(ctx, vkID); err != nil {
-				logger.Warn("Failed to reload deactivated virtual key %s after removing team member %s: %v", vkID, userID, err)
-			}
-		}
-	}
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "team_member.remove",
+		TargetType: "team_member",
+		TargetID:   userID,
+		TeamID:     teamID,
+		Summary:    fmt.Sprintf("removed team member and deactivated %d team-scoped virtual key(s)", len(disabled)),
+		Before:     map[string]any{"status": tables.TeamMemberStatusActive},
+		After:      map[string]any{"status": tables.TeamMemberStatusRemoved, "user_id": userID, "team_id": teamID, "disabled_virtual_keys": disabled, "count": len(disabled)},
+	})
+	reloadDeactivatedVirtualKeys(ctx, h.governanceManager, disabled, fmt.Sprintf("removing team member %s from team %s", userID, teamID))
 
 	SendJSON(ctx, map[string]any{
 		"message":               "Team member removed",

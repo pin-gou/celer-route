@@ -15,7 +15,6 @@ import (
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
-	"gorm.io/gorm"
 )
 
 // KeyRequestHandler exposes member-side "submit request" + admin-side
@@ -33,6 +32,7 @@ import (
 // would bypass the accept-invitation flow, and marking the request approved
 // while leaving the row invited is a silent no-op. The handler maps it to 409.
 var errJoinTeamInvited = errors.New("user has a pending invitation to this team; accept the invitation instead")
+
 type KeyRequestHandler struct {
 	store configstore.ConfigStore
 	// governanceManager is optional. When present, an approved extend_quota
@@ -320,20 +320,13 @@ func (h *KeyRequestHandler) approve(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "request id is required")
 		return
 	}
-	payload := struct {
-		VirtualKeyID  string   `json:"virtual_key_id,omitempty"`
-		DecisionNote  string   `json:"decision_note,omitempty"`
-		BudgetLimit   *float64 `json:"budget_limit,omitempty"`
-		ResetDuration string   `json:"reset_duration,omitempty"`
-	}{}
+	payload := keyRequestApprovePayload{}
 	if len(ctx.PostBody()) > 0 {
 		if err := json.Unmarshal(ctx.PostBody(), &payload); err != nil {
 			SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
 			return
 		}
 	}
-	// A grant is two halves of one statement: a limit with no window (or vice
-	// versa) is ambiguous, so reject rather than silently ignoring half of it.
 	hasLimit := payload.BudgetLimit != nil
 	resetDuration := strings.TrimSpace(payload.ResetDuration)
 	hasDuration := resetDuration != ""
@@ -360,118 +353,27 @@ func (h *KeyRequestHandler) approve(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	// Validate the grant before touching any state. The owner check keeps a
-	// dangling scope_id from being created: user-scoped model configs carry no
-	// FK on scope_id, so an orphan would be invisible to the governance store.
-	applyQuota := hasLimit && req.Kind == tables.KeyRequestKindExtendQuota
-	if applyQuota {
-		user, err := h.store.GetUserByID(ctx, req.UserID)
-		if err != nil {
-			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load user: %v", err))
-			return
-		}
-		if user == nil {
-			SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("User '%s' not found", req.UserID))
-			return
-		}
-		grant := newBudgetFromRequest(CreateBudgetRequest{MaxLimit: *payload.BudgetLimit, ResetDuration: resetDuration}, false)
-		if err := validateBudget(&grant); err != nil {
-			SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("Invalid quota grant: %v", err))
-			return
-		}
-	}
-
 	approver := h.adminUserIDFromContext(ctx)
-	now := time.Now().UTC()
-	req.MarkApproved(approver, payload.DecisionNote, now)
-	if payload.VirtualKeyID != "" {
-		req.VirtualKeyID = &payload.VirtualKeyID
-	}
-
-	// join_team side effect: resolve/create/restore the membership row and
-	// mark the request approved in ONE transaction, so an error can never
-	// leave "approved but membership unchanged" (or the reverse). VK creation
-	// and re-enabling old team-scoped keys remain separate admin actions — a
-	// removed member rejoining gets a fresh active membership but their old
-	// deactivated VKs stay off until an admin (or the member) creates/enables
-	// one.
-	if req.Kind == tables.KeyRequestKindJoinTeam {
-		err := h.store.ExecuteTransaction(ctx, func(tx *gorm.DB) error {
-			existing, err := h.store.GetTeamMembership(ctx, req.TeamID, req.UserID)
-			if err != nil {
-				return err
-			}
-			switch {
-			case existing == nil:
-				member := &tables.TableTeamMember{
-					ID:         uuid.New().String(),
-					TeamID:     req.TeamID,
-					UserID:     req.UserID,
-					RoleInTeam: tables.TeamMemberRoleMember,
-					Status:     tables.TeamMemberStatusActive,
-					JoinedAt:   now,
-					CreatedAt:  now,
-					UpdatedAt:  now,
-				}
-				if err := h.store.CreateTeamMember(ctx, member, tx); err != nil {
-					return err
-				}
-			case existing.Status == tables.TeamMemberStatusInvited:
-				return errJoinTeamInvited
-			case existing.Status == tables.TeamMemberStatusRemoved:
-				if err := h.store.RestoreTeamMemberForJoin(ctx, req.TeamID, req.UserID, now, tx); err != nil {
-					return err
-				}
-			case existing.Status == tables.TeamMemberStatusActive:
-				// Already active: approval is idempotent with respect to the
-				// membership row. Do not create a duplicate or rewrite role.
-			default:
-				return fmt.Errorf("unsupported team membership status %q", existing.Status)
-			}
-			return h.store.UpdateKeyRequest(ctx, req, tx)
-		})
-		if err != nil {
-			switch {
-			case errors.Is(err, errJoinTeamInvited):
-				SendError(ctx, fasthttp.StatusConflict, err.Error())
-			case errors.Is(err, configstore.ErrNotFound):
-				SendError(ctx, fasthttp.StatusConflict, "Team membership changed while approving; retry")
-			default:
-				SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to approve join_team request: %v", err))
-			}
-			return
-		}
-		SendJSON(ctx, map[string]any{
-			"key_request":          h.viewForRequest(ctx, req),
-			"message":              "Key request approved",
-			"member_quota_applied": false,
-		})
+	memberQuotaApplied, status, errMsg := applyKeyRequestApproval(ctx, h.store, h.governanceManager, req, approver, payload)
+	if status != 0 {
+		SendError(ctx, status, errMsg)
 		return
 	}
-
-	if applyQuota {
-		mcID, err := h.applyMemberQuota(ctx, req.UserID, *payload.BudgetLimit, resetDuration)
-		if err != nil {
-			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to apply member quota: %v", err))
-			return
-		}
-		// Load the grant into the store that enforces spend. Non-fatal: the row
-		// is committed, and a failed reload is corrected by the next config load.
-		if h.governanceManager != nil {
-			if _, err := h.governanceManager.ReloadModelConfig(ctx, mcID); err != nil {
-				logger.Error("failed to reload member quota model config %s in memory: %v", mcID, err)
-			}
-		}
-	}
-
-	if err := h.store.UpdateKeyRequest(ctx, req); err != nil {
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to update key request: %v", err))
-		return
-	}
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    approver,
+		Action:     "key_request.approve",
+		TargetType: "key_request",
+		TargetID:   req.ID,
+		TeamID:     req.TeamID,
+		Summary:    fmt.Sprintf("approved %s request for user %s", req.Kind, req.UserID),
+		Before:     map[string]any{"status": tables.KeyRequestStatusPending},
+		After:      map[string]any{"status": req.Status, "kind": req.Kind, "user_id": req.UserID, "team_id": req.TeamID, "key_request_id": req.ID, "budget_limit": payload.BudgetLimit, "reset_duration": resetDuration, "member_quota_applied": memberQuotaApplied},
+	})
 	SendJSON(ctx, map[string]any{
 		"key_request":          h.viewForRequest(ctx, req),
 		"message":              "Key request approved",
-		"member_quota_applied": applyQuota,
+		"member_quota_applied": memberQuotaApplied,
 	})
 }
 
@@ -483,63 +385,7 @@ func (h *KeyRequestHandler) approve(ctx *fasthttp.RequestCtx) {
 // by UpdateBudget, so approving a top-up never resets what the member already
 // spent.
 func (h *KeyRequestHandler) applyMemberQuota(ctx context.Context, userID string, limit float64, resetDuration string) (string, error) {
-	scopeID := userID
-	mc, err := h.store.GetModelConfig(ctx, tables.ModelConfigScopeUser, &scopeID, tables.ModelConfigAllModels, nil)
-	if err != nil && !errors.Is(err, configstore.ErrNotFound) {
-		return "", err
-	}
-	// mcID is what the caller reloads into the in-memory store.
-	mcID := ""
-	if mc != nil {
-		mcID = mc.ID
-	}
-	now := time.Now().UTC()
-	err = h.store.ExecuteTransaction(ctx, func(tx *gorm.DB) error {
-		if mc == nil {
-			mc = &tables.TableModelConfig{
-				ID:        uuid.NewString(),
-				ModelName: tables.ModelConfigAllModels,
-				Scope:     tables.ModelConfigScopeUser,
-				ScopeID:   &scopeID,
-				CreatedAt: now,
-				UpdatedAt: now,
-			}
-			mcID = mc.ID
-			if err := h.store.CreateModelConfig(ctx, mc, tx); err != nil {
-				return err
-			}
-			budget := newBudgetFromRequest(CreateBudgetRequest{MaxLimit: limit, ResetDuration: resetDuration}, mc.CalendarAligned)
-			budget.ModelConfigID = &mc.ID
-			return h.store.CreateBudget(ctx, &budget, tx)
-		}
-
-		var keep *tables.TableBudget
-		for i := range mc.Budgets {
-			if keep == nil {
-				b := mc.Budgets[i]
-				keep = &b
-				continue
-			}
-			if err := h.store.DeleteBudget(ctx, mc.Budgets[i].ID, tx); err != nil {
-				return err
-			}
-		}
-		if keep == nil {
-			budget := newBudgetFromRequest(CreateBudgetRequest{MaxLimit: limit, ResetDuration: resetDuration}, mc.CalendarAligned)
-			budget.ModelConfigID = &mc.ID
-			return h.store.CreateBudget(ctx, &budget, tx)
-		}
-		keep.MaxLimit = limit
-		keep.ResetDuration = resetDuration
-		// The grant is not quarterly unless the admin said so; leaving a stale
-		// reset_config behind would make the API reject the next write.
-		keep.ResetConfig = nil
-		keep.ModelConfigID = &mc.ID
-		// Deliberately no UpdateModelConfig here: Save would re-upsert every
-		// association still on mc.Budgets, resurrecting the rows deleted above.
-		return h.store.UpdateBudget(ctx, keep, tx)
-	})
-	return mcID, err
+	return applyMemberQuotaToUser(ctx, h.store, userID, limit, resetDuration)
 }
 
 // reject handles POST /api/governance/key-requests/:req_id/reject. We
@@ -579,12 +425,21 @@ func (h *KeyRequestHandler) reject(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	approver := h.adminUserIDFromContext(ctx)
-	now := time.Now().UTC()
-	req.MarkRejected(approver, reason, now)
-	if err := h.store.UpdateKeyRequest(ctx, req); err != nil {
+	if err := rejectKeyRequestRecord(ctx, h.store, req, approver, reason); err != nil {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to update key request: %v", err))
 		return
 	}
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    approver,
+		Action:     "key_request.reject",
+		TargetType: "key_request",
+		TargetID:   req.ID,
+		TeamID:     req.TeamID,
+		Summary:    fmt.Sprintf("rejected %s request for user %s", req.Kind, req.UserID),
+		Before:     map[string]any{"status": tables.KeyRequestStatusPending},
+		After:      map[string]any{"status": req.Status, "kind": req.Kind, "user_id": req.UserID, "team_id": req.TeamID, "key_request_id": req.ID, "decision_note": reason},
+	})
 	SendJSON(ctx, map[string]any{
 		"key_request": h.viewForRequest(ctx, req),
 		"message":     "Key request rejected",

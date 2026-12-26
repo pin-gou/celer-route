@@ -186,6 +186,17 @@ func (h *AlertingHandler) createAlertRule(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	h.invalidateRules()
+	actor := auditAdminActor(ctx, h.store)
+	logAudit("alert_rule.create", auditActorAdmin, actor, auditOutcomeOK, "alert_rule_id", rule.ID, "metric", rule.Metric)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "alert_rule.create",
+		TargetType: "alert_rule",
+		TargetID:   rule.ID,
+		Summary:    fmt.Sprintf("created alert rule %s (%s)", rule.Name, rule.Metric),
+		After:      map[string]any{"alert_rule_id": rule.ID, "name": rule.Name, "metric": rule.Metric, "threshold": rule.Threshold, "comparison": rule.Comparison, "enabled": rule.Status == tables.AlertStatusEnabled, "scope_type": rule.ScopeType, "scope_id": rule.ScopeID},
+	})
 	SendJSON(ctx, rule)
 }
 
@@ -221,6 +232,18 @@ func (h *AlertingHandler) updateAlertRule(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	h.invalidateRules()
+	actor := auditAdminActor(ctx, h.store)
+	logAudit("alert_rule.update", auditActorAdmin, actor, auditOutcomeOK, "alert_rule_id", merged.ID, "metric", merged.Metric)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "alert_rule.update",
+		TargetType: "alert_rule",
+		TargetID:   merged.ID,
+		Summary:    fmt.Sprintf("updated alert rule %s", merged.Name),
+		Before:     map[string]any{"alert_rule_id": existing.ID, "name": existing.Name, "metric": existing.Metric, "threshold": existing.Threshold, "comparison": existing.Comparison, "enabled": existing.Status == tables.AlertStatusEnabled, "scope_type": existing.ScopeType, "scope_id": existing.ScopeID},
+		After:      map[string]any{"alert_rule_id": merged.ID, "name": merged.Name, "metric": merged.Metric, "threshold": merged.Threshold, "comparison": merged.Comparison, "enabled": merged.Status == tables.AlertStatusEnabled, "scope_type": merged.ScopeType, "scope_id": merged.ScopeID},
+	})
 	SendJSON(ctx, merged)
 }
 
@@ -243,6 +266,17 @@ func (h *AlertingHandler) deleteAlertRule(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	h.invalidateRules()
+	actor := auditAdminActor(ctx, h.store)
+	logAudit("alert_rule.delete", auditActorAdmin, actor, auditOutcomeOK, "alert_rule_id", id)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorAdmin,
+		ActorID:    actor,
+		Action:     "alert_rule.delete",
+		TargetType: "alert_rule",
+		TargetID:   id,
+		Summary:    fmt.Sprintf("deleted alert rule %s", id),
+		After:      map[string]any{"alert_rule_id": id},
+	})
 	SendJSON(ctx, map[string]any{"deleted": id})
 }
 
