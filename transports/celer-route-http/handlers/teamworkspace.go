@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/fasthttp/router"
+	"github.com/google/uuid"
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
@@ -62,6 +63,9 @@ func (h *TeamWorkspaceHandler) RegisterRoutes(r *router.Router, memberMW ...sche
 	r.GET("/api/member/teams/{team_id}/model-policies/{provider}", lib.ChainMiddlewares(h.getModelPolicy, memberMW...))
 	r.PUT("/api/member/teams/{team_id}/model-policies/{provider}", lib.ChainMiddlewares(h.upsertModelPolicy, memberMW...))
 	r.DELETE("/api/member/teams/{team_id}/model-policies/{provider}", lib.ChainMiddlewares(h.deleteModelPolicy, memberMW...))
+	r.GET("/api/member/teams/{team_id}/quotas", lib.ChainMiddlewares(h.listMemberQuotas, memberMW...))
+	r.PUT("/api/member/teams/{team_id}/quotas/{user_id}", lib.ChainMiddlewares(h.upsertMemberQuota, memberMW...))
+	r.DELETE("/api/member/teams/{team_id}/quotas/{user_id}", lib.ChainMiddlewares(h.deleteMemberQuota, memberMW...))
 }
 
 func teamIDFromWorkspaceCtx(ctx *fasthttp.RequestCtx) string {
@@ -417,6 +421,8 @@ func (h *TeamWorkspaceHandler) removeMember(ctx *fasthttp.RequestCtx) {
 		After:      map[string]any{"status": tables.TeamMemberStatusRemoved, "user_id": userID, "team_id": access.teamID, "disabled_virtual_keys": disabled, "count": len(disabled)},
 	})
 	reloadDeactivatedVirtualKeys(ctx, h.governanceManager, disabled, fmt.Sprintf("removing team member %s from team %s", userID, access.teamID))
+	// Evict any team member quota (D5) for the removed member from the hot path.
+	reloadTeamMemberQuota(ctx, h.governanceManager, access.teamID, userID, "removing team member")
 	SendJSON(ctx, map[string]any{"message": "Team member removed", "disabled_virtual_keys": disabled})
 }
 
@@ -824,4 +830,218 @@ func (h *TeamWorkspaceHandler) deleteModelPolicy(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	h.modelPolicyHandler().DeleteTeamModelPolicy(ctx)
+}
+
+// teamMemberQuotaView renders one team member quota row for the team
+// workspace. It joins safe user display fields (email/display_name) and the
+// membership status, and never exposes provider key or credential metadata.
+func (h *TeamWorkspaceHandler) teamMemberQuotaView(ctx *fasthttp.RequestCtx, q *tables.TableTeamMemberQuota) map[string]any {
+	if q == nil {
+		return nil
+	}
+	view := map[string]any{
+		"id":                 q.ID,
+		"team_id":            q.TeamID,
+		"user_id":            q.UserID,
+		"max_limit":          q.MaxLimit,
+		"current_usage":      q.CurrentUsage,
+		"reset_duration":     q.ResetDuration,
+		"last_reset":         q.LastReset.UTC().Format(time.RFC3339),
+		"created_by_user_id": q.CreatedByUserID,
+		"created_at":         q.CreatedAt.UTC().Format(time.RFC3339),
+		"updated_at":         q.UpdatedAt.UTC().Format(time.RFC3339),
+	}
+	if user, err := h.store.GetUserByID(ctx, q.UserID); err == nil && user != nil {
+		view["email"] = user.Email
+		view["display_name"] = user.DisplayName
+	}
+	if member, err := h.store.GetTeamMembership(ctx, q.TeamID, q.UserID); err == nil && member != nil {
+		view["member_status"] = member.Status
+	} else {
+		view["member_status"] = "unknown"
+	}
+	return view
+}
+
+func (h *TeamWorkspaceHandler) listMemberQuotas(ctx *fasthttp.RequestCtx) {
+	access, ok := h.resolveTeamWorkspaceAccess(ctx)
+	if !ok {
+		return
+	}
+	if !requireTeamManager(ctx, access) {
+		return
+	}
+	rows, err := h.store.ListTeamMemberQuotasByTeam(ctx, access.teamID)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to list team member quotas: %v", err))
+		return
+	}
+	out := make([]map[string]any, 0, len(rows))
+	for i := range rows {
+		out = append(out, h.teamMemberQuotaView(ctx, &rows[i]))
+	}
+	SendJSON(ctx, map[string]any{"quotas": out, "total": len(out)})
+}
+
+func (h *TeamWorkspaceHandler) upsertMemberQuota(ctx *fasthttp.RequestCtx) {
+	access, ok := h.resolveTeamWorkspaceAccess(ctx)
+	if !ok {
+		return
+	}
+	if !requireTeamManager(ctx, access) {
+		return
+	}
+	userID := strings.TrimSpace(valueFromUserValue(ctx.UserValue("user_id")))
+	if userID == "" {
+		SendError(ctx, fasthttp.StatusNotFound, "Team member not found")
+		return
+	}
+	payload := struct {
+		MaxLimit      *float64 `json:"max_limit"`
+		ResetDuration string   `json:"reset_duration"`
+	}{}
+	if err := json.Unmarshal(ctx.PostBody(), &payload); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
+		return
+	}
+	if payload.MaxLimit == nil {
+		SendError(ctx, fasthttp.StatusBadRequest, "max_limit is required")
+		return
+	}
+	resetDuration := strings.TrimSpace(payload.ResetDuration)
+	probe := tables.TableBudget{MaxLimit: *payload.MaxLimit, ResetDuration: resetDuration}
+	if err := validateBudget(&probe); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("Invalid team member quota: %v", err))
+		return
+	}
+	target, err := h.store.GetTeamMembership(ctx, access.teamID, userID)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team member: %v", err))
+		return
+	}
+	if target == nil || target.Status != tables.TeamMemberStatusActive {
+		// Fold missing/non-active target into the same 404 as other member routes.
+		SendError(ctx, fasthttp.StatusNotFound, "Team member not found")
+		return
+	}
+	before, err := h.store.GetTeamMemberQuota(ctx, access.teamID, userID)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team member quota: %v", err))
+		return
+	}
+	now := time.Now().UTC()
+	creator := access.userID
+	desired := &tables.TableTeamMemberQuota{
+		ID:              uuid.NewString(),
+		TeamID:          access.teamID,
+		UserID:          userID,
+		MaxLimit:        *payload.MaxLimit,
+		ResetDuration:   resetDuration,
+		LastReset:       now,
+		CreatedByUserID: &creator,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	upserted, err := h.store.UpsertTeamMemberQuotaConfig(ctx, desired)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to save team member quota: %v", err))
+		return
+	}
+	reloadTeamMemberQuota(ctx, h.governanceManager, access.teamID, userID, "upserting team member quota")
+
+	beforeView := map[string]any{"status": "absent"}
+	if before != nil {
+		beforeView = map[string]any{
+			"max_limit":      before.MaxLimit,
+			"reset_duration": before.ResetDuration,
+			"quota_id":       before.ID,
+		}
+	}
+	afterView := map[string]any{
+		"user_id":        userID,
+		"team_id":        access.teamID,
+		"quota_id":       upserted.ID,
+		"max_limit":      upserted.MaxLimit,
+		"reset_duration": upserted.ResetDuration,
+		"status":         "active",
+	}
+	logAudit("team_member_quota.upsert", auditActorMember, access.userID, auditOutcomeOK,
+		"team_id", access.teamID, "user_id", userID, "max_limit", fmt.Sprintf("%.2f", upserted.MaxLimit), "reset_duration", upserted.ResetDuration)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorMember,
+		ActorID:    access.userID,
+		Action:     "team_member_quota.upsert",
+		TargetType: "team_member_quota",
+		TargetID:   userID,
+		TeamID:     access.teamID,
+		Summary:    fmt.Sprintf("set team member quota for user %s (%s / %s)", userID, formatUSDAmountAudit(upserted.MaxLimit), upserted.ResetDuration),
+		Before:     beforeView,
+		After:      afterView,
+	})
+	SendJSON(ctx, map[string]any{
+		"message": "Team member quota updated",
+		"quota":   h.teamMemberQuotaView(ctx, upserted),
+	})
+}
+
+func formatUSDAmountAudit(limit float64) string {
+	return fmt.Sprintf("$%.2f", limit)
+}
+
+func (h *TeamWorkspaceHandler) deleteMemberQuota(ctx *fasthttp.RequestCtx) {
+	access, ok := h.resolveTeamWorkspaceAccess(ctx)
+	if !ok {
+		return
+	}
+	if !requireTeamManager(ctx, access) {
+		return
+	}
+	userID := strings.TrimSpace(valueFromUserValue(ctx.UserValue("user_id")))
+	if userID == "" {
+		SendError(ctx, fasthttp.StatusNotFound, "Team member quota not found")
+		return
+	}
+	before, err := h.store.GetTeamMemberQuota(ctx, access.teamID, userID)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team member quota: %v", err))
+		return
+	}
+	if before == nil {
+		SendError(ctx, fasthttp.StatusNotFound, "Team member quota not found")
+		return
+	}
+	if err := h.store.DeleteTeamMemberQuota(ctx, access.teamID, userID); err != nil {
+		if errors.Is(err, configstore.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusNotFound, "Team member quota not found")
+			return
+		}
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to delete team member quota: %v", err))
+		return
+	}
+	reloadTeamMemberQuota(ctx, h.governanceManager, access.teamID, userID, "deleting team member quota")
+	beforeView := map[string]any{
+		"max_limit":      before.MaxLimit,
+		"reset_duration": before.ResetDuration,
+		"quota_id":       before.ID,
+	}
+	afterView := map[string]any{
+		"user_id":  userID,
+		"team_id":  access.teamID,
+		"quota_id": before.ID,
+		"status":   "deleted",
+	}
+	logAudit("team_member_quota.delete", auditActorMember, access.userID, auditOutcomeOK,
+		"team_id", access.teamID, "user_id", userID)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorMember,
+		ActorID:    access.userID,
+		Action:     "team_member_quota.delete",
+		TargetType: "team_member_quota",
+		TargetID:   userID,
+		TeamID:     access.teamID,
+		Summary:    fmt.Sprintf("deleted team member quota for user %s", userID),
+		Before:     beforeView,
+		After:      afterView,
+	})
+	SendJSON(ctx, map[string]any{"message": "Team member quota deleted"})
 }

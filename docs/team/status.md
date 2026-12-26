@@ -21,6 +21,7 @@
 | `governance_budgets`（`budget.go`） | 可挂在 VK / Team / Customer / User 作用域模型配置 / ProviderConfig / ModelConfig 上 | `max_limit`、`current_usage`、`reset_duration`、`last_reset`、override 字段 | 已实现：CRUD、检查、用后回写 |
 | `governance_model_configs`（`modelconfig.go`） | 全局 / VK / 用户 / 团队作用域 | `scope`、`scope_id`、`model_name`、`provider`、`budgets`、`rate_limit_id` | 已实现：scoped 预算/限流检查；成员额度落在 `scope=user` + wildcard `model_name` 上 |
 | `team_model_policies`（`teammodelpolicy.go`） | 团队 × provider 模型策略 | `allowed_models`、`blacklisted_models`（黑名单优先；空白名单=全禁） | 已实现：管理面 CRUD + 请求门禁 + `/v1/models` 收窄；团队 owner/admin 工作台可读写本团队策略 |
+| `team_member_quotas`（`teammemberquota.go`） | 团队 × 成员（`(team_id,user_id)` 唯一） | `max_limit`、`reset_duration`、自管 `current_usage`、`last_reset`、`created_by_user_id` | 已实现（P2a / D5）：团队 owner/admin 工作台 `/api/member/teams/{team_id}/quotas` GET/PUT/DELETE；仅对本团队 active 成员生效；治理热路径在 Team 预算后新增 Step 3.5 检查（仅 `request.Model != ""`），用量由 `UsageTracker` 计入并周期 reset/dump；写审计 `team_member_quota.upsert/delete` |
 | `audit_logs`（`auditlog.go`） | 全局 / 团队安全审计（只追加） | `actor_type`/`actor_id`/`actor_email`/`action`/`target_type`/`target_id`/`team_id`/`summary`/`before_json`/`after_json`/`request_id`/`ip`/`created_at`；5 个查询索引 | 已实现：迁移 `add_audit_logs_table`（幂等 + 可回滚）、白名单 diff/best-effort 写入 helper、admin `GET /api/audit-logs` + `GET /api/audit-logs/{id}`、`/workspace/audit` UI；覆盖团队工作台写操作及 provider rotate / 用户与 VK 安全写 / 价簿与对账 / 告警规则 / 预算相关写路径；不含密钥/令牌/密码 |
 | `config_keys`（`key.go`） | provider 密钥 | `provider`、`key_id`、`models`、`weight`、`budgets`、`config_hash` | 已实现；凭证轮换 `POST /api/providers/{provider}/keys/{key_id}/rotate`（原地替换 Value、保留 KeyID/Name，additive 返回 `refresh_status`/`warnings`；结构化 actor 日志，无审计表） |
 
@@ -46,6 +47,7 @@
 | Step 1 | VK 身份（存在/active/过期/provider/model 过滤）＋ VK 级预算/限流层级 |
 | Step 2 | Customer 预算（VK 直属 customer，或经 `EffectiveTeamID` 解析到团队所属 customer） |
 | Step 3 | Team 预算（`EffectiveTeamID`：owned `team_id` 优先，其次 `scope_team_id`） |
+| Step 3.5 | 团队内成员额度（`team_member_quotas`，按 `(EffectiveTeamID, UserID)`；仅 `request.Model != ""`；无配额行=跳过；与个人总额/团队预算 AND） |
 | Step 4 | User 预算 / 限流 / user-scoped model config |
 
 设计约束：**VK 身份检查先于层级状态**——否则一张已吊销的 key 若挂在超预算团队上会返回 429 而不是 403，会向攻击者泄露拓扑。
@@ -110,7 +112,8 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
 | 存量 `allow_all_keys` 团队 VK 的批量迁移 | ❌ 未实现（刻意只提供只读排查端点 + UI 逐键修复闭环，不提供批量写端点） |
 | 持久化审计底座与管理员审计中心 | ✅ 已实现：`audit_logs` 表 + 幂等迁移；`persistAuditEvent` 白名单裁剪/长度截断/best-effort（失败仅告警不回滚业务）；`GET /api/audit-logs` 支持 action/actor_type/actor_id/actor_email/target_type/target_id/team_id/时间窗/分页与总数，`GET /api/audit-logs/{id}`；`/workspace/audit` 列表+过滤+详情 Sheet；覆盖团队工作台全部写操作及 provider key rotate、用户停用/重置令牌/角色状态、admin/member VK rotate/disable/delete、标准价簿/定价档/对账 apply、告警规则 CRUD、VK 预算 override 与团队/客户/模型配置写入；**不记录密钥/令牌/密码/明文凭证** |
 | 审计未实现边界 | ❌ 团队 owner 只读审计端点/UI、CSV 导出、审计留存清理 job（均留后续阶段）；审计写入为同步 best-effort，无异步队列；未做启动期历史进程日志回填；OSS 无独立 `POST/PUT/DELETE /api/governance/budgets` 端点（预算写入通过 VK/团队/客户/模型配置与 override 端点发生，已覆盖审计） |
-| 团队 owner 未实现边界（P1 之外） | ❌ 按团队成员额度 `team_member_quotas`（P2）、团队日志元数据投影（P2）、团队只读账单（P3）、站内通知/外部通道（P4）、团队审计只读（P5）；团队工作台不开放共享模板 VK/provider key/团队预算/定价档写入 |
+| 团队内成员额度（P2a / D5） | ✅ 已实现：新表 `team_member_quotas`（幂等可回滚迁移 `add_team_member_quotas_table`，唯一索引 `(team_id,user_id)`）；自管 `current_usage/reset_duration/last_reset`（不复用 `governance_budgets` 行，避免污染预算列表/重置/删除与告警路径）；`LocalGovernanceStore` 启动加载仅安装 active 成员 + 存在团队的行，新增 `CheckTeamMemberQuota`（Step 3.5，402 预算超限语义）与 `UpdateTeamMemberQuotaUsageInMemory`（CAS 无丢增量）、`ResetExpiredTeamMemberQuotasInMemory` + `ResetExpiredTeamMemberQuotas` + `DumpTeamMemberQuotas`（接入 tracker 10s worker/启动/关闭）；团队额度 PUT/DELETE/成员移除/退出/接受邀请/join_team 审批后均通过 `ReloadTeamMemberQuota` 热刷新或驱逐；`GET /api/member/quota` additive 返回本人 active 团队的 `team_member_quotas` 水位与说明；前端团队工作台新增「成员额度」Tab、成员用量页新增团队内额度卡片；中英文 locale 同步 |
+| 团队 owner 未实现边界（P1 之外） | ❌ 团队日志元数据投影（P2b）、团队只读账单（P3）、站内通知/外部通道（P4）、团队审计只读（P5）；团队工作台不开放共享模板 VK/provider key/团队预算/定价档写入；团队内成员额度仅约束 LLM 推理请求（MCP 工具调用不计入） |
 | 未实现安全边界 | ❌ key/salt 轮换工具（`rotate-key` reserved/unsupported）、MCP `allow_private_network` 字段、2FA/TOTP、登录失败锁定/限流、多管理员/RBAC 新资源、团队 owner 标准账单只读视图、成员端/团队 owner 告警中心（均留后续独立安全立项/迁移评审；持久化审计底座与团队 owner 工作台已于 P1 落地） |
 | 团队 `cost-by-vk` 的 SQL 级 team 过滤 | ✅ 已实现：cost-by-vk 传入 `TeamIDs` 查询真实 VK 排行，不再先查全站再内存筛团队行 |
 | 成员/团队 owner 标准账单只读视图 | ❌ 未实现（默认只做 admin 标准账单；成员/团队侧保持只读 actual 并显式标注，留待后续评审） |
@@ -202,6 +205,9 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
   若未来需要在日志列表直接展示姓名，需补解析且注意热路径开销。
 - **旧成员会话的撤销盲区**：`sessions.user_id` 列上线前的成员会话为 NULL，成员改密码/退出所有设备时不会被删除，
   最长 30 天自然过期；如需立即全部失效，需要单独的存量迁移或运维清理脚本。
+- **团队内成员额度为单进程内存 CAS + 周期落库**：10s dump 周期内未落库用量在进程崩溃时可能丢失；当前不参与
+  ghost-node reconciliation，多节点下各节点内存用量独立不共享；窗口为滚动 UTC（非 calendar aligned）。如需强一致/
+  多节点共享需后续接入分布式预算/幂等重算机制。
 
 24. **团队 owner 工作台授权来源与折叠语义**：`/api/member/teams/{team_id}/*` 只认 member session
     (`BifrostContextKeyMemberUserID`)，绝不读取请求体/query 的 `user_id`；团队不存在、非成员、
@@ -217,3 +223,23 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
     有长度上限；`actor_email` 在写入时快照；`request_id` 取 `x-request-id` 缺失则生成；`ip` 取
     `RemoteAddr`（不信任 XFF）。审计查询仅 admin 鉴权；暂无团队审计只读端点/CSV 导出/留存清理 job。
     新增敏感写 handler 时必须同步调用 `persistAuditEvent` 并补哨兵脱敏测试。
+26. **团队内成员额度（`team_member_quotas`）与个人总额/团队预算互相独立且 AND**：
+    - 个人总额仍是 `scope=user` wildcard 模型配置预算（跨团队、覆盖为新总额、平台管理员含 `extend_quota` 审批）；
+      团队内额度是独立表按 `(team_id,user_id)` 一行，仅本团队生效，由团队 owner/admin 管理，不回退到给
+      `governance_model_configs` 加 `scope_team_id`。无配额行时治理行为与之前逐字节一致。
+    - `LocalGovernanceStore` 只在启动/Reload 时把 **active 成员关系 + 存在团队** 的配额装入内存；
+      成员移除/自助退出/接受邀请/`join_team` 审批/团队删除都必须调用 `ReloadTeamMemberQuota`（或
+      `DeleteTeam` 走 `DeleteTeamInMemory`）刷新/驱逐，否则热路径会继续使用陈旧额度或错过恢复后的历史额度。
+      数据库行在移除/退出/团队删除后保留作审计历史，不再生效；owner 可 DELETE 清除。
+    - 热路径检查在 `EvaluateGovernanceRequest` Step 3.5（Team 预算之后、User 之前），仅在
+      `request.Model != ""`（LLM 推理）且 VK 同时具 `EffectiveTeamID` 与 `UserId` 时执行；超限返回
+      `DecisionBudgetExceeded` → 402，与预算超限同语义。不进入 `BudgetInfo`/`budget.exceeded` 告警路径。
+    - 用量在 `UsageTracker.UpdateUsage` 中按 `EffectiveTeamID + UserID + request.Model` 计入；内存更新用
+      `sync.Map.CompareAndSwap` 无丢增量；周期 reset（滚动 UTC 窗口，锚定 `created_at`，非 calendar-aligned）与
+      10s dump/shutdown flush/启动 reset 复用 `UsageTracker` worker，dump 用 reset generation 避免与重置竞态。
+      配置 PUT 只改 `max_limit/reset_duration`，保留运行时 `current_usage/last_reset`；DB 写入一律带
+      `last_reset` 前进守卫。
+    - 边界：当前为单进程内存 CAS + 周期落库，非分布式强一致；多节点/ghost reconciliation 不结算成员额度用量
+      （日志 `BudgetIDs` 不包含配额 ID）；进程崩溃最多丢最近一个 dump 周期（≤10s）的未落库增量；滚动窗口非自然月对齐。
+    - 成员只读视图 `GET /api/member/quota` additive 返回 `team_member_quotas`（仅本人 + active 团队）与
+      `team_member_quota_note`；不返回非本人/非 active/跨团队行，也不返回 provider key 元数据。

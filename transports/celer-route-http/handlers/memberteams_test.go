@@ -260,6 +260,16 @@ func TestMemberLeaveTeamSoftDeletesAndDisablesScopedKeys(t *testing.T) {
 	if member.Status != tables.TeamMemberStatusRemoved {
 		t.Fatalf("status got %q, want removed", member.Status)
 	}
+	foundQuotaReload := false
+	for _, got := range mgr.quotaReloaded {
+		if got == "team-1/user-1" {
+			foundQuotaReload = true
+			break
+		}
+	}
+	if !foundQuotaReload {
+		t.Fatalf("leaving a team must reload the member's team quota; got %v", mgr.quotaReloaded)
+	}
 	for _, id := range []string{"vk-a", "vk-b"} {
 		if vk := store.virtualKey(id); vk == nil || vk.IsActiveValue() {
 			t.Fatalf("%s must be deactivated, got %+v", id, vk)

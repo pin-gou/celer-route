@@ -118,6 +118,9 @@ type ServerCallbacks interface {
 	GetUnfilteredModelsForProvider(provider schemas.ModelProvider) []string
 	ReloadModelConfig(ctx context.Context, id string) (*tables.TableModelConfig, error)
 	RemoveModelConfig(ctx context.Context, id string) error
+	// ReloadTeamMemberQuota refreshes a team-scoped member quota in the
+	// governance in-memory store (D5). See handlers.GovernanceManager.
+	ReloadTeamMemberQuota(ctx context.Context, teamID, userID string) error
 	ReloadProvider(ctx context.Context, provider schemas.ModelProvider) (*tables.TableProvider, error)
 	RemoveProvider(ctx context.Context, provider schemas.ModelProvider) error
 	OnKeyAdded(ctx context.Context, provider schemas.ModelProvider, key schemas.Key) error
@@ -848,6 +851,41 @@ func (s *BifrostHTTPServer) RemoveModelConfig(ctx context.Context, id string) er
 		return err
 	}
 	governancePlugin.GetGovernanceStore().DeleteModelConfigInMemory(ctx, id)
+	return nil
+}
+
+// ReloadTeamMemberQuota refreshes one team-scoped member quota (D5) in the
+// governance in-memory store. The row is only installed when the team exists
+// and the member's membership is active; otherwise any cached quota is evicted
+// (deleted quota, removed member, deleted team, or removed membership).
+func (s *BifrostHTTPServer) ReloadTeamMemberQuota(ctx context.Context, teamID, userID string) error {
+	if s.Config == nil || s.Config.ConfigStore == nil {
+		return fmt.Errorf("config store not found")
+	}
+	governancePlugin, err := s.getGovernancePlugin()
+	if err != nil {
+		return err
+	}
+	store := governancePlugin.GetGovernanceStore()
+	quota, err := s.Config.ConfigStore.GetTeamMemberQuota(ctx, teamID, userID)
+	if err != nil {
+		return err
+	}
+	membership, err := s.Config.ConfigStore.GetTeamMembership(ctx, teamID, userID)
+	if err != nil {
+		return err
+	}
+	teamExists := false
+	if _, terr := s.Config.ConfigStore.GetTeam(ctx, teamID); terr == nil {
+		teamExists = true
+	} else if !errors.Is(terr, configstore.ErrNotFound) {
+		return terr
+	}
+	if quota == nil || membership == nil || membership.Status != tables.TeamMemberStatusActive || !teamExists {
+		store.DeleteTeamMemberQuotaInMemory(ctx, teamID, userID)
+		return nil
+	}
+	store.UpsertTeamMemberQuotaInMemory(ctx, quota)
 	return nil
 }
 

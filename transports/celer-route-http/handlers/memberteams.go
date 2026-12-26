@@ -209,6 +209,7 @@ func (h *MemberTeamsHandler) leaveTeam(ctx *fasthttp.RequestCtx) {
 			}
 		}
 	}
+	reloadTeamMemberQuota(ctx, h.governanceManager, teamID, userID, "member left team")
 
 	SendJSON(ctx, map[string]any{
 		"message":               "Left team",

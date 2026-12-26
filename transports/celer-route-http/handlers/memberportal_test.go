@@ -23,8 +23,9 @@ type fakeMemberPortalStore struct {
 	virtualKeys  []tables.TableVirtualKey
 	teams        map[string]tables.TableTeam
 	memberships  []tables.TableTeamMember
-	teamVKs      []tables.TableVirtualKey
-	teamPolicies []tables.TableTeamModelPolicy
+	teamVKs          []tables.TableVirtualKey
+	teamPolicies     []tables.TableTeamModelPolicy
+	teamMemberQuotas []tables.TableTeamMemberQuota
 	// teamLookups counts GetTeam calls so the list-path batching can be pinned
 	// (one lookup per distinct team id, never per key).
 	teamLookups int
@@ -99,6 +100,16 @@ func (f *fakeMemberPortalStore) ListTeamModelPolicies(_ context.Context, teamID 
 	for _, p := range f.teamPolicies {
 		if p.TeamID == teamID {
 			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeMemberPortalStore) ListTeamMemberQuotasByUser(_ context.Context, userID string) ([]tables.TableTeamMemberQuota, error) {
+	var out []tables.TableTeamMemberQuota
+	for _, q := range f.teamMemberQuotas {
+		if q.UserID == userID {
+			out = append(out, q)
 		}
 	}
 	return out, nil

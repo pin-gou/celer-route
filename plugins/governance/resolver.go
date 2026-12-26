@@ -322,6 +322,30 @@ func (r *BudgetResolver) budgetsForTeam(ctx context.Context, teamID string) []*c
 	return nil
 }
 
+// EvaluateTeamMemberQuotaRequest enforces the D5 team-scoped member quota for
+// one (team, member) pair. It is AND-ed with the personal user-scope total and
+// the team budget: a request must satisfy all of them. No quota row (or no
+// team/member attribution) returns DecisionAllow so existing deployments are
+// unaffected.
+func (r *BudgetResolver) EvaluateTeamMemberQuotaRequest(ctx *schemas.BifrostContext, teamID, userID string, request *EvaluationRequest) *EvaluationResult {
+	if teamID == "" || userID == "" {
+		return &EvaluationResult{
+			Decision: DecisionAllow,
+			Reason:   "No team/member attribution provided, skipping team member quota checks",
+		}
+	}
+	if decision, err := r.store.CheckTeamMemberQuota(ctx, teamID, userID, request, nil); err != nil || isBudgetViolation(decision) {
+		return &EvaluationResult{
+			Decision: decision,
+			Reason:   fmt.Sprintf("Team member quota budget exceeded: %s", reasonFromErr(err, decision)),
+		}
+	}
+	return &EvaluationResult{
+		Decision: DecisionAllow,
+		Reason:   "Team member quota checks passed",
+	}
+}
+
 // EvaluateUserRequest evaluates user-level rate limits and budgets
 // This runs after provider/model checks but before VK checks
 // Returns DecisionAllow if userID is empty or user has no governance configured

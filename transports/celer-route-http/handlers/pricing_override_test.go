@@ -53,6 +53,9 @@ func (pricingOverrideTestGovernanceManager) ReloadModelConfig(context.Context, s
 func (pricingOverrideTestGovernanceManager) RemoveModelConfig(context.Context, string) error {
 	return nil
 }
+func (pricingOverrideTestGovernanceManager) ReloadTeamMemberQuota(context.Context, string, string) error {
+	return nil
+}
 func (pricingOverrideTestGovernanceManager) ReloadProvider(context.Context, schemas.ModelProvider) (*configstoreTables.TableProvider, error) {
 	return nil, nil
 }

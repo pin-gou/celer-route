@@ -430,6 +430,7 @@ func (h *InvitationHandler) removeTeamMember(ctx *fasthttp.RequestCtx) {
 	actor := h.adminUserIDFromContext(ctx)
 	logAudit("team_member.remove", auditActorAdmin, actor, auditOutcomeOK,
 		"team_id", teamID, "user_id", userID, "disabled_virtual_keys", fmt.Sprintf("%d", len(disabled)))
+	reloadTeamMemberQuota(ctx, h.governanceManager, teamID, userID, "removing team member")
 	persistAuditEvent(ctx, h.store, auditEvent{
 		ActorType:  auditActorAdmin,
 		ActorID:    actor,
@@ -605,6 +606,10 @@ func (h *InvitationHandler) acceptInvitation(ctx *fasthttp.RequestCtx) {
 
 	logAudit("invitation.accept", auditActorMember, result.User.ID, auditOutcomeOK,
 		"invitation_id", result.Invitation.ID, "team_id", result.Invitation.TeamID, "role", result.Invitation.RoleInTeam)
+	// A membership created/reactivated by accepting an invitation may have a
+	// retained team member quota (D5) from a prior tenure; refresh it now so it
+	// applies immediately (no-op when no quota row exists).
+	reloadTeamMemberQuota(ctx, h.governanceManager, result.Invitation.TeamID, result.User.ID, "accepting invitation")
 	SendJSONWithStatus(ctx, map[string]any{
 		"message": "Invitation accepted",
 		"user":    memberUserView(result.User),

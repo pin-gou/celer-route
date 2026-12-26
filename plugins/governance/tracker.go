@@ -212,6 +212,17 @@ func (t *UsageTracker) UpdateUsage(ctx context.Context, update *UsageUpdate) {
 		if err := t.store.UpdateVirtualKeyBudgetUsageInMemory(ctx, vk, update.Provider, update.Cost); err != nil {
 			t.logger.Error("failed to update budget hierarchy atomically for VK %s: %v", vk.ID, err)
 		}
+		// D5 team member quota usage: attributed only when the request resolves
+		// to a team (owned team or scope_team_id) and a member user. Gated on
+		// model presence so MCP tool calls (no model) are not metered, matching
+		// the personal quota note/semantics.
+		if update.Model != "" && update.UserID != "" {
+			if teamID := vk.EffectiveTeamID(); teamID != nil {
+				if err := t.store.UpdateTeamMemberQuotaUsageInMemory(ctx, *teamID, update.UserID, update.Cost); err != nil {
+					t.logger.Error("failed to update team member quota usage for team %s user %s: %v", *teamID, update.UserID, err)
+				}
+			}
+		}
 	}
 }
 
@@ -264,12 +275,21 @@ func (t *UsageTracker) resetExpiredCounters(ctx context.Context) {
 		t.logger.Error("failed to reset expired budgets: %v", err)
 	}
 
+	// ==== PART 2b: Reset team member quotas (D5) ====
+	resetTeamMemberQuotas := t.store.ResetExpiredTeamMemberQuotasInMemory(ctx)
+	if err := t.store.ResetExpiredTeamMemberQuotas(ctx, resetTeamMemberQuotas); err != nil {
+		t.logger.Error("failed to reset expired team member quotas: %v", err)
+	}
+
 	// ==== PART 3: Dump all rate limits and budgets to database ====
 	if err := t.store.DumpRateLimits(ctx, nil, nil); err != nil {
 		t.logger.Error("failed to dump rate limits to database: %v", err)
 	}
 	if err := t.store.DumpBudgets(ctx, nil); err != nil {
 		t.logger.Error("failed to dump budgets to database: %v", err)
+	}
+	if err := t.store.DumpTeamMemberQuotas(ctx); err != nil {
+		t.logger.Error("failed to dump team member quotas to database: %v", err)
 	}
 
 	// ==== PART 4: Sweep expired billing-idempotency keys ====
@@ -348,6 +368,12 @@ func (t *UsageTracker) PerformStartupResets(ctx context.Context) error {
 	if err := t.store.ResetExpiredBudgets(ctx, resetBudgets); err != nil {
 		errs = append(errs, fmt.Sprintf("failed to reset expired budgets: %s", err.Error()))
 	}
+	// Team member quotas (D5) share the same startup sweep so a window that
+	// closed during downtime clears immediately.
+	resetTeamMemberQuotas := t.store.ResetExpiredTeamMemberQuotasInMemory(ctx)
+	if err := t.store.ResetExpiredTeamMemberQuotas(ctx, resetTeamMemberQuotas); err != nil {
+		errs = append(errs, fmt.Sprintf("failed to reset expired team member quotas: %s", err.Error()))
+	}
 	if len(errs) > 0 {
 		t.logger.Error("startup reset encountered %d errors: %v", len(errs), errs)
 		return fmt.Errorf("startup reset completed with %d errors", len(errs))
@@ -400,6 +426,9 @@ func (t *UsageTracker) Cleanup() error {
 	}
 	if err := t.store.DumpRateLimits(context.Background(), nil, nil); err != nil {
 		t.logger.Error("final rate-limit dump on shutdown failed: %v", err)
+	}
+	if err := t.store.DumpTeamMemberQuotas(context.Background()); err != nil {
+		t.logger.Error("final team member quota dump on shutdown failed: %v", err)
 	}
 
 	// Stop background workers

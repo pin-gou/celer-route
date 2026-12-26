@@ -71,7 +71,8 @@ LLM 预算通常按团队采购（一份套餐 / 一个团队 provider key 池�
 - **成员密钥** = 成员自助创建的 VK：`user_id` = 本人、`scope_team_id` = 团队、`team_id` = nil，
   provider 配置从团队模板复制后按**团队模型策略**（`team_model_policies` 白名单/黑名单，黑名单优先，
   空白名单 = 全禁）收窄。
-- **成员额度** = 挂在 `user` 作用域模型配置上的预算（`governance_model_configs` scope=user + wildcard model）；它是**跨所有团队生效的个人总额**，`extend_quota` 批准语义是**覆盖为新总额**（非累加）。
+- **成员额度（个人总额）** = 挂在 `user` 作用域模型配置上的预算（`governance_model_configs` scope=user + wildcard model）；它是**跨所有团队生效的个人总额**，`extend_quota` 批准语义是**覆盖为新总额**（非累加），仍只由平台管理员审批。
+- **团队内成员额度**（P2a / D5） = 独立表 `team_member_quotas` 按 `(team_id, user_id)` 一行，仅在本团队生效，由团队 owner/admin 在团队工作台设置/删除；按滚动 UTC 窗口和 actual 成本扣减，与个人总额、团队预算同时生效（任一耗尽即拒 402）；无配额行时完全不改变现状；仅约束 LLM 推理请求（MCP 工具调用不计入）。
 - **团队预算/限流**只在 team 级生效，成员派生 VK **不继承**模板 VK / ProviderConfig 的 `budgets` / `rate_limit`（模板只负责团队购买的 provider keys 与模型约束）。
 - **身份可信来源**：一律取自 member session（`BifrostContextKeyMemberUserID`），**不信任请求体里的 user_id**。
 
@@ -115,6 +116,7 @@ LLM 预算通常按团队采购（一份套餐 / 一个团队 provider key 池�
   ├─ 邀请：创建（7 天一次性链接；admin 不可邀请 owner）/ 列表 / 重发 / 吊销；跨团队邀请 404
   ├─ 申请：审批/拒绝本团队 join_team、add_vk（复用 admin 共享状态机）；extend_quota 明确 403 留给平台管理员
   ├─ 模型策略：本团队 team_model_policies CRUD（复用校验/黑名单优先语义）
+  ├─ 成员额度：本团队成员 team_member_quotas 列表/设置/删除（仅本团队 active 成员；写入热加载并审计）
   └─ 概览只读：团队名/成员计数/预算水位/模型策略摘要/定价档/共享模板 VK 安全视图（不含 provider key 元数据）
 非成员 / 跨团队一律 404 折叠；普通成员 403；身份只取自 member session
 ```
@@ -122,8 +124,8 @@ LLM 预算通常按团队采购（一份套餐 / 一个团队 provider key 池�
 ④ 成员门户可见性与团队生命周期（只读，不触碰请求热路径）：
 
 ```
-/member/usage        → 个人额度水位 + 各 active 团队共享预算水位（GET /api/member/quota team_scopes）
-                        + 402/403 可能来自团队预算或团队模型策略的提示
+/member/usage        → 个人总额水位 + 各 active 团队内成员额度水位（team_member_quotas）+ 团队共享预算水位（team_scopes）
+                        + 402/403 可能来自个人总额、团队内额度、团队预算或团队模型策略的提示
 /member/setup-guide  → 按团队的可用模型约束（GET /api/member/setup-guide team_access；策略交集/黑名单优先，
                         不返回任何 provider key 元数据）、跳转 /member/keys、公开文档站点链接
 /member/keys         → active 密钥列表 + 只读「已停用 / 已过期」分区（inactive_virtual_keys；不可在成员端重启用）
@@ -139,7 +141,8 @@ VK 身份校验
 Step1 ProviderConfig → VK → Team → Customer 预算链 / 限流
 Step2 Customer 预算
 Step3 Team 预算
-Step4 User 预算 / 限流 / user 作用域模型配置
+Step3.5 团队内成员额度（team_member_quotas，team_id × user_id，仅 LLM 推理；无配额行跳过）
+Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 ```
 
 `GET /v1/models` 列表与请求门禁共用同一套 `TeamPolicyAllowsModel` 判定，
@@ -285,7 +288,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置
 | 安全操作缺统一结构化日志与持久审计 | 保留结构化进程日志 + 新增 `audit_logs` 持久化审计（P1）：团队 owner 工作台写操作与 provider rotate、成员 VK rotate/disable、管理员 VK rotate/disable/delete、用户停用/重置令牌/角色状态、标准价簿/定价档/对账 apply、告警规则 CRUD、预算相关写入均写审计；白名单 diff 绝不记录密钥/令牌/密码；admin `/workspace/audit` 与 `GET /api/audit-logs` 查询；**团队审计只读/CSV 导出/留存清理留后续** |
 | 官网缺安全专题与事实错误 | 官网新增静态加密、Provider 凭证轮换、成员安全、unsafe 团队密钥、MCP 严格 SSRF 文档；`dashboard-auth` 修正为 bcrypt 与 cookie/Bearer/Basic/temp token 认证方式；部署文档补齐必配加密字段与迁移流程 |
 
-**后续未实现边界**（显式延后，不阻塞前四条业务流程）：key/salt 轮换工具、MCP 内网放行字段、2FA/TOTP、登录失败锁定/限流、多管理员/RBAC 新资源、团队 owner 标准账单只读视图、成员端/团队 owner 告警中心；P1 之后仍待做的有团队内成员额度（P2）、团队日志投影（P2）、团队只读账单（P3）、通知（P4）、团队审计只读/导出/留存清理（P5）。公网部署建议先在反向代理层做登录接口限流、网络隔离与 TLS 终止。
+**后续未实现边界**（显式延后，不阻塞前四条业务流程）：key/salt 轮换工具、MCP 内网放行字段、2FA/TOTP、登录失败锁定/限流、多管理员/RBAC 新资源、团队 owner 标准账单只读视图、成员端/团队 owner 告警中心；团队内成员额度（P2a）已落地，仍待做的有团队日志投影（P2b）、团队只读账单（P3）、通知（P4）、团队审计只读/导出/留存清理（P5）。公网部署建议先在反向代理层做登录接口限流、网络隔离与 TLS 终止。
 
 多团队多成员之后，攻击面和误配置面都放大了；这些加固是前四条业务流程能上生产的前提。
 
@@ -326,6 +329,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置
 | 阶段 9 | 目标 3 分账闭环收口：cost 标准账单/团队定价档接入、对账使用能力状态与 manual/批次复用 + apply 缓存刷新/同步保护、价簿版本化与 Sync 预览去重、统一 UTC 窗口与维度/预测降级、`logs.cost_accuracy` 写入、导出与闲置 key/预算预测体验、E2E 与文档同步 |
 | 阶段 10 | 目标 4 告警闭环收口：金额/百分比/消费速率/错误率评估与冷却零写入、`resolved_at` 恢复、硬阈值 `budget.exceeded` 订阅+去重、Webhook 告警事件订阅表单、规则 CRUD 实体选择器与详情修复、全局事件中心/详情/真实投递结果/测试发送反馈、预算投影最新窗口/风险口径/手动采样、`user`/`model` scope 与团队预算只读互链、过时文案清理、E2E alerting smoke + local 运行时验证与文档同步 |
 | 阶段 11 | 目标 5 安全与资产防护收口：SecretVar 全 fmt 脱敏、MCP/后台 goroutine panic 恢复、存储加密姿态 API 与安全页只读卡片/明文警示、加密语义护栏与 re-encrypt 流程对齐、成员密码策略与重置/停用会话撤销、成员创建 VK 201 响应裁剪、unsafe 团队密钥 UI 修复闭环、Provider 凭证轮换来源/刷新结果/后果提示、Cookie Secure 统一、结构化 actor 日志与 MCP SSRF 运维指引、官网安全专题/文档修正、E2E 扩展 + local 运行时验证与文档同步（默认零新增配置/迁移） |
+| 阶段 12 | 团队自治 P1/P2a：团队 owner/admin 工作台（成员/邀请/审批/模型策略）+ 持久化审计底座；**团队内成员额度（D5）**：`team_member_quotas` 自管用量/窗口、治理 Step 3.5 检查与 usage 回写/周期 reset/dump、成员/团队 reload 热刷新、成员只读水位、前端配额 Tab 与成员用量卡片、i18n 与文档同步 |
 
 ## 刻意取舍
 
@@ -333,8 +337,10 @@ Step4 User 预算 / 限流 / user 作用域模型配置
    唯一负责人”，避免成员通过审批链间接造出未受控密钥；审批弹窗只提供选择器与预填建 VK 深链，并回填展示结果。
 2. **`margin_multiplier` 不允许 < 1**——防团队拿网关的真实成本自我补贴，破坏团队之间的
    隔离记账契约。
-3. **成员额度保持单预算且覆盖为新总额**——沿用 `scope=user` + wildcard model 的个人额度表达，
-   `extend_quota` 批准会把额度覆盖为新总额而非累加，并跨成员所在所有团队生效；不新增按团队额度表。
+3. **个人总额保持单预算且覆盖为新总额；团队内额度独立成表**——`scope=user` + wildcard model 仍是个人总额
+   （`extend_quota` 覆盖为新总额、跨所有团队、平台管理员专属）；团队内额度使用独立 `team_member_quotas` 表自管
+   `current_usage/reset_duration/last_reset`，不复用 `governance_budgets` 行，避免污染预算列表/重置/删除/告警路径。
+   （P2a 落地，取代早期「暂不新增按团队额度表」的取舍；见 D5 降级方案理由。）
 4. **团队预算/限流只在 team 级生效**——成员派生 VK 不继承模板 VK / ProviderConfig 的预算与限流，
    避免复制预算造成重复或意外扣减；团队共享模板只承载 provider keys 与模型约束。
 5. **对账只校准 actual 侧 datasheet**——维持“供应商账单不直接重写客户标准价簿”的不变量：apply 只缩放

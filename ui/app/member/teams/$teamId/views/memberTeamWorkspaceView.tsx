@@ -10,6 +10,7 @@ import TeamWorkspaceInvitationsTab from "./teamWorkspaceInvitationsTab";
 import TeamWorkspaceMembersTab from "./teamWorkspaceMembersTab";
 import TeamWorkspaceOverviewTab from "./teamWorkspaceOverviewTab";
 import TeamWorkspacePoliciesTab from "./teamWorkspacePoliciesTab";
+import TeamWorkspaceQuotasTab from "./teamWorkspaceQuotasTab";
 import TeamWorkspaceRequestsTab from "./teamWorkspaceRequestsTab";
 
 interface Props {
@@ -122,6 +123,9 @@ export default function MemberTeamWorkspaceView({ teamIDOverride }: Props) {
 					<TabsTrigger value="policies" data-testid="member-team-tab-policies">
 						{t("memberTeamWorkspace.tabs.policies")}
 					</TabsTrigger>
+					<TabsTrigger value="quotas" data-testid="member-team-tab-quotas">
+						{t("memberTeamWorkspace.tabs.quotas")}
+					</TabsTrigger>
 				</TabsList>
 				<TabsContent value="overview">
 					<TeamWorkspaceOverviewTab overview={overview} />
@@ -137,6 +141,9 @@ export default function MemberTeamWorkspaceView({ teamIDOverride }: Props) {
 				</TabsContent>
 				<TabsContent value="policies">
 					<TeamWorkspacePoliciesTab teamID={teamID} />
+				</TabsContent>
+				<TabsContent value="quotas">
+					<TeamWorkspaceQuotasTab teamID={teamID} />
 				</TabsContent>
 			</Tabs>
 		</div>

@@ -328,6 +328,11 @@ func (h *MemberPortalHandler) usage(ctx *fasthttp.RequestCtx) {
 // quota — admins must not read "quota set" as "everything is capped".
 const memberQuotaNote = "member quotas apply to LLM inference requests only; MCP tool calls are not metered by this quota"
 
+// memberTeamMemberQuotaNote explains the two quota layers shipped with the
+// member quota response: the personal cross-team total and the team-scoped
+// member quota. Kept additive so existing `note` semantics do not change.
+const memberTeamMemberQuotaNote = "personal quota is a cross-team total; a team member quota applies only within its team and is enforced alongside personal quota and the team budget; both apply to LLM inference requests only"
+
 // memberQuotaScope is one user-scoped model config (normally the wildcard
 // model_name="*" / provider=null row that expresses the member's total quota),
 // with each budget's live usage breakdown attached.
@@ -357,6 +362,21 @@ type memberTeamQuotaScope struct {
 	TeamName  string                  `json:"team_name"`
 	Budgets   []memberTeamQuotaBudget `json:"budgets"`
 	RateLimit *tables.TableRateLimit  `json:"rate_limit,omitempty"`
+}
+
+// memberTeamMemberQuotaView is the member-facing read-only view of a team
+// member quota (D5) for the caller's own (team_id, user_id) row. Only active
+// teams the caller currently belongs to are included; no provider key or other
+// members' data is exposed.
+type memberTeamMemberQuotaView struct {
+	QuotaID       string    `json:"quota_id"`
+	TeamID        string    `json:"team_id"`
+	TeamName      string    `json:"team_name"`
+	MaxLimit      float64   `json:"max_limit"`
+	CurrentUsage  float64   `json:"current_usage"`
+	ResetDuration string    `json:"reset_duration"`
+	LastReset     time.Time `json:"last_reset"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 // memberTeamProviderAccess is one derived provider constraint for a team. It
@@ -448,6 +468,8 @@ func (h *MemberPortalHandler) quota(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	teamScopes := make([]memberTeamQuotaScope, 0)
+	activeTeamNames := make(map[string]string)
+	activeTeamOrder := make([]string, 0)
 	for _, m := range activeMemberships(memberships) {
 		team, err := h.store.GetTeam(ctx, m.TeamID)
 		if err != nil {
@@ -460,6 +482,8 @@ func (h *MemberPortalHandler) quota(ctx *fasthttp.RequestCtx) {
 		if team == nil {
 			continue
 		}
+		activeTeamNames[team.ID] = team.Name
+		activeTeamOrder = append(activeTeamOrder, team.ID)
 		budgets := make([]memberTeamQuotaBudget, 0, len(team.Budgets))
 		for _, b := range team.Budgets {
 			budgets = append(budgets, memberTeamQuotaBudget{
@@ -478,11 +502,49 @@ func (h *MemberPortalHandler) quota(ctx *fasthttp.RequestCtx) {
 		})
 	}
 
+	// D5 team member quotas for the caller only, restricted to active teams the
+	// caller currently belongs to. Cross-team rows or non-active memberships are
+	// dropped server-side so the response cannot leak topology or stale quotas.
+	quotaRows, err := h.store.ListTeamMemberQuotasByUser(ctx, userID)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team member quotas: %v", err))
+		return
+	}
+	quotaByTeam := make(map[string]tables.TableTeamMemberQuota, len(quotaRows))
+	for _, q := range quotaRows {
+		if q.UserID != userID || q.TeamID == "" {
+			continue
+		}
+		if _, active := activeTeamNames[q.TeamID]; !active {
+			continue
+		}
+		quotaByTeam[q.TeamID] = q
+	}
+	teamMemberQuotas := make([]memberTeamMemberQuotaView, 0, len(quotaByTeam))
+	for _, teamID := range activeTeamOrder {
+		q, ok := quotaByTeam[teamID]
+		if !ok {
+			continue
+		}
+		teamMemberQuotas = append(teamMemberQuotas, memberTeamMemberQuotaView{
+			QuotaID:       q.ID,
+			TeamID:        q.TeamID,
+			TeamName:      activeTeamNames[q.TeamID],
+			MaxLimit:      q.MaxLimit,
+			CurrentUsage:  q.CurrentUsage,
+			ResetDuration: q.ResetDuration,
+			LastReset:     q.LastReset,
+			UpdatedAt:     q.UpdatedAt,
+		})
+	}
+
 	SendJSON(ctx, map[string]any{
-		"user_id":     userID,
-		"scopes":      scopes,
-		"team_scopes": teamScopes,
-		"note":        memberQuotaNote,
+		"user_id":                userID,
+		"scopes":                 scopes,
+		"team_scopes":            teamScopes,
+		"team_member_quotas":     teamMemberQuotas,
+		"team_member_quota_note": memberTeamMemberQuotaNote,
+		"note":                   memberQuotaNote,
 	})
 }
 

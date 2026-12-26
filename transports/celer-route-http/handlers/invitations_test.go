@@ -836,12 +836,18 @@ func (f *fakeInvitationStore) DeleteModelConfigsForScope(_ context.Context, _ *g
 // snapshot, not just written to the database.
 type recordingGovernanceManager struct {
 	GovernanceManager
-	reloaded []string
+	reloaded      []string
+	quotaReloaded []string
 }
 
 func (m *recordingGovernanceManager) ReloadVirtualKey(_ context.Context, id string) (*tables.TableVirtualKey, error) {
 	m.reloaded = append(m.reloaded, id)
 	return &tables.TableVirtualKey{ID: id}, nil
+}
+
+func (m *recordingGovernanceManager) ReloadTeamMemberQuota(_ context.Context, teamID, userID string) error {
+	m.quotaReloaded = append(m.quotaReloaded, teamID+"/"+userID)
+	return nil
 }
 
 func memberCtx(teamID, userID, body string) *fasthttp.RequestCtx {

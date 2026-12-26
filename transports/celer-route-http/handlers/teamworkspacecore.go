@@ -189,6 +189,22 @@ func reloadDeactivatedVirtualKeys(ctx context.Context, manager GovernanceManager
 	}
 }
 
+// reloadTeamMemberQuota pushes a (team, user) quota state change into the
+// governance hot-path store: installs an active member's quota after a write,
+// or evicts a removed member's / deleted quota's cached entry. Reload failure
+// is non-fatal because the DB is authoritative and the next load converges,
+// but it is logged so the staleness is visible.
+func reloadTeamMemberQuota(ctx context.Context, manager GovernanceManager, teamID, userID, reason string) {
+	if manager == nil || teamID == "" || userID == "" {
+		return
+	}
+	if err := manager.ReloadTeamMemberQuota(ctx, teamID, userID); err != nil {
+		if logger != nil {
+			logger.Warn("Failed to reload team member quota for team %s user %s (%s): %v", teamID, userID, reason, err)
+		}
+	}
+}
+
 // keyRequestApprovePayload mirrors the approve request body shared by the
 // admin queue and the team workspace queue.
 type keyRequestApprovePayload struct {
@@ -280,6 +296,9 @@ func applyKeyRequestApproval(ctx *fasthttp.RequestCtx, store configstore.ConfigS
 				return false, 500, fmt.Sprintf("Failed to approve join_team request: %v", err)
 			}
 		}
+		// A retained historical team member quota becomes effective again once
+		// the membership is active; refresh it into the hot-path store now.
+		reloadTeamMemberQuota(ctx, governanceManager, req.TeamID, req.UserID, "approving join_team request")
 		return false, 0, ""
 	}
 

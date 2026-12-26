@@ -2,7 +2,19 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { getBudgetResetDurationOptions } from "@/lib/constants/governance";
 import { getErrorMessage, useMemberQuotaQuery, useMemberUsageQuery, useMemberVirtualKeysQuery } from "@/lib/store";
 import { formatUSDSummary } from "@/lib/utils/currency";
-import { Activity, BarChart3, CalendarClock, Coins, KeyRound, MessageSquare, RefreshCw, TrendingUp, Users, Wallet } from "lucide-react";
+import {
+	Activity,
+	BarChart3,
+	CalendarClock,
+	Coins,
+	Gauge,
+	KeyRound,
+	MessageSquare,
+	RefreshCw,
+	TrendingUp,
+	Users,
+	Wallet,
+} from "lucide-react";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -141,6 +153,8 @@ export default function MyUsageView() {
 					</div>
 
 					<MemberQuotaSection />
+
+					<MemberTeamMemberQuotaSection />
 
 					<MemberTeamBudgetSection />
 
@@ -298,6 +312,73 @@ function MemberQuotaSection() {
 		</Card>
 	);
 }
+// MemberTeamMemberQuotaSection renders the member's D5 team-scoped quotas
+// from GET /api/member/quota team_member_quotas. These apply only inside the
+// named team and are AND-ed with the personal total and the team budget; no
+// provider key metadata is ever present on this shape.
+function MemberTeamMemberQuotaSection() {
+	const { t } = useTranslation("governance-ui");
+	const { data, isLoading, isError } = useMemberQuotaQuery();
+	const durationLabels = useBudgetDurationLabels();
+	const quotas = data?.team_member_quotas ?? [];
+
+	if (isLoading) {
+		return (
+			<Card data-testid="member-team-member-quota-section">
+				<CardContent className="flex min-h-[10vh] items-center justify-center">
+					<RefreshCw className="text-muted-foreground h-4 w-4 animate-spin" />
+				</CardContent>
+			</Card>
+		);
+	}
+	if (isError) return null;
+
+	return (
+		<Card data-testid="member-team-member-quota-section">
+			<CardHeader>
+				<CardTitle className="flex items-center gap-2 text-base">
+					<Gauge className="h-4 w-4" />
+					{t("users.memberUsage.teamMemberQuotaTitle")}
+				</CardTitle>
+				<CardDescription>{t("users.memberUsage.teamMemberQuotaSubtitle")}</CardDescription>
+			</CardHeader>
+			<CardContent className="space-y-4">
+				{quotas.length === 0 ? (
+					<p className="text-muted-foreground text-sm" data-testid="member-team-member-quota-none">
+						{t("users.memberUsage.teamMemberQuotaEmpty")}
+					</p>
+				) : (
+					quotas.map((quota) => {
+						const limit = quota.max_limit || 0;
+						const used = quota.current_usage || 0;
+						const pct = limit > 0 ? Math.min(100, (used / limit) * 100) : 0;
+						return (
+							<div key={quota.quota_id || quota.team_id} data-testid={`member-team-member-quota-${quota.team_id}`}>
+								<div className="mb-1 flex items-center justify-between text-sm">
+									<span className="font-medium">{quota.team_name}</span>
+									<span className="text-muted-foreground text-xs">{durationLabels.get(quota.reset_duration) ?? quota.reset_duration}</span>
+								</div>
+								<div className="flex items-center justify-between text-xs tabular-nums">
+									<span className="font-medium">
+										{formatCost(used)} / {formatCost(limit)}
+									</span>
+									<span className="text-muted-foreground">{Math.round(pct)}%</span>
+								</div>
+								<div className="bg-muted mt-1 h-2 overflow-hidden rounded-full">
+									<div className="bg-primary h-full rounded-full transition-all" style={{ width: `${pct}%` }} />
+								</div>
+							</div>
+						);
+					})
+				)}
+				<p className="text-muted-foreground text-xs" data-testid="member-team-member-quota-note">
+					{t("users.memberUsage.teamMemberQuotaNote")}
+				</p>
+			</CardContent>
+		</Card>
+	);
+}
+
 // MemberTeamBudgetSection renders the read-only waterline of each active
 // team's shared budget from GET /api/member/quota team_scopes. The numbers are
 // the team-level limits and the gateway's recorded current_usage — no

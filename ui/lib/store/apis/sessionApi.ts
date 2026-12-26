@@ -282,10 +282,25 @@ export interface MemberTeamQuotaScope {
 	} | null;
 }
 
+// D5 team-scoped member quota visible to the member only for active teams
+// they currently belong to. Additional limit on top of the personal total.
+export interface MemberTeamScopedQuota {
+	quota_id: string;
+	team_id: string;
+	team_name: string;
+	max_limit: number;
+	current_usage: number;
+	reset_duration: string;
+	last_reset?: string;
+	updated_at?: string;
+}
+
 export interface MemberQuotaResponse {
 	user_id: string;
 	scopes: MemberQuotaScope[];
 	team_scopes?: MemberTeamQuotaScope[];
+	team_member_quotas?: MemberTeamScopedQuota[];
+	team_member_quota_note?: string;
 	note: string;
 }
 

@@ -64,6 +64,11 @@ type GovernanceManager interface {
 	RemoveCustomer(ctx context.Context, id string) error
 	ReloadModelConfig(ctx context.Context, id string) (*configstoreTables.TableModelConfig, error)
 	RemoveModelConfig(ctx context.Context, id string) error
+	// ReloadTeamMemberQuota refreshes the D5 team-scoped member quota for one
+	// (team, user) pair in the governance in-memory store. It installs the row
+	// only when the membership is active and the team exists; otherwise it
+	// evicts any cached quota (deleted quota, removed member, deleted team).
+	ReloadTeamMemberQuota(ctx context.Context, teamID, userID string) error
 	ReloadProvider(ctx context.Context, provider schemas.ModelProvider) (*configstoreTables.TableProvider, error)
 	RemoveProvider(ctx context.Context, provider schemas.ModelProvider) error
 	ReloadRoutingRule(ctx context.Context, id string) error

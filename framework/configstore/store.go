@@ -749,6 +749,19 @@ type ConfigStore interface {
 	UpsertTeamModelPolicy(ctx context.Context, policy *tables.TableTeamModelPolicy) error
 	DeleteTeamModelPolicy(ctx context.Context, teamID, provider string) error
 
+	// Team-member quotas (D5): team-scoped per-member spending limits stored in
+	// team_member_quotas. Usage/window state is runtime-owned by the governance
+	// store; config writes here preserve current_usage/last_reset.
+	GetTeamMemberQuotas(ctx context.Context) ([]tables.TableTeamMemberQuota, error)
+	GetTeamMemberQuota(ctx context.Context, teamID, userID string) (*tables.TableTeamMemberQuota, error)
+	ListTeamMemberQuotasByTeam(ctx context.Context, teamID string) ([]tables.TableTeamMemberQuota, error)
+	ListTeamMemberQuotasByUser(ctx context.Context, userID string) ([]tables.TableTeamMemberQuota, error)
+	CreateTeamMemberQuota(ctx context.Context, quota *tables.TableTeamMemberQuota, tx ...*gorm.DB) error
+	UpdateTeamMemberQuota(ctx context.Context, quota *tables.TableTeamMemberQuota, tx ...*gorm.DB) error
+	UpsertTeamMemberQuotaConfig(ctx context.Context, quota *tables.TableTeamMemberQuota) (*tables.TableTeamMemberQuota, error)
+	UpdateTeamMemberQuotaUsage(ctx context.Context, id string, currentUsage float64, lastReset time.Time, tx ...*gorm.DB) error
+	DeleteTeamMemberQuota(ctx context.Context, teamID, userID string) error
+
 	// Persistent audit logs (append-only). Query methods never mutate rows.
 	CreateAuditLog(ctx context.Context, entry *tables.TableAuditLog) error
 	GetAuditLogByID(ctx context.Context, id string) (*tables.TableAuditLog, error)

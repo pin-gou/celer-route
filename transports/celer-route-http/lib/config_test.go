@@ -2723,6 +2723,35 @@ func (m *MockConfigStore) DeleteTeamModelPolicy(ctx context.Context, teamID, pro
 	return nil
 }
 
+// Team member quota stubs (D5) — the real RDBConfigStore owns the table.
+func (m *MockConfigStore) GetTeamMemberQuotas(ctx context.Context) ([]tables.TableTeamMemberQuota, error) {
+	return nil, nil
+}
+func (m *MockConfigStore) GetTeamMemberQuota(ctx context.Context, teamID, userID string) (*tables.TableTeamMemberQuota, error) {
+	return nil, nil
+}
+func (m *MockConfigStore) ListTeamMemberQuotasByTeam(ctx context.Context, teamID string) ([]tables.TableTeamMemberQuota, error) {
+	return nil, nil
+}
+func (m *MockConfigStore) ListTeamMemberQuotasByUser(ctx context.Context, userID string) ([]tables.TableTeamMemberQuota, error) {
+	return nil, nil
+}
+func (m *MockConfigStore) CreateTeamMemberQuota(ctx context.Context, quota *tables.TableTeamMemberQuota, tx ...*gorm.DB) error {
+	return nil
+}
+func (m *MockConfigStore) UpdateTeamMemberQuota(ctx context.Context, quota *tables.TableTeamMemberQuota, tx ...*gorm.DB) error {
+	return nil
+}
+func (m *MockConfigStore) UpsertTeamMemberQuotaConfig(ctx context.Context, quota *tables.TableTeamMemberQuota) (*tables.TableTeamMemberQuota, error) {
+	return quota, nil
+}
+func (m *MockConfigStore) UpdateTeamMemberQuotaUsage(ctx context.Context, id string, currentUsage float64, lastReset time.Time, tx ...*gorm.DB) error {
+	return nil
+}
+func (m *MockConfigStore) DeleteTeamMemberQuota(ctx context.Context, teamID, userID string) error {
+	return nil
+}
+
 // Audit log stubs.
 func (m *MockConfigStore) CreateAuditLog(ctx context.Context, entry *tables.TableAuditLog) error {
 	return nil

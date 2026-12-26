@@ -90,6 +90,40 @@ export interface MemberTeamKeyRequestDecisionResponse {
 	member_quota_applied?: boolean;
 }
 
+// D5 team-scoped member quota (team_member_quotas). A row sets an additional
+// limit for one member inside this team only; it is AND-ed with the member's
+// personal cross-team total and the team budget.
+export interface MemberTeamMemberQuota {
+	id: string;
+	team_id: string;
+	user_id: string;
+	email?: string;
+	display_name?: string;
+	member_status?: string;
+	max_limit: number;
+	current_usage: number;
+	reset_duration: string;
+	last_reset: string;
+	created_by_user_id?: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface MemberTeamMemberQuotaListResponse {
+	quotas: MemberTeamMemberQuota[];
+	total: number;
+}
+
+export interface MemberTeamMemberQuotaUpsertRequest {
+	max_limit: number;
+	reset_duration: string;
+}
+
+export interface MemberTeamMemberQuotaUpsertResponse {
+	message: string;
+	quota: MemberTeamMemberQuota;
+}
+
 const teamPath = (teamID: string) => `/member/teams/${encodeURIComponent(teamID)}`;
 
 export const memberTeamWorkspaceApi = baseApi.injectEndpoints({
@@ -238,6 +272,28 @@ export const memberTeamWorkspaceApi = baseApi.injectEndpoints({
 				{ type: "MemberTeamWorkspace", id: teamID },
 			],
 		}),
+		listMemberTeamQuotas: builder.query<MemberTeamMemberQuotaListResponse, string>({
+			query: (teamID) => ({ url: `${teamPath(teamID)}/quotas`, method: "GET" }),
+			providesTags: (_r, _e, teamID) => [{ type: "MemberTeamWorkspace", id: teamID }],
+		}),
+		upsertMemberTeamQuota: builder.mutation<
+			MemberTeamMemberQuotaUpsertResponse,
+			{ teamID: string; userID: string; body: MemberTeamMemberQuotaUpsertRequest }
+		>({
+			query: ({ teamID, userID, body }) => ({
+				url: `${teamPath(teamID)}/quotas/${encodeURIComponent(userID)}`,
+				method: "PUT",
+				body,
+			}),
+			invalidatesTags: (_r, _e, { teamID }) => [{ type: "MemberTeamWorkspace", id: teamID }, { type: "MemberSession" }],
+		}),
+		deleteMemberTeamQuota: builder.mutation<{ message: string }, { teamID: string; userID: string }>({
+			query: ({ teamID, userID }) => ({
+				url: `${teamPath(teamID)}/quotas/${encodeURIComponent(userID)}`,
+				method: "DELETE",
+			}),
+			invalidatesTags: (_r, _e, { teamID }) => [{ type: "MemberTeamWorkspace", id: teamID }, { type: "MemberSession" }],
+		}),
 	}),
 });
 
@@ -256,4 +312,7 @@ export const {
 	useListMemberTeamModelPoliciesQuery,
 	useUpsertMemberTeamModelPolicyMutation,
 	useDeleteMemberTeamModelPolicyMutation,
+	useListMemberTeamQuotasQuery,
+	useUpsertMemberTeamQuotaMutation,
+	useDeleteMemberTeamQuotaMutation,
 } = memberTeamWorkspaceApi;

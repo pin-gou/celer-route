@@ -56,6 +56,17 @@ type LocalGovernanceStore struct {
 	// Phase 6 / D6 — D6 intersection is computed in resolver.isModelAllowed.
 	teamModelPolicies sync.Map // string -> *TableTeamModelPolicy
 
+	// teamMemberQuotas caches D5 team-scoped member quotas keyed by
+	// "teamID\x00userID" -> *TableTeamMemberQuota. Only quotas for active
+	// memberships of existing teams are installed here; no entry means the
+	// request behaves exactly as before the feature existed.
+	teamMemberQuotas sync.Map // string -> *TableTeamMemberQuota
+
+	// teamMemberQuotaResetGens mirrors budgetResetGens to prevent a dump
+	// snapshot that overlapped a reset from writing pre-reset usage back.
+	teamMemberQuotaResetMu   sync.RWMutex
+	teamMemberQuotaResetGens map[string]uint64
+
 	// Last DB usages for budgets and rate limits
 	LastDBUsagesBudgetsMu            sync.RWMutex       // Last DB usages for budgets
 	LastDBUsagesRateLimitsRequestsMu sync.RWMutex       // Mutex for last DB usages for rate limits requests
@@ -195,6 +206,16 @@ type GovernanceStore interface {
 	// Provider and model-level usage updates (combined)
 	UpdateProviderAndModelBudgetUsageInMemory(ctx context.Context, model string, provider schemas.ModelProvider, cost float64) error
 	UpdateProviderAndModelRateLimitUsageInMemory(ctx context.Context, model string, provider schemas.ModelProvider, tokensUsed int64, shouldUpdateTokens bool, shouldUpdateRequests bool) error
+	// Team member quotas (D5): team-scoped per-member limits enforced in
+	// addition to the personal user-scope total, team budget, and VK/model
+	// limits. No quota row = original behavior.
+	CheckTeamMemberQuota(ctx context.Context, teamID, userID string, request *EvaluationRequest, baselines map[string]float64) (Decision, error)
+	UpdateTeamMemberQuotaUsageInMemory(ctx context.Context, teamID, userID string, cost float64) error
+	UpsertTeamMemberQuotaInMemory(ctx context.Context, quota *configstoreTables.TableTeamMemberQuota)
+	DeleteTeamMemberQuotaInMemory(ctx context.Context, teamID, userID string)
+	ResetExpiredTeamMemberQuotasInMemory(ctx context.Context, keys ...string) []*configstoreTables.TableTeamMemberQuota
+	ResetExpiredTeamMemberQuotas(ctx context.Context, resetQuotas []*configstoreTables.TableTeamMemberQuota) error
+	DumpTeamMemberQuotas(ctx context.Context) error
 	// Dump operations
 	DumpRateLimits(ctx context.Context, tokenBaselines map[string]int64, requestBaselines map[string]int64) error
 	DumpBudgets(ctx context.Context, baselines map[string]float64) error
@@ -3064,10 +3085,20 @@ func (gs *LocalGovernanceStore) loadFromDatabase(ctx context.Context) error {
 		}
 	}
 
+	// Load team member quotas (D5). They are installed after rebuild so team
+	// existence can be checked against the hydrated teams map.
+	teamMemberQuotas, err := gs.configStore.GetTeamMemberQuotas(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to load team member quotas: %w", err)
+	}
+
 	// Rebuild in-memory structures (lock-free)
 	rebuildStart := time.Now()
 	gs.rebuildInMemoryStructures(ctx, customers, teams, virtualKeys, budgets, rateLimits, modelConfigs, providers, routingRules, teamModelPoliciesByTeam)
 	gs.logger.Info("[startup-timing] loadFromDatabase rebuildInMemoryStructures took %v", time.Since(rebuildStart))
+	if err := gs.loadTeamMemberQuotasFromDatabase(ctx, teamMemberQuotas); err != nil {
+		return err
+	}
 
 	return nil
 }
@@ -3228,6 +3259,10 @@ func (gs *LocalGovernanceStore) rebuildInMemoryStructures(ctx context.Context, c
 	gs.providers = sync.Map{}
 	gs.routingRules = sync.Map{}
 	gs.teamModelPolicies = sync.Map{}
+	gs.teamMemberQuotas = sync.Map{}
+	gs.teamMemberQuotaResetMu.Lock()
+	gs.teamMemberQuotaResetGens = make(map[string]uint64)
+	gs.teamMemberQuotaResetMu.Unlock()
 
 	// Build customers map
 	for i := range customers {
@@ -4169,6 +4204,9 @@ func (gs *LocalGovernanceStore) DeleteTeamInMemory(ctx context.Context, teamID s
 	// footprint. Done last so any in-flight lookup during the range callback
 	// still sees a populated teams map.
 	gs.DeleteTeamModelPoliciesForTeam(teamID)
+	// Evict the team's member quotas from the hot path. The DB rows are kept
+	// as historical audit records but are no longer effective.
+	gs.DeleteTeamMemberQuotasForTeamInMemory(teamID)
 }
 
 // teamModelPolicyKey is the composite sync.Map key used to store a

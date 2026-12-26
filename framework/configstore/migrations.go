@@ -492,6 +492,7 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"add_provider_max_concurrent_requests_per_key_column"}, run: migrationAddProviderMaxConcurrentRequestsPerKeyColumn},
 	{IDs: []string{"add_scope_team_id_to_virtual_keys"}, run: migrationAddScopeTeamIDToVirtualKeys},
 	{IDs: []string{"add_audit_logs_table"}, run: migrationAddAuditLogsTable},
+	{IDs: []string{"add_team_member_quotas_table"}, run: migrationAddTeamMemberQuotasTable},
 }
 
 // quoteSQLiteIdentifier quotes a SQLite identifier, escaping any double quotes.
@@ -12843,6 +12844,62 @@ func auditLogsTableMigration(ctx context.Context, logger schemas.Logger) *migrat
 			if mg.HasTable(&tables.TableAuditLog{}) {
 				if err := mg.DropTable(&tables.TableAuditLog{}); err != nil {
 					return fmt.Errorf("drop audit_logs: %w", err)
+				}
+			}
+			return nil
+		},
+	}
+}
+
+// migrationAddTeamMemberQuotasTable creates the additive team_member_quotas
+// table (D5: team-scoped member quota) and its named indexes. Idempotent and
+// rollback-safe on SQLite and PostgreSQL: HasTable/HasIndex gate every write,
+// and rollback drops only this table.
+func migrationAddTeamMemberQuotasTable(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_team_member_quotas_table"
+	logger.Info("[configstore] starting migration %s", migrationName)
+	defer logger.Info("[configstore] finished migration %s", migrationName)
+	m := migrator.New(db, migrator.DefaultOptions, []*migrator.Migration{teamMemberQuotasTableMigration(ctx, logger)})
+	if err := m.Migrate(); err != nil {
+		return fmt.Errorf("error while running %s migration: %s", migrationName, err.Error())
+	}
+	return nil
+}
+
+func teamMemberQuotasTableMigration(ctx context.Context, logger schemas.Logger) *migrator.Migration {
+	migrationName := "add_team_member_quotas_table"
+	return &migrator.Migration{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			mg := tx.Migrator()
+			if !mg.HasTable(&tables.TableTeamMemberQuota{}) {
+				logger.Info("[configstore] %s: creating table TableTeamMemberQuota", migrationName)
+				if err := mg.CreateTable(&tables.TableTeamMemberQuota{}); err != nil {
+					return fmt.Errorf("create team_member_quotas: %w", err)
+				}
+			}
+			// CreateTable normally creates the struct-tagged indexes, but check
+			// explicitly so a partially-created legacy schema converges too.
+			for _, idx := range []string{
+				"idx_team_member_quotas_team_user",
+				"idx_team_member_quotas_user",
+			} {
+				if mg.HasIndex(&tables.TableTeamMemberQuota{}, idx) {
+					continue
+				}
+				if err := mg.CreateIndex(&tables.TableTeamMemberQuota{}, idx); err != nil {
+					return fmt.Errorf("create index %s: %w", idx, err)
+				}
+			}
+			return nil
+		},
+		Rollback: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			mg := tx.Migrator()
+			if mg.HasTable(&tables.TableTeamMemberQuota{}) {
+				if err := mg.DropTable(&tables.TableTeamMemberQuota{}); err != nil {
+					return fmt.Errorf("drop team_member_quotas: %w", err)
 				}
 			}
 			return nil

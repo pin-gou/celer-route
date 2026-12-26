@@ -1083,6 +1083,17 @@ func (p *GovernancePlugin) EvaluateGovernanceRequest(ctx *schemas.BifrostContext
 		}
 	}
 
+	// Step 3.5: Team-scoped member quota (D5). Applies only when the request is
+	// attributed to both a team (owned team or scope_team_id) and a member
+	// (EvaluationRequest.UserID, filled from VK.user_id). AND-ed with the
+	// personal total and team budget; absent quota row is a no-op. Gated on
+	// request.Model like the user-scope personal quota (LLM inference only).
+	if !skipBudgetsAndRateLimits && result.Decision == DecisionAllow && hierarchyVK != nil && evaluationRequest.Model != "" {
+		if teamID := hierarchyVK.EffectiveTeamID(); teamID != nil && evaluationRequest.UserID != "" {
+			result = mergeBudgetInfo(result, p.resolver.EvaluateTeamMemberQuotaRequest(ctx, *teamID, evaluationRequest.UserID, evaluationRequest))
+		}
+	}
+
 	// Step 4: User-level governance.
 	if !skipBudgetsAndRateLimits && result.Decision == DecisionAllow {
 		result = mergeBudgetInfo(result, p.resolver.EvaluateUserRequest(ctx, evaluationRequest.UserID, evaluationRequest))

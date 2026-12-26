@@ -1,6 +1,6 @@
 ---
 title: "团队 owner 工作台"
-description: "团队所有者与管理员在成员门户内管理本团队成员、邀请、申请审批与模型策略，并查看只读概览"
+description: "团队所有者与管理员在成员门户内管理本团队成员、邀请、申请审批、模型策略与团队内成员额度，并查看只读概览"
 sidebar_position: 5
 ---
 
@@ -25,6 +25,7 @@ sidebar_position: 5
 | `join_team` / `add_vk` 申请审批与拒绝 | ✅ 仅本团队 | ✅ 仅本团队 | ❌ 403 | ❌ 404 |
 | `extend_quota` 申请 | ❌ 403（平台管理员专属） | ❌ 403 | ❌ 403 | ❌ 404 |
 | 团队模型策略读写 | ✅ | ✅ | ❌ 403 | ❌ 404 |
+| 团队内成员额度（读取 / 设置 / 删除） | ✅ 仅本团队有效成员 | ✅ 仅本团队有效成员 | ❌ 403（本人额度在 `/api/member/quota` 只读） | ❌ 404 |
 | 团队预算 / 定价档 / 共享模板密钥 | 仅只读安全摘要 | 仅只读安全摘要 | ❌ | ❌ 404 |
 
 - **404 折叠**：团队不存在、调用者无成员记录、成员状态为 `invited/removed`、或跨团队
@@ -47,6 +48,26 @@ sidebar_position: 5
   `extend_quota` 在 UI 标记「仅平台管理员」并在后端拒绝。
 - **模型策略**：按提供商新增/更新/删除 `team_model_policies`，复用既有 VK allowlist 校验与
   黑名单优先语义。
+- **成员额度**：列出本团队的团队内成员额度水位；为**本团队 active 成员**设置/覆盖
+  `max_limit` 与 `reset_duration`（仅在本团队生效）；删除额度后回退到个人总额与团队预算
+  规则。写入立即热加载到治理热路径，并写入持久化审计（`team_member_quota.upsert` /
+  `team_member_quota.delete`）。
+
+### 额度边界：个人总额 vs 团队内额度
+
+| 额度 | 归属 | 生效范围 | 设置/审批 |
+|---|---|---|---|
+| 个人总额（既有成员额度） | `governance_model_configs` `scope=user` + wildcard 预算 | 跨所有团队生效，覆盖为新总额 | 平台管理员（含 `extend_quota` 审批） |
+| 团队内成员额度（`team_member_quotas`） | `(team_id, user_id)` 唯一一行 | 仅该团队 + 该成员 | 本团队 owner/admin |
+
+- 成员请求归属到某团队（owned `team_id` 或成员 VK 的 `scope_team_id`）且标记了成员 `user_id` 时，
+  请求需同时满足：**个人总额 AND 团队预算 AND 团队内成员额度 AND 既有 VK/模型/Provider 限制**；
+  任一耗尽即返回 402（与既有预算超限语义一致）。无团队内额度行时行为与之前完全一致。
+- 团队内额度仅约束 LLM 推理请求（`request.Model` 存在），MCP 工具调用不计入（与个人总额一致）。
+- 团队内额度按网关实际成本（actual）扣减，窗口按 `reset_duration` 滚动（UTC，锚定创建时间）；
+  成员被移除/退出后数据库记录保留作为审计历史但治理不再生效；团队删除后立即从热路径清除。
+- 成员可在 `/member/usage` 看到自己的个人总额与各 active 团队的团队内额度水位，
+  只展示本人 + 当前 active 团队的数据，不返回 provider key 元数据。
 
 ## 边界
 
@@ -54,4 +75,5 @@ sidebar_position: 5
 - 不开放团队共享模板 VK、provider key 或团队预算/定价档写入；这些仅由平台管理员维护。
 - 既有的成员自助端点（`/api/member/me`、`/member/keys`、`/member/requests`、
   `DELETE /api/member/teams/{team_id}` 等）保持兼容。
-- 本期不包含团队成员额度（`team_member_quotas`，P2）、团队日志/账单与通知（后续阶段）。
+- `extend_quota` 仍只由平台管理员审批；团队 owner/admin 不可通过团队额度影响成员在其他团队的总额。
+- 本期不包含团队日志/账单、通知中心与团队审计只读（后续阶段）。
