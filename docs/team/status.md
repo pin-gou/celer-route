@@ -13,14 +13,15 @@
 | --- | --- | --- | --- |
 | `governance_teams`（`team.go`） | 团队 | `customer_id`、`rate_limit_id`、`source_id`、`calendar_aligned`、`budgets` 关系 | 已实现：`/api/governance/teams` CRUD |
 | `users`（`user.go`） | 全局成员账号 | `email` 唯一、`password_hash`（bcrypt，邀请接受前为 nil）、`status`=pending/active/disabled、`role`=admin/member | 已实现：邀请接受时创建；`/api/governance/users` 管理（编辑资料/角色、重新启用、停用、重置密码令牌、删除级联）；成员自助 `PUT /api/member/me`、改密码、退出所有设备；新设置密码统一策略（12 位+大小写+数字+特殊字符，bcrypt）；重置接受/停用撤销 member 会话、disabled 用户拒绝重置令牌（409）且不静默激活 |
-| `team_members`（`teammember.go`） | 用户 × 团队 | `(team_id,user_id)` 唯一；`role_in_team`=owner/admin/member；`status`=invited/active/removed | 已实现：邀请接受 `AcceptInvitationTx`（可授予 owner/admin/member）、`join_team` 审批（新建 active member；对 `removed` 行同事务恢复为 active member，`invited` 返回 409）、角色修改（owner/admin/member）、移除（软删）、成员自助退出团队 `DELETE /api/member/teams/{team_id}`（软删 + 停用团队作用域 VK）；成员门户提供退出团队按钮与确认弹窗；约束：最后一名 active owner 不可降级、移除或自助退出（409） |
+| `team_members`（`teammember.go`） | 用户 × 团队 | `(team_id,user_id)` 唯一；`role_in_team`=owner/admin/member；`status`=invited/active/removed | 已实现：邀请接受 `AcceptInvitationTx`（可授予 owner/admin/member）、`join_team` 审批（新建 active member；对 `removed` 行同事务恢复为 active member，`invited` 返回 409）、角色修改（owner/admin/member）、移除（软删）、成员自助退出团队 `DELETE /api/member/teams/{team_id}`（软删 + 停用团队作用域 VK）；成员门户提供退出团队按钮与确认弹窗；**团队 owner/admin 工作台** `/api/member/teams/{team_id}/*` 启用 `role_in_team` 授权（非成员/跨团队 404 折叠、普通成员 403、admin 不可触碰 owner/不可授予 owner/仅可移除 member）；约束：最后一名 active owner 不可降级、移除或自助退出（409） |
 | `invitations`（`invitation.go`） | 团队邀请 | `team_id`、`email`、`token` 唯一、`role_in_team`、`status`、`expires_at`(7d)、`created_by_user_id` | 已实现：创建/列表/吊销、重发（轮换 token + 续期 7d）、公开拒绝 `POST /api/invitations/{token}/decline`、公开查询 + 接受；公开视图返回 `team_name` |
 | `key_requests`（`keyrequest.go`） | 用户 × 团队请求 | `kind`=join_team/extend_quota/add_vk、`status`=pending/approved/rejected/cancelled、`virtual_key_id`、`approved_by_user_id`、`budget_limit`、`reset_duration`（可空，迁移 `add_key_request_reset_duration_column`）、`decision_note` | 已实现：提交/我的/全量/approve/reject + 成员撤回 `POST /api/member/key-requests/{id}/cancel`；`GET /api/governance/key-requests`（及成员 `GET /api/member/key-requests`）支持 `kind` 服务端过滤，`keyRequestView` additive 返回 `reset_duration` / `team_name` / `virtual_key_name` |
 | `governance_virtual_keys`（`virtualkey.go`） | VK（归属：team / customer / user，三者互斥；另可带 `scope_team_id` 继承团队治理） | `team_id`、`customer_id`、`user_id`、`scope_team_id`、`is_active`、`expires_at`、`last_used_at`、`budgets`、`provider_configs` | 已实现：管理面 CRUD（含 `user_id` / `scope_team_id`）＋成员自助 `POST /api/member/virtual-keys`、轮换 `POST /api/member/virtual-keys/{id}/rotate`、停用 `POST /api/member/virtual-keys/{id}/disable` |
 | `sessions`（`sessions.go`） | admin / member 登录会话 | `token`、`kind`=admin/member、`user_id`（成员会话归属，可空，迁移 `add_session_user_id_column`）、`expires_at` | 已实现：admin 登录 + member 登录；成员登录写入 `user_id`，改密码、退出所有设备、管理员重置密码令牌接受与停用用户均按 `kind=member AND user_id=?` 撤销（重新启用不复用旧会话；admin 会话不受影响）；cookie `Secure` 统一按 `X-Forwarded-Proto: https || ctx.IsTLS()` |
 | `governance_budgets`（`budget.go`） | 可挂在 VK / Team / Customer / User 作用域模型配置 / ProviderConfig / ModelConfig 上 | `max_limit`、`current_usage`、`reset_duration`、`last_reset`、override 字段 | 已实现：CRUD、检查、用后回写 |
 | `governance_model_configs`（`modelconfig.go`） | 全局 / VK / 用户 / 团队作用域 | `scope`、`scope_id`、`model_name`、`provider`、`budgets`、`rate_limit_id` | 已实现：scoped 预算/限流检查；成员额度落在 `scope=user` + wildcard `model_name` 上 |
-| `team_model_policies`（`teammodelpolicy.go`） | 团队 × provider 模型策略 | `allowed_models`、`blacklisted_models`（黑名单优先；空白名单=全禁） | 已实现：管理面 CRUD + 请求门禁 + `/v1/models` 收窄 |
+| `team_model_policies`（`teammodelpolicy.go`） | 团队 × provider 模型策略 | `allowed_models`、`blacklisted_models`（黑名单优先；空白名单=全禁） | 已实现：管理面 CRUD + 请求门禁 + `/v1/models` 收窄；团队 owner/admin 工作台可读写本团队策略 |
+| `audit_logs`（`auditlog.go`） | 全局 / 团队安全审计（只追加） | `actor_type`/`actor_id`/`actor_email`/`action`/`target_type`/`target_id`/`team_id`/`summary`/`before_json`/`after_json`/`request_id`/`ip`/`created_at`；5 个查询索引 | 已实现：迁移 `add_audit_logs_table`（幂等 + 可回滚）、白名单 diff/best-effort 写入 helper、admin `GET /api/audit-logs` + `GET /api/audit-logs/{id}`、`/workspace/audit` UI；覆盖团队工作台写操作及 provider rotate / 用户与 VK 安全写 / 价簿与对账 / 告警规则 / 预算相关写路径；不含密钥/令牌/密码 |
 | `config_keys`（`key.go`） | provider 密钥 | `provider`、`key_id`、`models`、`weight`、`budgets`、`config_hash` | 已实现；凭证轮换 `POST /api/providers/{provider}/keys/{key_id}/rotate`（原地替换 Value、保留 KeyID/Name，additive 返回 `refresh_status`/`warnings`；结构化 actor 日志，无审计表） |
 
 ### 分账 / 告警
@@ -70,9 +71,9 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
 | --- | --- |
 | Team / Customer / User / VK / ProviderConfig / ModelConfig 预算与限流的结构、CRUD、检查 | ✅ 已实现 |
 | 团队 CRUD、成员列表与增删改（改角色 / 移除）、邀请（创建/重发/吊销/拒绝/完整链接复制）、成员登录（`/api/member/*`） | ✅ 已实现 |
-| 成员门户路由与入口 | ✅ 已实现：成员登录 `/member`（已登录重定向 `/member/home`）；成员门户 `/member/home`、`/member/keys`、`/member/usage`、`/member/setup-guide`、`/member/requests`、`/member/settings`；邀请/重置密码接受页 `/invite/$token`；管理员审批队列 `/workspace/governance/key-requests`；旧成员门户路径已移除（不做旧路径重定向） |
+| 成员门户路由与入口 | ✅ 已实现：成员登录 `/member`（已登录重定向 `/member/home`）；成员门户 `/member/home`、`/member/keys`、`/member/usage`、`/member/setup-guide`、`/member/requests`、`/member/settings`；**团队 owner/admin 工作台 `/member/teams/$teamId`**（首页团队列表 owner/admin 可见「管理团队」入口）；邀请/重置密码接受页 `/invite/$token`；管理员审批队列 `/workspace/governance/key-requests`；管理员审计中心 `/workspace/audit`；旧成员门户路径已移除（不做旧路径重定向） |
 | `join_team` 审批自动建/恢复 membership | ✅ 已实现：新建时固定创建 active `member`；`removed` 成员批准后在同一事务恢复为 active `member` 并更新 `joined_at`（不自动重新启用旧团队作用域 VK）；`invited` 返回 409 引导走邀请接受；不提供 owner/admin 分配路径 |
-| 团队 owner 角色（分配 / 约束 / 展示） | ✅ 已实现：邀请与成员角色更新可授予 owner，最后一名 active owner 不可降级/移除（409），成员自助退出团队复用同一 `CountActiveTeamOwners` 守卫（409），管理端与成员端角色本地化展示；**仅分配/约束/展示**，成员端 owner 管理团队权限不在本轮 |
+| 团队 owner 角色（分配 / 约束 / 展示 / 团队作用域自治） | ✅ 已实现：邀请与成员角色更新可授予 owner，最后一名 active owner 不可降级/移除（409），成员自助退出团队复用同一 `CountActiveTeamOwners` 守卫（409），管理端与成员端角色本地化展示；**P1 团队 owner/admin 工作台**：`/api/member/teams/{team_id}/{overview,members,invitations,key-requests,model-policies}`，成员角色/移除、邀请创建/列表/重发/吊销、`join_team`/`add_vk` 审批拒绝、模型策略 CRUD 复用共享状态机；`extend_quota` 仍仅平台管理员（工作台 403）；团队预算/定价档/共享模板 VK 仅只读安全摘要 |
 | 成员请求（`key_requests`）提交与审批 | ✅ 已实现：成员 `/member/requests` 支持 join_team / extend_quota / add_vk 提交与撤回 pending；管理员在 `/workspace/governance/key-requests` 审批（支持 `status`/`kind`/`team_id` 服务端过滤与分页，nuqs 团队预筛）；`extend_quota` 表单展示当前额度/新总额（**覆盖为新总额**，跨团队生效）并提交 `reset_duration`，审批弹窗按申请预填预算+窗口，直接批准会落用户作用域预算并热加载；请求带预算但选择不发放时弹窗显式警告、响应 `member_quota_applied:false` 且 UI 提示未生效；`add_vk` 审批用 `VirtualKeySelector` + 预填建 VK 深链（`create=1&owner=user&user_id&team_id&scope_team_id`），仍不自动建 VK，审批后回填并展示 `virtual_key_id`/`virtual_key_name` |
 | 成员自助账户 | ✅ 已实现：改显示名 `PUT /api/member/me`、改密码 `POST /api/member/me/password`（旧会话失效需重新登录）、退出所有设备 `POST /api/member/me/logout-all`；`/member/settings` 提供表单 |
 | 成员团队自助 | ✅ 已实现：`GET /api/member/teams` 仅返回可申请团队（排除 active/invited，保留 removed 供重新申请）；成员门户 `/member/home` 提供「退出团队」按钮 + 确认弹窗，调用 `DELETE /api/member/teams/{team_id}` 软删 membership 并停用本人该团队作用域 VK（即时失效）；最后一名 active owner 返回 409；`removed` 成员可重新提交 `join_team` 申请 |
@@ -107,7 +108,10 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
 | 告警闭环（规则 / 事件 / 投递 / 投影） | ✅ 已实现：规则 CRUD 与实体选择器表单、Webhook `events` 订阅 `alert.budget_threshold`/`alert.spend_rate`/`alert.error_rate`/`budget.exceeded`、金额/百分比/消费速率/错误率评估、冷却零写入与 `resolved_at` 恢复、硬阈值 `budget.exceeded` 订阅+60m 去重、事件中心/详情（orphan 可查）、真实投递结果与测试发送反馈、预算投影窗口/风险/手动采样、`user`/`model` scope 语义、团队详情预算区只读告警/预测链接；`cache_miss_rate` 仍创建即 422；默认零新增迁移/配置（仅扩展既有 `webhooks[].events` 枚举） |
 | 告警未实现边界 | ❌ Slack/SMTP 通道未实现（`AlertChannel` 仅保留兼容字段，UI/README 已隐藏并标注仅支持 webhook）；严重度分级未实现（无 `severity` 列，UI 已移除）；成员端/团队 owner 告警中心与 RBAC 新资源未实现（当前告警面仅 admin，团队详情提供只读跳转）；事件投递失败重试/耗尽结果可查但不支持告警事件自动重投；无告警事件/快照保留清理策略 |
 | 存量 `allow_all_keys` 团队 VK 的批量迁移 | ❌ 未实现（刻意只提供只读排查端点 + UI 逐键修复闭环，不提供批量写端点） |
-| 未实现安全边界 | ❌ key/salt 轮换工具（`rotate-key` reserved/unsupported）、MCP `allow_private_network` 字段、2FA/TOTP、登录失败锁定/限流、多管理员/RBAC 新资源、持久化审计表/审计中心、团队 owner 标准账单只读视图、成员端/团队 owner 告警中心（均留后续独立安全立项/迁移评审） |
+| 持久化审计底座与管理员审计中心 | ✅ 已实现：`audit_logs` 表 + 幂等迁移；`persistAuditEvent` 白名单裁剪/长度截断/best-effort（失败仅告警不回滚业务）；`GET /api/audit-logs` 支持 action/actor_type/actor_id/actor_email/target_type/target_id/team_id/时间窗/分页与总数，`GET /api/audit-logs/{id}`；`/workspace/audit` 列表+过滤+详情 Sheet；覆盖团队工作台全部写操作及 provider key rotate、用户停用/重置令牌/角色状态、admin/member VK rotate/disable/delete、标准价簿/定价档/对账 apply、告警规则 CRUD、VK 预算 override 与团队/客户/模型配置写入；**不记录密钥/令牌/密码/明文凭证** |
+| 审计未实现边界 | ❌ 团队 owner 只读审计端点/UI、CSV 导出、审计留存清理 job（均留后续阶段）；审计写入为同步 best-effort，无异步队列；未做启动期历史进程日志回填；OSS 无独立 `POST/PUT/DELETE /api/governance/budgets` 端点（预算写入通过 VK/团队/客户/模型配置与 override 端点发生，已覆盖审计） |
+| 团队 owner 未实现边界（P1 之外） | ❌ 按团队成员额度 `team_member_quotas`（P2）、团队日志元数据投影（P2）、团队只读账单（P3）、站内通知/外部通道（P4）、团队审计只读（P5）；团队工作台不开放共享模板 VK/provider key/团队预算/定价档写入 |
+| 未实现安全边界 | ❌ key/salt 轮换工具（`rotate-key` reserved/unsupported）、MCP `allow_private_network` 字段、2FA/TOTP、登录失败锁定/限流、多管理员/RBAC 新资源、团队 owner 标准账单只读视图、成员端/团队 owner 告警中心（均留后续独立安全立项/迁移评审；持久化审计底座与团队 owner 工作台已于 P1 落地） |
 | 团队 `cost-by-vk` 的 SQL 级 team 过滤 | ✅ 已实现：cost-by-vk 传入 `TeamIDs` 查询真实 VK 排行，不再先查全站再内存筛团队行 |
 | 成员/团队 owner 标准账单只读视图 | ❌ 未实现（默认只做 admin 标准账单；成员/团队侧保持只读 actual 并显式标注，留待后续评审） |
 | 价簿 actor/reason 审计字段与对账结构化快照 | ❌ 未实现（需新增迁移，显式延后） |
@@ -198,3 +202,18 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
   若未来需要在日志列表直接展示姓名，需补解析且注意热路径开销。
 - **旧成员会话的撤销盲区**：`sessions.user_id` 列上线前的成员会话为 NULL，成员改密码/退出所有设备时不会被删除，
   最长 30 天自然过期；如需立即全部失效，需要单独的存量迁移或运维清理脚本。
+
+24. **团队 owner 工作台授权来源与折叠语义**：`/api/member/teams/{team_id}/*` 只认 member session
+    (`BifrostContextKeyMemberUserID`)，绝不读取请求体/query 的 `user_id`；团队不存在、非成员、
+    invited/removed 与跨团队统一 404 `Team not found`，active 普通成员执行 owner/admin 动作返回 403。
+    团队 admin 仅可调整 `member ↔ admin`、不可操作 owner/不可授予 owner/仅可移除普通 member；
+    最后一名 active owner 守卫复用 `CountActiveTeamOwners`（角色降级/移除均 409）。
+    邀请/角色/移除/审批与 admin 面共用 `teamworkspacecore.go` 共享状态机，禁止另写一套逻辑。
+    `extend_quota` 跨团队个人额度仍由平台管理员审批，团队工作台对 approve/reject 均返回明确 403。
+    共享模板 VK 概览只返回 `id/name/is_active/status/expires_at`，不含 provider key 元数据。
+25. **持久化审计写入是 best-effort 且白名单裁剪**：`audit_logs` 为 append-only 配置表，写入失败只
+    `logWarn`，不改变业务成功/失败，也不因 fake store 未实现而阻断测试；`before_json/after_json`
+    仅接受固定白名单键，`password/token/value/api_key/secret/provider_key` 等一律丢弃，字符串与 JSON
+    有长度上限；`actor_email` 在写入时快照；`request_id` 取 `x-request-id` 缺失则生成；`ip` 取
+    `RemoteAddr`（不信任 XFF）。审计查询仅 admin 鉴权；暂无团队审计只读端点/CSV 导出/留存清理 job。
+    新增敏感写 handler 时必须同步调用 `persistAuditEvent` 并补哨兵脱敏测试。

@@ -1,0 +1,65 @@
+---
+title: "持久化审计与审计中心"
+description: "敏感写操作持久化到 audit_logs，可在管理端审计中心按动作、操作者、目标、团队与时间窗查询"
+sidebar_position: 6
+---
+
+# 持久化审计与审计中心
+
+celer-route 在保留既有结构化进程日志的同时，把安全敏感写操作写入 `audit_logs` 表，
+并提供管理端只读查询页面 `/workspace/audit`。
+
+## 表结构
+
+`audit_logs` 为 configstore 内的**只追加**表（不是高频请求日志表）：
+
+| 字段 | 说明 |
+|---|---|
+| `id` | UUID |
+| `actor_type` | `admin` / `member` / `system` |
+| `actor_id` | 管理员用户名或成员用户 ID |
+| `actor_email` | 写入时快照的成员邮箱（可空） |
+| `action` | 点分命名动作，如 `invitation.create`、`virtual_key.rotate` |
+| `target_type` / `target_id` | 目标类型与标识（不存明文凭证） |
+| `team_id` | 团队作用域过滤键（全局动作可空） |
+| `summary` | 可读摘要（≤500 字符） |
+| `before_json` / `after_json` | **白名单字段**差异 JSON（text，≤8KB） |
+| `request_id` | 请求关联 ID（来自 `x-request-id`，缺失时生成） |
+| `ip` | 客户端对端 IP（默认 `RemoteAddr`，不信任 XFF） |
+| `created_at` | UTC 写入时间 |
+
+索引覆盖团队+时间、操作者+时间、动作+时间、目标+时间与全局时间窗。
+
+## 查询 API 与审计中心
+
+`GET /api/audit-logs`（仅 admin 会话）支持以下过滤参数与 `limit`/`offset` 分页：
+
+- `action`、`actor_type`、`actor_id`、`actor_email`
+- `target_type`、`target_id`、`team_id`
+- `start_time` / `end_time`（RFC3339 或 `YYYY-MM-DD`，兼容 `start` / `end`）
+
+响应：`{ audit_logs, total, limit, offset }`，字段均为 snake_case。
+
+`GET /api/audit-logs/{id}` 返回单条详情 `{ audit_log }`，不存在返回 404。
+
+管理端页面 `/workspace/audit` 提供同样的过滤、分页与右侧详情 Sheet（展示白名单
+`before/after` JSON、request id 与 IP）。审计行没有创建/更新/删除 API。
+
+## 首批覆盖动作
+
+- 团队 owner 工作台全部写操作：成员角色变更/移除、邀请创建/重发/吊销、
+  `join_team`/`add_vk` 审批与拒绝、团队模型策略 upsert/delete。
+- 既有高风险写操作：provider key rotate；用户停用/重置密码令牌/角色与状态变更；
+  管理员及成员 VK rotate/disable/delete；标准价簿新建版本/删除/同步；团队定价档写入；
+  对账 apply；告警规则 CRUD；预算/团队/客户/模型配置相关写入。
+
+## 脱敏与可靠性
+
+- **禁止记录**密钥、令牌、密码、哈希、`SecretVar` 值、VK 明文值、请求/响应 payload、
+  完整请求头/Cookie/Authorization。
+- `before_json`/`after_json` 只允许白名单键（如 `role_in_team`、`status`、`is_active`、
+  `provider`、`model` 等），其他字段（含 `password`、`token`、`value`、`api_key`）会被丢弃；
+  字符串与总 JSON 有长度上限。
+- 审计写入为 **best-effort**：写入失败只记录警告日志，不影响主业务成功/失败语义；
+  写入时点为业务提交成功之后。
+- 本期不提供审计导出 CSV、团队 owner 只读审计 API、后台留存清理 job（留待后续阶段）。

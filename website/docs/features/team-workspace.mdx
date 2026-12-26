@@ -1,0 +1,57 @@
+---
+title: "团队 owner 工作台"
+description: "团队所有者与管理员在成员门户内管理本团队成员、邀请、申请审批与模型策略，并查看只读概览"
+sidebar_position: 5
+---
+
+# 团队 owner 工作台
+
+当成员在某个团队中的 `role_in_team` 为 `owner` 或 `admin` 时，成员门户 `/member/home`
+的团队列表会出现 **管理团队** 入口，进入 `/member/teams/{team_id}` 工作台。
+
+工作台全部 API 位于 `/api/member/teams/{team_id}/...`，只接受成员会话
+（`bf_member_session` / Bearer 成员会话令牌）；调用者身份**只**取自会话上下文
+（`BifrostContextKeyMemberUserID`），请求体或查询参数里的 `user_id` 不会生效。
+
+## 权限矩阵
+
+| 能力 | 团队 owner | 团队 admin | 普通 member | 非成员 / 跨团队 |
+|---|---|---|---|---|
+| 团队概览（只读） | ✅ | ✅ | ❌ 403 | ❌ 404（折叠） |
+| 成员列表 | ✅ | ✅ | ❌ 403 | ❌ 404 |
+| 修改成员角色 | ✅（含 owner；最后一名 active owner 不可降级 409） | ✅ 仅 `member ↔ admin`；不可操作 owner、不可授予 owner | ❌ 403 | ❌ 404 |
+| 移除成员 | ✅（不可移除最后一名 active owner 409） | ✅ 仅普通 `member` | ❌ 403 | ❌ 404 |
+| 邀请列表 / 创建 / 重发 / 吊销 | ✅（可邀请 owner/admin/member） | ✅（不可邀请 owner） | ❌ 403 | ❌ 404 |
+| `join_team` / `add_vk` 申请审批与拒绝 | ✅ 仅本团队 | ✅ 仅本团队 | ❌ 403 | ❌ 404 |
+| `extend_quota` 申请 | ❌ 403（平台管理员专属） | ❌ 403 | ❌ 403 | ❌ 404 |
+| 团队模型策略读写 | ✅ | ✅ | ❌ 403 | ❌ 404 |
+| 团队预算 / 定价档 / 共享模板密钥 | 仅只读安全摘要 | 仅只读安全摘要 | ❌ | ❌ 404 |
+
+- **404 折叠**：团队不存在、调用者无成员记录、成员状态为 `invited/removed`、或跨团队
+  访问统一返回 404 `Team not found`，不泄露团队是否存在。
+- **最后一名 active owner 守卫**：与 admin 管理面、成员自助退出团队共用
+  `CountActiveTeamOwners` 事务内校验，不会产生无 owner 团队。
+- **`join_team` 审批**：复用既有共享状态机，在同一事务创建 active `member`（或恢复
+  `removed` 行并刷新 `joined_at`），`invited` 返回 409。
+- **`extend_quota`**：额度是跨团队生效的个人总额，仍由平台管理员在
+  `/workspace/governance/key-requests` 审批；团队工作台明确返回 403 且不会修改申请状态。
+
+## 工作台内容
+
+- **概览**：团队名称/描述、成员计数、团队预算水位（只读）、只读模型策略摘要、只读定价档、
+  共享模板虚拟密钥安全视图（仅 `id/name/is_active/status/expires_at`，绝不返回
+  provider key 元数据或密钥值）。
+- **成员**：成员列表、角色下拉调整、移除确认（软删 + 停用该团队作用域 VK）。
+- **邀请**：列表、创建一次性链接（沿用 7 天 TTL 与既有 token 规则）、重发（轮换 token 并续期）、吊销。
+- **申请审批**：按状态/类型筛选本团队 `key_requests`，批准/拒绝 `join_team` 与 `add_vk`；
+  `extend_quota` 在 UI 标记「仅平台管理员」并在后端拒绝。
+- **模型策略**：按提供商新增/更新/删除 `team_model_policies`，复用既有 VK allowlist 校验与
+  黑名单优先语义。
+
+## 边界
+
+- 管理面 `/api/governance/*` 行为与权限不变，平台管理员仍是全局超集。
+- 不开放团队共享模板 VK、provider key 或团队预算/定价档写入；这些仅由平台管理员维护。
+- 既有的成员自助端点（`/api/member/me`、`/member/keys`、`/member/requests`、
+  `DELETE /api/member/teams/{team_id}` 等）保持兼容。
+- 本期不包含团队成员额度（`team_member_quotas`，P2）、团队日志/账单与通知（后续阶段）。

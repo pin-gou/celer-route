@@ -21,6 +21,7 @@ export default {
         'features/dashboard-auth',
         'features/provider-cooldown',
         'features/rtk',
+        'features/team-workspace',
       ],
     },
     {
@@ -32,6 +33,7 @@ export default {
         'features/member-security',
         'features/unsafe-team-keys',
         'features/mcp-ssrf',
+        'features/audit-logs',
       ],
     },
     {

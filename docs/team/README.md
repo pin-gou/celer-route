@@ -38,7 +38,8 @@
 被邀请人打开 /invite/<token>，提交密码 (/api/invitations/{token}/accept)   ← 事务：建 user + 建 team_members + 标记 accepted
    ↓
 成员独立登录 (/api/member/login，登录页 /member) → 进入成员门户 /member/*
-   ├─ 首页 /member/home（账号信息、团队与角色、快捷入口）
+   ├─ 首页 /member/home（账号信息、团队与角色、快捷入口；owner/admin 可见「管理团队」入口）
+   ├─ 团队工作台 /member/teams/{team_id}（owner/admin：概览/成员/邀请/申请审批/模型策略）
    ├─ 我的密钥 /member/keys（自助创建 / 轮换 / 停用；密钥值仅创建或轮换时显示一次）
    ├─ 我的申请 /member/requests（join_team / extend_quota / add_vk 提交与撤回）
    ├─ 我的用量 /member/usage（用量与额度水位）
@@ -106,7 +107,19 @@ LLM 预算通常按团队采购（一份套餐 / 一个团队 provider key 池�
                      审批后回填 virtual_key_id，审批队列与成员「我的申请」展示关联 VK 名称/ID 形成可追溯审计
 ```
 
-③ 成员门户可见性与团队生命周期（只读，不触碰请求热路径）：
+③ 团队 owner/admin 工作台（`/api/member/teams/{team_id}/*`，P1）：
+
+```
+团队 owner/admin 在 /member/teams/{team_id} 管理本团队
+  ├─ 成员：列表、改角色（admin 仅 member↔admin，不可触碰/授予 owner；最后 active owner 守卫 409）、移除（软删 + 停用团队作用域 VK）
+  ├─ 邀请：创建（7 天一次性链接；admin 不可邀请 owner）/ 列表 / 重发 / 吊销；跨团队邀请 404
+  ├─ 申请：审批/拒绝本团队 join_team、add_vk（复用 admin 共享状态机）；extend_quota 明确 403 留给平台管理员
+  ├─ 模型策略：本团队 team_model_policies CRUD（复用校验/黑名单优先语义）
+  └─ 概览只读：团队名/成员计数/预算水位/模型策略摘要/定价档/共享模板 VK 安全视图（不含 provider key 元数据）
+非成员 / 跨团队一律 404 折叠；普通成员 403；身份只取自 member session
+```
+
+④ 成员门户可见性与团队生命周期（只读，不触碰请求热路径）：
 
 ```
 /member/usage        → 个人额度水位 + 各 active 团队共享预算水位（GET /api/member/quota team_scopes）
@@ -117,7 +130,7 @@ LLM 预算通常按团队采购（一份套餐 / 一个团队 provider key 池�
 /member/home         → 团队与角色列表 + 退出团队按钮（确认弹窗）；最后一名 active owner 退出返回 409
 ```
 
-④ 请求时的治理链（每个 LLM 请求）：
+⑤ 请求时的治理链（每个 LLM 请求）：
 
 ```
 VK 身份校验
@@ -269,10 +282,10 @@ Step4 User 预算 / 限流 / user 作用域模型配置
 | 成员密码基线与会话撤销缺口 | 邀请接受/重置接受/自助改密/管理员统一 `GetPasswordPolicyFailures`（12 位+大写+小写+数字+特殊字符，UI 同源行内错误）；重置接受事务与停用用户撤销 member 会话，重新启用不复活旧 cookie；disabled 用户发重置令牌 409 且不接受重置激活；旧 `sessions.user_id IS NULL` 会话自然过期；admin/member cookie `Secure` 统一 `X-Forwarded-Proto: https || ctx.IsTLS()` |
 | 成员创建 VK 201 泄露 provider key 元数据（R9） | `POST /api/member/virtual-keys` 201 收窄为一次性 `value` + 基础归属字段（`id/name/team_id/scope_team_id/team_name/is_active/expires_at/updated_at`），移除 `provider_configs[].keys`/`mcp_configs`/`config_hash`；admin API 不变，发布说明需标注该收窄 |
 | Bedrock / MCP 出站 SSRF；单请求 panic 崩整个网关 | Bedrock/MCP/webhook 出站 SSRF 拨号校验保持严格阻断（loopback/私有/CGNAT/link-local/元数据），MCP 连接错误与 UI/文档说明受控代理/allowlist/公网入口路径，**不新增 `allow_private_network` 字段**；MCP 五个 goroutine、`providers/utils/stream.go` 与 `FetchAndStoreLiveForKey` goroutine 外层 panic recover + 堆栈日志 + channel/waitgroup 收尾 |
-| 安全操作缺统一结构化日志 | provider rotate、成员 VK rotate/disable、用户停用/重置令牌/角色变更、邀请治理、管理员 VK 轮换/删除等写操作统一结构化 actor/目标/时间日志，不记录凭证/令牌/密码；**不新增审计表/审计中心** |
+| 安全操作缺统一结构化日志与持久审计 | 保留结构化进程日志 + 新增 `audit_logs` 持久化审计（P1）：团队 owner 工作台写操作与 provider rotate、成员 VK rotate/disable、管理员 VK rotate/disable/delete、用户停用/重置令牌/角色状态、标准价簿/定价档/对账 apply、告警规则 CRUD、预算相关写入均写审计；白名单 diff 绝不记录密钥/令牌/密码；admin `/workspace/audit` 与 `GET /api/audit-logs` 查询；**团队审计只读/CSV 导出/留存清理留后续** |
 | 官网缺安全专题与事实错误 | 官网新增静态加密、Provider 凭证轮换、成员安全、unsafe 团队密钥、MCP 严格 SSRF 文档；`dashboard-auth` 修正为 bcrypt 与 cookie/Bearer/Basic/temp token 认证方式；部署文档补齐必配加密字段与迁移流程 |
 
-**后续未实现边界**（显式延后，不阻塞前四条业务流程）：key/salt 轮换工具、MCP 内网放行字段、2FA/TOTP、登录失败锁定/限流、多管理员/RBAC 新资源、持久化审计表/审计中心、团队 owner 标准账单只读视图、成员端/团队 owner 告警中心。公网部署建议先在反向代理层做登录接口限流、网络隔离与 TLS 终止。
+**后续未实现边界**（显式延后，不阻塞前四条业务流程）：key/salt 轮换工具、MCP 内网放行字段、2FA/TOTP、登录失败锁定/限流、多管理员/RBAC 新资源、团队 owner 标准账单只读视图、成员端/团队 owner 告警中心；P1 之后仍待做的有团队内成员额度（P2）、团队日志投影（P2）、团队只读账单（P3）、通知（P4）、团队审计只读/导出/留存清理（P5）。公网部署建议先在反向代理层做登录接口限流、网络隔离与 TLS 终止。
 
 多团队多成员之后，攻击面和误配置面都放大了；这些加固是前四条业务流程能上生产的前提。
 
