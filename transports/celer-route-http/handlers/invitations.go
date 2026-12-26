@@ -608,6 +608,12 @@ func (h *InvitationHandler) acceptInvitation(ctx *fasthttp.RequestCtx) {
 
 	logAudit("invitation.accept", auditActorMember, result.User.ID, auditOutcomeOK,
 		"invitation_id", result.Invitation.ID, "team_id", result.Invitation.TeamID, "role", result.Invitation.RoleInTeam)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType: auditActorMember, ActorID: result.User.ID, Action: "invitation.accept",
+		TargetType: "invitation", TargetID: result.Invitation.ID, TeamID: result.Invitation.TeamID,
+		Summary: fmt.Sprintf("accepted invitation for team %s as %s", result.Invitation.TeamID, result.Invitation.RoleInTeam),
+		After:   map[string]any{"invitation_id": result.Invitation.ID, "team_id": result.Invitation.TeamID, "user_id": result.User.ID, "role_in_team": result.Invitation.RoleInTeam, "status": result.Invitation.Status},
+	})
 	// A membership created/reactivated by accepting an invitation may have a
 	// retained team member quota (D5) from a prior tenure; refresh it now so it
 	// applies immediately (no-op when no quota row exists).
@@ -650,6 +656,12 @@ func (h *InvitationHandler) declineInvitation(ctx *fasthttp.RequestCtx) {
 	}
 	logAudit("invitation.decline", auditActorMember, "", auditOutcomeOK,
 		"invitation_id", invID, "team_id", teamID)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType: auditActorMember, Action: "invitation.decline",
+		TargetType: "invitation", TargetID: invID, TeamID: teamID,
+		Summary: fmt.Sprintf("declined invitation for team %s", teamID),
+		After:   map[string]any{"invitation_id": invID, "team_id": teamID, "status": tables.InvitationStatusDeclined},
+	})
 	notifyInvitationDeclinedBestEffort(ctx, h.store, inv)
 	SendJSON(ctx, map[string]any{"message": "Invitation declined"})
 }

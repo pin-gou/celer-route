@@ -501,6 +501,13 @@ func (h *AlertingHandler) testAlertRule(ctx *fasthttp.RequestCtx) {
 	if warning != "" {
 		resp["warning"] = warning
 	}
+	actor := auditAdminActor(ctx, h.store)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType: auditActorAdmin, ActorID: actor, Action: "alert_rule.test",
+		TargetType: "alert_rule", TargetID: rule.ID,
+		Summary: fmt.Sprintf("fired test event for alert rule %s (%d channel(s))", rule.Name, len(channels)),
+		After:   map[string]any{"alert_rule_id": rule.ID, "alert_event_id": event.ID, "metric": rule.Metric, "severity": rule.Severity, "count": len(channels), "outcome": auditOutcomeOK},
+	})
 	SendJSON(ctx, resp)
 }
 

@@ -6852,6 +6852,36 @@ func (s *RDBConfigStore) ListAuditLogs(ctx context.Context, params AuditLogQuery
 	return rows, total, nil
 }
 
+// DeleteAuditLogsBefore deletes at most `limit` audit rows older than the
+// cutoff. It selects the oldest ids first and deletes them by primary key so
+// the same bounded SQL works on both SQLite and PostgreSQL (DELETE ... LIMIT
+// is not supported by PostgreSQL and is dialect-dependent on SQLite).
+func (s *RDBConfigStore) DeleteAuditLogsBefore(ctx context.Context, before time.Time, limit int) (int64, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	if limit > 5000 {
+		limit = 5000
+	}
+	var ids []string
+	q := s.DB().WithContext(ctx).Model(&tables.TableAuditLog{}).
+		Where("created_at < ?", before.UTC()).
+		Order("created_at ASC").
+		Order("id ASC").
+		Limit(limit)
+	if err := q.Pluck("id", &ids).Error; err != nil {
+		return 0, err
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	res := s.DB().WithContext(ctx).Where("id IN ?", ids).Delete(&tables.TableAuditLog{})
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	return res.RowsAffected, nil
+}
+
 func (s *RDBConfigStore) CreateInvitation(ctx context.Context, inv *tables.TableInvitation) error {
 	return s.DB().WithContext(ctx).Create(inv).Error
 }

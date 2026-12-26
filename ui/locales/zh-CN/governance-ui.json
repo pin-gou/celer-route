@@ -1282,7 +1282,15 @@
 			"quotas": "成员额度",
 			"logs": "日志",
 			"billing": "账单",
-			"alerts": "告警"
+			"alerts": "告警",
+			"audit": "审计"
+		},
+		"audit": {
+			"title": "团队审计日志（只读）",
+			"description": "本团队作用域的只读审计流水。团队所有者与管理员可按动作、操作者与时间窗筛选；普通成员无法进入该工作台。",
+			"scopeNote": "仅返回 team_id 等于本团队的审计记录，绝不展示其他团队数据；跨团队详情查询统一返回 404。凭据、令牌、密码与请求 payload 永不写入审计。",
+			"copyDetail": "复制详情",
+			"copied": "审计详情已复制到剪贴板。"
 		},
 		"alerts": {
 			"eventsTitle": "团队告警事件",
@@ -1332,6 +1340,16 @@
 			"keyId": "ID",
 			"keyStatus": "状态",
 			"keyExpires": "过期时间",
+			"keyOwner": "归属",
+			"keyOwnerType_team": "团队模板",
+			"keyOwnerType_member": "成员密钥",
+			"keyExpiryStatus_expiring_soon": "即将过期",
+			"keyExpiryStatus_expired": "已过期",
+			"keyExpiryStatus_disabled": "已停用",
+			"expiringKeys": "即将过期 / 已过期密钥",
+			"expiringKeysDesc": "本团队作用域内 {{days}} 天内即将过期或已经过期的密钥只读安全列表（不返回密钥值与 Provider 密钥元数据）。",
+			"noExpiringKeys": "本团队暂无即将过期或已过期的密钥。",
+			"expiringKeysBoundary": "仅只读提醒列表；密钥轮换请前往成员门户或管理端，不提供强制轮换策略或 IP/作用域白名单。",
 			"never": "永不过期",
 			"boundaryNote": "团队预算、定价档与共享模板密钥在此仅只读；变更需由平台管理员操作。"
 		},
@@ -1576,6 +1594,8 @@
 		"title": "审计中心",
 		"subtitle": "面向安全敏感写操作（凭证、角色、密钥、预算、告警规则、策略）的持久化、只追加审计流水。",
 		"refresh": "刷新",
+		"exportCsv": "导出 CSV",
+		"exportHint": "按当前筛选条件导出 CSV（最多 10,000 行；仅导出白名单字段，已做公式注入防护）。",
 		"filters": "筛选条件",
 		"filtersHint": "可按动作、操作者、目标、团队与时间窗筛选；除时间窗外均为精确匹配。",
 		"action": "动作",

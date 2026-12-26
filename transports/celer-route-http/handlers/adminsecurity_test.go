@@ -126,6 +126,8 @@ func TestAdminRBACPermissionMatrix(t *testing.T) {
 		{"GET", "/api/mcp-logs", true, true, true},
 		{"POST", "/api/alert-rules", true, false, false},
 		{"GET", "/api/audit-logs", true, true, true},
+		{"GET", "/api/audit-logs/export.csv", true, true, true},
+		{"POST", "/api/audit-logs/export.csv", false, false, false},
 		{"POST", "/api/config", false, false, false},
 		{"PUT", "/api/config", false, false, false},
 		{"GET", "/api/config", true, true, false},
@@ -262,6 +264,7 @@ func TestAuthMiddlewareAdminRolesAndLegacyCompatibility(t *testing.T) {
 		{"GET", "/api/admin-users", 403, false},
 		{"POST", "/api/admin-users", 403, false},
 		{"GET", "/api/audit-logs", 200, true},
+		{"GET", "/api/audit-logs/export.csv", 200, true},
 		{"POST", "/api/logs/cleanup", 200, true},
 		{"GET", "/api/unknown", 403, false},
 	}
@@ -285,6 +288,7 @@ func TestAuthMiddlewareAdminRolesAndLegacyCompatibility(t *testing.T) {
 		{"PUT", "/api/config", 403},
 		{"POST", "/api/admin-users", 403},
 		{"GET", "/api/audit-logs", 200},
+		{"GET", "/api/audit-logs/export.csv", 200},
 	}
 	for _, tc := range finCases {
 		status, _ := runAdminRequest(am, tc.method, tc.path, "finance-token")
@@ -299,6 +303,7 @@ func TestAuthMiddlewareAdminRolesAndLegacyCompatibility(t *testing.T) {
 		{"GET", "/api/logs", 200},
 		{"GET", "/api/reports/cost/summary", 200},
 		{"GET", "/api/audit-logs", 200},
+		{"GET", "/api/audit-logs/export.csv", 200},
 		{"GET", "/api/alert-rules", 200},
 		{"GET", "/api/providers", 403},
 		{"POST", "/api/providers", 403},

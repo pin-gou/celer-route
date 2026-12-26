@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -89,6 +90,8 @@ func (h *TeamWorkspaceHandler) RegisterRoutes(r *router.Router, memberMW ...sche
 	h.registerTeamBillingRoutes(r, memberMW...)
 	// P4b1 team alert center (events read/ack/silence + read-only rules).
 	h.registerTeamAlertRoutes(r, memberMW...)
+	// P5b team read-only audit log view (owner/admin, forced team scope).
+	h.registerTeamAuditRoutes(r, memberMW...)
 }
 
 func teamIDFromWorkspaceCtx(ctx *fasthttp.RequestCtx) string {
@@ -245,6 +248,65 @@ func (h *TeamWorkspaceHandler) overview(ctx *fasthttp.RequestCtx) {
 		})
 	}
 
+	// Lightweight key-governance summary (P5b): team-scoped member VKs
+	// (scope_team_id) plus team-owned template VKs whose expires_at is within
+	// the next 7 days or already in the past. Safe fields only — never
+	// provider_configs/keys/value/config_hash. Best-effort: a query failure
+	// degrades to an empty list instead of failing the overview.
+	expiringRefs := make([]map[string]any, 0)
+	expiryWindow := now.Add(7 * 24 * time.Hour)
+	seenExpiring := make(map[string]struct{})
+	considerExpiring := func(list []tables.TableVirtualKey, ownerType string) {
+		for i := range list {
+			vk := &list[i]
+			if _, ok := seenExpiring[vk.ID]; ok {
+				continue
+			}
+			if vk.ExpiresAt == nil {
+				continue
+			}
+			exp := vk.ExpiresAt.UTC()
+			expired := !exp.After(now)
+			expiringSoon := !expired && !exp.After(expiryWindow)
+			if !expired && !expiringSoon {
+				continue
+			}
+			status := "expiring_soon"
+			if !vk.IsActiveValue() {
+				status = "disabled"
+			} else if expired || vk.IsExpiredAt(now) {
+				status = "expired"
+			}
+			seenExpiring[vk.ID] = struct{}{}
+			expiringRefs = append(expiringRefs, map[string]any{
+				"id":         vk.ID,
+				"name":       vk.Name,
+				"owner_type": ownerType,
+				"status":     status,
+				"expires_at": exp.UTC().Format(time.RFC3339),
+			})
+		}
+	}
+	considerExpiring(teamVKs, "team")
+	if scopedVKs, _, serr := h.store.GetVirtualKeysPaginated(ctx, configstore.VirtualKeyQueryParams{ScopeTeamID: access.teamID, Limit: 1000, Export: true}); serr != nil {
+		if logger != nil {
+			logger.Warn("team overview expiring keys: failed to list scope_team_id virtual keys for team %s: %v", access.teamID, serr)
+		}
+	} else {
+		considerExpiring(scopedVKs, "member")
+	}
+	// Deterministic ordering: soonest expiry first, then id.
+	sort.Slice(expiringRefs, func(i, j int) bool {
+		ei, _ := expiringRefs[i]["expires_at"].(string)
+		ej, _ := expiringRefs[j]["expires_at"].(string)
+		if ei != ej {
+			return ei < ej
+		}
+		idI, _ := expiringRefs[i]["id"].(string)
+		idJ, _ := expiringRefs[j]["id"].(string)
+		return idI < idJ
+	})
+
 	profileView := map[string]any{
 		"team_id":           access.teamID,
 		"mode":              tables.TeamPricingModeStandard,
@@ -283,8 +345,10 @@ func (h *TeamWorkspaceHandler) overview(ctx *fasthttp.RequestCtx) {
 			"policy_count":              len(policyRows),
 			"restricted_provider_count": restrictedProviders,
 		},
-		"shared_template_virtual_keys": sharedKeys,
-		"team_pricing_profile":         profileView,
+		"shared_template_virtual_keys":      sharedKeys,
+		"expiring_virtual_keys":             expiringRefs,
+		"expiring_virtual_keys_window_days": 7,
+		"team_pricing_profile":              profileView,
 	}
 	// Additive health summary (P3): strictly team-scoped aggregates from the
 	// existing logstore. Degrades gracefully when logs are unavailable.

@@ -1,3 +1,4 @@
+import { getApiBaseUrl } from "@/lib/utils/port";
 import { baseApi } from "./baseApi";
 
 // Admin audit center: GET /api/audit-logs (filter + paginate) and
@@ -79,3 +80,23 @@ export const auditLogsApi = baseApi.injectEndpoints({
 });
 
 export const { useListAuditLogsQuery, useGetAuditLogQuery } = auditLogsApi;
+
+// Builds the CSV export URL with the same filters as the admin list. The
+// backend exports only the existing audit whitelist fields (max 10k rows,
+// formula-injection hardened).
+export const buildAuditLogsExportUrl = (params?: AuditLogListParams): string => {
+	const search = new URLSearchParams();
+	if (params) {
+		if (params.action) search.set("action", params.action);
+		if (params.actor_type) search.set("actor_type", params.actor_type);
+		if (params.actor_id) search.set("actor_id", params.actor_id);
+		if (params.actor_email) search.set("actor_email", params.actor_email);
+		if (params.target_type) search.set("target_type", params.target_type);
+		if (params.target_id) search.set("target_id", params.target_id);
+		if (params.team_id) search.set("team_id", params.team_id);
+		if (params.start_time) search.set("start_time", params.start_time);
+		if (params.end_time) search.set("end_time", params.end_time);
+	}
+	const q = search.toString();
+	return `${getApiBaseUrl()}/audit-logs/export.csv${q ? `?${q}` : ""}`;
+};

@@ -6,9 +6,9 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { getErrorMessage, useGetAuditLogQuery, useListAuditLogsQuery } from "@/lib/store";
+import { buildAuditLogsExportUrl, getErrorMessage, useGetAuditLogQuery, useListAuditLogsQuery } from "@/lib/store";
 import type { AuditLogEntry, AuditLogListParams } from "@/lib/store/apis/auditLogsApi";
-import { RefreshCw, ShieldCheck } from "lucide-react";
+import { Download, RefreshCw, ShieldCheck } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -105,10 +105,22 @@ export default function AuditLogsView() {
 					</h1>
 					<p className="text-muted-foreground mt-1 text-sm">{t("auditLogs.subtitle")}</p>
 				</div>
-				<Button variant="outline" size="sm" onClick={() => refetch()} isLoading={isFetching} data-testid="audit-logs-refresh">
-					<RefreshCw className="mr-1 h-4 w-4" />
-					{t("auditLogs.refresh")}
-				</Button>
+				<div className="flex items-center gap-2">
+					<Button
+						variant="outline"
+						size="sm"
+						onClick={() => window.open(buildAuditLogsExportUrl(params), "_blank", "noopener,noreferrer")}
+						data-testid="audit-logs-export-csv"
+						title={t("auditLogs.exportHint")}
+					>
+						<Download className="mr-1 h-4 w-4" />
+						{t("auditLogs.exportCsv")}
+					</Button>
+					<Button variant="outline" size="sm" onClick={() => refetch()} isLoading={isFetching} data-testid="audit-logs-refresh">
+						<RefreshCw className="mr-1 h-4 w-4" />
+						{t("auditLogs.refresh")}
+					</Button>
+				</div>
 			</header>
 
 			<Card data-testid="audit-logs-filters">

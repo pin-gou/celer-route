@@ -7,6 +7,7 @@ import { Link, useParams } from "@tanstack/react-router";
 import { ArrowLeft, Loader2, RefreshCw, Users } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import TeamWorkspaceAlertsTab from "./teamWorkspaceAlertsTab";
+import TeamWorkspaceAuditTab from "./teamWorkspaceAuditTab";
 import TeamWorkspaceBillingTab from "./teamWorkspaceBillingTab";
 import TeamWorkspaceInvitationsTab from "./teamWorkspaceInvitationsTab";
 import TeamWorkspaceLogsTab from "./teamWorkspaceLogsTab";
@@ -138,6 +139,9 @@ export default function MemberTeamWorkspaceView({ teamIDOverride }: Props) {
 					<TabsTrigger value="alerts" data-testid="member-team-tab-alerts">
 						{t("memberTeamWorkspace.tabs.alerts")}
 					</TabsTrigger>
+					<TabsTrigger value="audit" data-testid="member-team-tab-audit">
+						{t("memberTeamWorkspace.tabs.audit")}
+					</TabsTrigger>
 				</TabsList>
 				<TabsContent value="overview">
 					<TeamWorkspaceOverviewTab overview={overview} />
@@ -165,6 +169,9 @@ export default function MemberTeamWorkspaceView({ teamIDOverride }: Props) {
 				</TabsContent>
 				<TabsContent value="alerts">
 					<TeamWorkspaceAlertsTab teamID={teamID} />
+				</TabsContent>
+				<TabsContent value="audit">
+					<TeamWorkspaceAuditTab teamID={teamID} />
 				</TabsContent>
 			</Tabs>
 		</div>

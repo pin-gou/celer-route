@@ -79,6 +79,10 @@ type standardPriceRequest struct {
 	CostPerRequest       *float64   `json:"cost_per_request,omitempty"`
 	FXRate               float64    `json:"fx_rate,omitempty"`
 	EffectiveFrom        *time.Time `json:"effective_from,omitempty"`
+	// Reason is an optional operator rationale captured in the persistent
+	// audit summary/after map only (standard_prices has no reason column;
+	// adding one would require a migration and is intentionally out of scope).
+	Reason string `json:"reason,omitempty"`
 }
 
 func (r *standardPriceRequest) toTable() *tables.TableStandardPrice {
@@ -184,15 +188,25 @@ func (h *StandardPriceHandler) upsert(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	actor := auditAdminActor(ctx, h.store)
+	reason := strings.TrimSpace(req.Reason)
 	logAudit("standard_price.create", auditActorAdmin, actor, auditOutcomeOK, "price_id", row.ID, "provider", row.Provider, "model", row.Model)
+	summary := fmt.Sprintf("created standard price version for %s/%s", row.Provider, row.Model)
+	if reason != "" {
+		summary += " reason: " + reason
+	}
+	after := map[string]any{"price_id": row.ID, "provider": row.Provider, "model": row.Model}
+	if reason != "" {
+		after["reason"] = reason
+	}
+	after["effective_from"] = row.EffectiveFrom.UTC().Format(time.RFC3339)
 	persistAuditEvent(ctx, h.store, auditEvent{
 		ActorType:  auditActorAdmin,
 		ActorID:    actor,
 		Action:     "standard_price.create",
 		TargetType: "standard_price",
 		TargetID:   row.ID,
-		Summary:    fmt.Sprintf("created standard price version for %s/%s", row.Provider, row.Model),
-		After:      map[string]any{"price_id": row.ID, "provider": row.Provider, "model": row.Model},
+		Summary:    summary,
+		After:      after,
 	})
 	SendJSON(ctx, row)
 }
@@ -233,15 +247,24 @@ func (h *StandardPriceHandler) delete(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	actor := auditAdminActor(ctx, h.store)
+	reason := strings.TrimSpace(string(ctx.QueryArgs().Peek("reason")))
 	logAudit("standard_price.delete", auditActorAdmin, actor, auditOutcomeOK, "price_id", id, "provider", row.Provider, "model", row.Model)
+	summary := fmt.Sprintf("deleted future standard price version for %s/%s", row.Provider, row.Model)
+	if reason != "" {
+		summary += " reason: " + reason
+	}
+	after := map[string]any{"price_id": id, "provider": row.Provider, "model": row.Model}
+	if reason != "" {
+		after["reason"] = reason
+	}
 	persistAuditEvent(ctx, h.store, auditEvent{
 		ActorType:  auditActorAdmin,
 		ActorID:    actor,
 		Action:     "standard_price.delete",
 		TargetType: "standard_price",
 		TargetID:   id,
-		Summary:    fmt.Sprintf("deleted future standard price version for %s/%s", row.Provider, row.Model),
-		After:      map[string]any{"price_id": id, "provider": row.Provider, "model": row.Model},
+		Summary:    summary,
+		After:      after,
 	})
 	SendJSON(ctx, map[string]any{"ok": true})
 }
@@ -249,6 +272,8 @@ func (h *StandardPriceHandler) delete(ctx *fasthttp.RequestCtx) {
 type standardPriceSyncRequest struct {
 	Multiplier *float64 `json:"multiplier,omitempty"`
 	DryRun     *bool    `json:"dry_run,omitempty"`
+	// Reason is an optional operator rationale recorded in the audit trail.
+	Reason string `json:"reason,omitempty"`
 }
 
 type standardPriceSyncItem struct {
@@ -312,6 +337,7 @@ func (h *StandardPriceHandler) sync(ctx *fasthttp.RequestCtx) {
 	if v, ok := parseQueryBool(ctx, "dry_run"); ok {
 		dryRun = v
 	}
+	syncReason := ""
 	if body := strings.TrimSpace(string(ctx.PostBody())); body != "" {
 		var bodyReq standardPriceSyncRequest
 		if err := sonic.Unmarshal([]byte(body), &bodyReq); err != nil {
@@ -324,6 +350,7 @@ func (h *StandardPriceHandler) sync(ctx *fasthttp.RequestCtx) {
 		if bodyReq.DryRun != nil {
 			dryRun = *bodyReq.DryRun
 		}
+		syncReason = strings.TrimSpace(bodyReq.Reason)
 	}
 	if multiplier <= 0 {
 		SendError(ctx, fasthttp.StatusBadRequest, "multiplier must be > 0")
@@ -447,13 +474,21 @@ func (h *StandardPriceHandler) sync(ctx *fasthttp.RequestCtx) {
 	}
 	if !dryRun {
 		actor := auditAdminActor(ctx, h.store)
+		summary := fmt.Sprintf("synced standard prices (created=%d skipped=%d)", created, len(ordered)-len(rowsToCreate))
+		if syncReason != "" {
+			summary += " reason: " + syncReason
+		}
+		after := map[string]any{"count": created}
+		if syncReason != "" {
+			after["reason"] = syncReason
+		}
 		persistAuditEvent(ctx, h.store, auditEvent{
 			ActorType:  auditActorAdmin,
 			ActorID:    actor,
 			Action:     "standard_price.sync",
 			TargetType: "standard_price",
-			Summary:    fmt.Sprintf("synced standard prices (created=%d skipped=%d)", created, len(ordered)-len(rowsToCreate)),
-			After:      map[string]any{"count": created, "skipped": len(ordered) - len(rowsToCreate)},
+			Summary:    summary,
+			After:      after,
 		})
 	}
 	SendJSON(ctx, map[string]any{

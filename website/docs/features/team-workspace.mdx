@@ -28,6 +28,7 @@ sidebar_position: 5
 | 团队内成员额度（读取 / 设置 / 删除） | ✅ 仅本团队有效成员 | ✅ 仅本团队有效成员 | ❌ 403（本人额度在 `/api/member/quota` 只读） | ❌ 404 |
 | 团队只读账单与周期对账单（见 [团队只读账单](/features/team-billing)） | ✅ 仅本团队（含 CSV 导出） | ✅ 仅本团队（含 CSV 导出） | ❌ 403（仅本人 `/member/usage` actual） | ❌ 404 |
 | 团队告警中心（见 [告警运营化与团队告警中心](/features/team-alerts)） | ✅ 仅本团队事件可 ack/静默，规则只读 | ✅ 仅本团队事件可 ack/静默，规则只读 | ❌ 403 | ❌ 404 |
+| 团队审计只读（见 [持久化审计与审计中心](/features/audit-logs)） | ✅ 仅本团队（只读，无导出） | ✅ 仅本团队（只读，无导出） | ❌ 403 | ❌ 404 |
 | 团队预算 / 定价档 / 共享模板密钥 | 仅只读安全摘要 | 仅只读安全摘要 | ❌ | ❌ 404 |
 
 - **404 折叠**：团队不存在、调用者无成员记录、成员状态为 `invited/removed`、或跨团队
@@ -43,7 +44,8 @@ sidebar_position: 5
 
 - **概览**：团队名称/描述、成员计数、团队预算水位（只读）、只读模型策略摘要、只读定价档、
   共享模板虚拟密钥安全视图（仅 `id/name/is_active/status/expires_at`，绝不返回
-  provider key 元数据或密钥值）。
+  provider key 元数据或密钥值）、以及「即将过期 / 已过期密钥」只读提醒卡片（团队自有模板与
+  成员 `scope_team_id` 密钥中 7 天内过期或已过期项，只展示安全字段；不做强制轮换策略）。
 - **成员**：成员列表、角色下拉调整、移除确认（软删 + 停用该团队作用域 VK）。
 - **邀请**：列表、创建一次性链接（沿用 7 天 TTL 与既有 token 规则）、重发（轮换 token 并续期）、吊销。
 - **申请审批**：按状态/类型筛选本团队 `key_requests`，批准/拒绝 `join_team` 与 `add_vk`；
@@ -62,6 +64,9 @@ sidebar_position: 5
 - **告警**：本团队 `scope_type=team` 告警事件列表/详情（severity/ack/state 过滤）、确认与静默（最长 7 天，
   写审计），以及本团队告警规则只读视图；不含其他团队/全局/team-scoped VK 事件，也不返回 webhook 端点
   明细节。详见 [告警运营化与团队告警中心](/features/team-alerts)。
+- **审计**（只读）：本团队 `audit_logs` 列表/过滤（动作、操作者 ID/邮箱、时间窗）/详情 Sheet 与本地复制；
+  后端强制 `team_id = 当前团队`，跨团队/全局记录不可见且详情返回 404；不含 CSV 导出。详见
+  [持久化审计与审计中心](/features/audit-logs)。
 
 ### 额度边界：个人总额 vs 团队内额度
 
@@ -89,5 +94,7 @@ sidebar_position: 5
 - 团队日志安全投影、团队健康概览、团队只读账单/周期对账单、团队告警中心与站内通知中心已落地
   （见 [成员排障](/features/member-troubleshooting)、[团队只读账单](/features/team-billing)、
   [告警运营化与团队告警中心](/features/team-alerts)、[站内通知中心](/features/notifications)）；
-  仍不包含团队审计只读/导出、SMTP/Slack 等外部通道、外部供应商 usage API 自动拉取/定时对账与团队对账 apply；
+  团队审计只读已落地（P5b，团队侧不提供导出，CSV 导出仅平台管理员）；仍不包含 SMTP/Slack 等外部通道、
+  外部供应商 usage API 自动拉取/定时对账与团队对账 apply；
   团队不可创建/修改/启停/删除告警规则，告警规则与 webhook 通道仍仅平台管理员维护。
+  不做强制密钥轮换策略 / API key scope / IP allowlist；不做 OIDC/SSO/SAML/LDAP、member 2FA 与多节点共享登录限流。

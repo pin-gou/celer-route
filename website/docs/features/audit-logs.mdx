@@ -43,23 +43,70 @@ celer-route 在保留既有结构化进程日志的同时，把安全敏感写�
 `GET /api/audit-logs/{id}` 返回单条详情 `{ audit_log }`，不存在返回 404。
 
 管理端页面 `/workspace/audit` 提供同样的过滤、分页与右侧详情 Sheet（展示白名单
-`before/after` JSON、request id 与 IP）。审计行没有创建/更新/删除 API。
+`before/after` JSON、request id 与 IP），并提供 **导出 CSV** 按钮。审计行没有创建/更新/删除 API。
 
-## 首批覆盖动作
+### CSV 导出
+
+`GET /api/audit-logs/export.csv` 复用管理端列表的过滤参数（action / actor_type / actor_id /
+actor_email / target_type / target_id / team_id / 时间窗），按当前筛选导出：
+
+- 仅包含既有的 14 个审计白名单列（`id, created_at, actor_type, actor_id, actor_email, action,
+  target_type, target_id, team_id, summary, before_json, after_json, request_id, ip`），不导出任何
+  额外敏感字段。
+- 单元格做 CSV 转义，并对以 `=`、`+`、`-`、`@`、tab、CR 开头的值加 `'` 前缀防公式注入。
+- 分批查询并设置总量上限 **10,000 行**；超出时截断并在响应头返回 `X-Audit-Export-Truncated: true`。
+- 响应头：`Content-Type: text/csv; charset=utf-8`、`Content-Disposition: attachment;
+  filename="audit-logs-YYYYMMDD.csv"`。
+
+导出属于 `audit` 域**只读**操作：`platform-admin`、`operator`、`finance`、`auditor` 均可导出，
+非 GET 方法仍按写操作拒绝。
+
+### 团队只读审计
+
+团队 `owner` / `admin` 可在团队工作台 `/member/teams/{team_id}` 的「审计」Tab 查看本团队审计，
+对应 API：
+
+- `GET /api/member/teams/{team_id}/audit-logs`：复用同一套过滤/分页参数，后端强制
+  `team_id = 路径团队 ID`（客户端传入的其他 `team_id` 被忽略）。
+- `GET /api/member/teams/{team_id}/audit-logs/{id}`：仅返回属于该团队的记录；跨团队、全局
+  （`team_id` 为空）或不存在统一返回 404。
+
+权限矩阵：平台管理员可查全量并导出 CSV；团队 `owner`/`admin` 仅可读本团队（只读，无导出）；
+普通 `member` 调用团队审计端点返回 403；非成员/跨团队/未知团队折叠为 404。审计端点本身
+绝不接受写操作。
+
+### 留存清理（默认关闭）
+
+`config.json` 新增可选配置（config.json-only，默认均为 0 = 不清理/保留全部）：
+
+- `audit.retention_days`：仅显式 `> 0` 时启用 `audit_logs` 清理。
+- `notifications.retention_days`：可选，同时清理超过保留期的站内通知。
+
+启用后有每日 `audit_retention_cleanup` sidekiq 任务（首个 tick 在启动后 24 小时，不做启动同步清理），
+按小批次循环删除早于 cutoff 的记录（每批先取 id 再按主键删除，兼容 SQLite/PostgreSQL、避免长事务锁）。
+清理本身**不写审计**（避免自循环），失败只告警并标记任务失败，不影响进程；进程日志只记录删除计数。
+
+## 覆盖动作（含 P5b 补齐）
 
 - 团队 owner 工作台全部写操作：成员角色变更/移除、邀请创建/重发/吊销、
-  `join_team`/`add_vk` 审批与拒绝、团队模型策略 upsert/delete。
-- 既有高风险写操作：provider key rotate；用户停用/重置密码令牌/角色与状态变更；
-  管理员及成员 VK rotate/disable/delete；标准价簿新建版本/删除/同步；团队定价档写入；
-  对账 apply；告警规则 CRUD；预算/团队/客户/模型配置相关写入。
+  `join_team`/`add_vk` 审批与拒绝、团队模型策略 upsert/delete、团队内成员额度 upsert/delete、
+  团队告警事件 ack/静默。
+- 成员安全动作：成员改密码/退出全部设备、成员退出团队、邀请接受/拒绝、成员自建 VK 创建/轮换/停用、
+  密钥自测签发/使用/失败。
+- 既有高风险写操作：provider key rotate；用户停用/重置密码令牌/角色与状态变更、停用用户 VK、删除用户；
+  管理员及成员 VK rotate/disable/delete；标准价簿新建版本/删除/同步（含可选 `reason`）；团队定价档写入；
+  对账 run/apply（含可选 `reason` 与批次信息）；告警规则 CRUD/测试发送；通知外部通道测试；预算/团队/客户/
+  模型配置相关写入；多管理员账号、TOTP、会话撤销与登录相关动作。
+- 代码级覆盖清单测试位于 `transports/celer-route-http/handlers/auditcoverage_test.go`，新增敏感写操作请同步
+  该清单与本节。
 
 ## 脱敏与可靠性
 
 - **禁止记录**密钥、令牌、密码、哈希、`SecretVar` 值、VK 明文值、请求/响应 payload、
   完整请求头/Cookie/Authorization。
 - `before_json`/`after_json` 只允许白名单键（如 `role_in_team`、`status`、`is_active`、
-  `provider`、`model` 等），其他字段（含 `password`、`token`、`value`、`api_key`）会被丢弃；
+  `provider`、`model`、`reason` 等），其他字段（含 `password`、`token`、`value`、`api_key`）会被丢弃；
   字符串与总 JSON 有长度上限。
 - 审计写入为 **best-effort**：写入失败只记录警告日志，不影响主业务成功/失败语义；
   写入时点为业务提交成功之后。
-- 本期不提供审计导出 CSV、团队 owner 只读审计 API、后台留存清理 job（留待后续阶段）。
+- 边界：不提供团队审计 CSV 导出（仅平台管理员导出）；不做不可变 WORM / 外部 SIEM；不提供写/改/删审计 API。

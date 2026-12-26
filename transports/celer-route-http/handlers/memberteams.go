@@ -220,6 +220,19 @@ func (h *MemberTeamsHandler) leaveTeam(ctx *fasthttp.RequestCtx) {
 	reloadTeamMemberQuota(ctx, h.governanceManager, teamID, userID, "member left team")
 	revokeMemberSelfTestTokens(ctx, h.tempTokens, disabled)
 	notifyTeamMemberLeftBestEffort(ctx, h.store, teamID, userID)
+	logAudit("team_member.leave", auditActorMember, userID, auditOutcomeOK,
+		"team_id", teamID, "disabled_virtual_keys", fmt.Sprintf("%d", len(disabled)))
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType:  auditActorMember,
+		ActorID:    userID,
+		Action:     "team_member.leave",
+		TargetType: "team_member",
+		TargetID:   userID,
+		TeamID:     teamID,
+		Summary:    fmt.Sprintf("member left team and deactivated %d team-scoped virtual key(s)", len(disabled)),
+		Before:     map[string]any{"status": tables.TeamMemberStatusActive, "role_in_team": member.RoleInTeam},
+		After:      map[string]any{"status": tables.TeamMemberStatusRemoved, "user_id": userID, "team_id": teamID, "disabled_virtual_keys": disabled, "count": len(disabled)},
+	})
 
 	SendJSON(ctx, map[string]any{
 		"message":               "Left team",

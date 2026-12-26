@@ -219,6 +219,7 @@ type ConfigData struct {
 	MCP               *schemas.MCPConfig                    `json:"mcp,omitempty"`
 	Webhooks          []*WebhookEndpointConfig              `json:"webhooks,omitempty"`
 	Notifications     *extnotify.Config                     `json:"notifications,omitempty"`
+	Audit             *AuditConfig                          `json:"audit,omitempty"`
 	Reconciliation    *reconciliation.Config                `json:"reconciliation,omitempty"`
 	Governance        *configstore.GovernanceConfig         `json:"governance,omitempty"`
 	VectorStoreConfig *vectorstore.Config                   `json:"vector_store,omitempty"`
@@ -232,6 +233,21 @@ type ConfigData struct {
 	presentGovernanceSections map[string]bool
 	SkillsRegistry            *SkillsRegistryConfig `json:"skills_registry,omitempty"`
 	RemoteCatalog             *RemoteCatalogConfig  `json:"remote_catalog,omitempty"`
+}
+
+// AuditConfig is the config.json-only `audit` section. RetentionDays = 0 (the
+// default) keeps audit_logs forever; only an explicit value > 0 enables the
+// daily bounded retention cleanup job.
+type AuditConfig struct {
+	RetentionDays int `json:"retention_days,omitempty"`
+}
+
+// Validate rejects negative retention windows.
+func (a *AuditConfig) Validate() error {
+	if a != nil && a.RetentionDays < 0 {
+		return fmt.Errorf("audit.retention_days must be >= 0")
+	}
+	return nil
 }
 
 // DefaultRemoteCatalogURLTemplate is the default free-tier bundle catalog
@@ -527,6 +543,7 @@ func (cd *ConfigData) UnmarshalJSON(data []byte) error {
 		MCP                   *schemas.MCPConfig                    `json:"mcp,omitempty"`
 		Webhooks              []*WebhookEndpointConfig              `json:"webhooks,omitempty"`
 		Notifications         *extnotify.Config                     `json:"notifications,omitempty"`
+		Audit                 *AuditConfig                          `json:"audit,omitempty"`
 		Reconciliation        *reconciliation.Config                `json:"reconciliation,omitempty"`
 		Governance            *configstore.GovernanceConfig         `json:"governance,omitempty"`
 		VectorStoreConfig     json.RawMessage                       `json:"vector_store,omitempty"`
@@ -559,6 +576,7 @@ func (cd *ConfigData) UnmarshalJSON(data []byte) error {
 	cd.MCP = temp.MCP
 	cd.Webhooks = temp.Webhooks
 	cd.Notifications = temp.Notifications
+	cd.Audit = temp.Audit
 	cd.Reconciliation = temp.Reconciliation
 	cd.Governance = temp.Governance
 	cd.Plugins = temp.Plugins
@@ -678,14 +696,19 @@ type Config struct {
 	RemoteCatalog *RemoteCatalogConfig
 
 	// Notifications holds the config.json-only external notification channel
-	// config (SMTP/Slack). Defaults to all channels disabled; never persisted
-	// or serialized by GET /api/config.
-	Notifications *extnotify.Config
+	// config (SMTP/Slack) plus optional notification retention_days. Defaults
+	// to all channels disabled and retention 0; never persisted or serialized
+	// by GET /api/config.
+	Notifications *extnotify.Config `json:"-"`
+
+	// Audit holds the config.json-only audit retention policy (default 0 =
+	// keep everything). Never persisted or serialized by GET /api/config.
+	Audit *AuditConfig `json:"-"`
 
 	// Reconciliation holds the config.json-only provider usage API clients
 	// and default-disabled schedule metadata (P4c). Credentials are SecretVar
 	// values; nothing here is persisted or serialized by GET /api/config.
-	Reconciliation *reconciliation.Config
+	Reconciliation *reconciliation.Config `json:"-"`
 
 	// SetupToken is the resolved operator-provisioned bootstrap secret (see
 	// ConfigData.SetupToken / resolveSetupToken). Empty when the operator hasn't
@@ -1089,7 +1112,11 @@ func LoadConfig(ctx context.Context, configDirPath string) (*Config, error) {
 	if err := loadNotificationsConfig(config, &configData); err != nil {
 		return nil, err
 	}
-	// 7b. Provider usage API reconciliation config (config.json-only, default
+	// 7b. Audit retention config (config.json-only, default 0 = keep all).
+	if err := loadAuditConfig(config, &configData); err != nil {
+		return nil, err
+	}
+	// 7c. Provider usage API reconciliation config (config.json-only, default
 	// disabled). Enabled providers/schedules are validated strictly here so
 	// missing credentials, non-https/private base URLs or invalid schedule
 	// settings fail startup loudly without echoing credentials.
@@ -2758,6 +2785,41 @@ func loadNotificationsConfig(config *Config, configData *ConfigData) error {
 	}
 	config.Notifications = cfg
 	return nil
+}
+
+// loadAuditConfig loads the config.json-only audit retention policy (default
+// 0 = keep all audit rows). A negative value fails startup.
+func loadAuditConfig(config *Config, configData *ConfigData) error {
+	var cfg *AuditConfig
+	if configData != nil {
+		cfg = configData.Audit
+	}
+	if cfg == nil {
+		cfg = &AuditConfig{}
+	}
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("invalid audit configuration: %w", err)
+	}
+	config.Audit = cfg
+	return nil
+}
+
+// AuditRetentionDays returns the configured audit retention window in days
+// (0 disables cleanup).
+func (c *Config) AuditRetentionDays() int {
+	if c == nil || c.Audit == nil || c.Audit.RetentionDays < 0 {
+		return 0
+	}
+	return c.Audit.RetentionDays
+}
+
+// NotificationRetentionDays returns the configured notification retention
+// window in days (0 disables cleanup).
+func (c *Config) NotificationRetentionDays() int {
+	if c == nil || c.Notifications == nil || c.Notifications.RetentionDays < 0 {
+		return 0
+	}
+	return c.Notifications.RetentionDays
 }
 
 // loadReconciliationConfig normalizes and validates the opt-in provider usage

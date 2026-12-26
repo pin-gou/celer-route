@@ -342,8 +342,15 @@ func (h *UserManagementHandler) disableVks(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to disable VKs: %v", err))
 		return
 	}
-	logAudit("user.disable_vks", auditActorAdmin, h.adminUserIDFromContext(ctx), auditOutcomeOK,
+	actor := h.adminUserIDFromContext(ctx)
+	logAudit("user.disable_vks", auditActorAdmin, actor, auditOutcomeOK,
 		"user_id", userID, "disabled_count", fmt.Sprintf("%d", len(ids)))
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType: auditActorAdmin, ActorID: actor, Action: "user.disable_vks",
+		TargetType: "user", TargetID: userID,
+		Summary: fmt.Sprintf("disabled %d virtual key(s) owned by user", len(ids)),
+		After:   map[string]any{"user_id": userID, "disabled_virtual_keys": ids, "count": len(ids)},
+	})
 	SendJSON(ctx, map[string]any{
 		"disabled_virtual_key_ids": ids,
 		"count":                    len(ids),
@@ -462,7 +469,14 @@ func (h *UserManagementHandler) deleteUser(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to delete user: %v", err))
 		return
 	}
-	logAudit("user.delete", auditActorAdmin, h.adminUserIDFromContext(ctx), auditOutcomeOK, "user_id", userID)
+	actor := h.adminUserIDFromContext(ctx)
+	logAudit("user.delete", auditActorAdmin, actor, auditOutcomeOK, "user_id", userID)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType: auditActorAdmin, ActorID: actor, Action: "user.delete",
+		TargetType: "user", TargetID: userID,
+		Summary: fmt.Sprintf("deleted user %s after disabling owned virtual keys", userID),
+		After:   map[string]any{"user_id": userID, "outcome": auditOutcomeOK},
+	})
 	SendJSON(ctx, map[string]any{"deleted": userID})
 }
 

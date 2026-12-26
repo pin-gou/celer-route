@@ -1,5 +1,6 @@
 import { baseApi } from "./baseApi";
 import type { AlertEvent, AlertEventSilenceRequest, AlertRule, AlertSeverity } from "./alertingApi";
+import type { AuditLogDetailResponse, AuditLogListParams, AuditLogListResponse } from "./auditLogsApi";
 import type { KeyRequest, KeyRequestKind, KeyRequestListParams, KeyRequestListResponse, KeyRequestStatus } from "./keyRequestsApi";
 import type { TeamInvitation, TeamInvitationListResponse, TeamMember, TeamMemberListResponse, TeamRole } from "./teamsApi";
 import type { TeamModelPolicy, UpsertTeamModelPolicyRequest } from "./teamModelPoliciesApi";
@@ -61,6 +62,14 @@ export interface MemberTeamWorkspaceHealth {
 	daily?: MemberTeamWorkspaceHealthDay[];
 }
 
+export interface MemberTeamExpiringVirtualKey {
+	id: string;
+	name: string;
+	owner_type: "team" | "member" | string;
+	status: "expiring_soon" | "expired" | "disabled" | string;
+	expires_at: string;
+}
+
 export interface MemberTeamWorkspaceOverview {
 	id: string;
 	name: string;
@@ -82,6 +91,9 @@ export interface MemberTeamWorkspaceOverview {
 		restricted_provider_count: number;
 	};
 	shared_template_virtual_keys: MemberTeamWorkspaceSharedKey[];
+	/** Additive P5b lightweight key governance summary (expiring/expired, safe fields only). */
+	expiring_virtual_keys?: MemberTeamExpiringVirtualKey[];
+	expiring_virtual_keys_window_days?: number;
 	team_pricing_profile: MemberTeamWorkspacePricingProfile;
 	/** Additive P3 team health summary (7-day, team-scoped aggregates). */
 	health?: MemberTeamWorkspaceHealth;
@@ -402,6 +414,29 @@ export const memberTeamWorkspaceApi = baseApi.injectEndpoints({
 				{ type: "AlertEvents", id: eventID },
 			],
 		}),
+		listMemberTeamAuditLogs: builder.query<AuditLogListResponse, { teamID: string } & AuditLogListParams>({
+			query: ({ teamID, ...params }) => {
+				const out: Record<string, string | number> = {};
+				if (params.action) out.action = params.action;
+				if (params.actor_type) out.actor_type = params.actor_type;
+				if (params.actor_id) out.actor_id = params.actor_id;
+				if (params.actor_email) out.actor_email = params.actor_email;
+				if (params.target_type) out.target_type = params.target_type;
+				if (params.target_id) out.target_id = params.target_id;
+				if (params.start_time) out.start_time = params.start_time;
+				if (params.end_time) out.end_time = params.end_time;
+				if (params.limit !== undefined) out.limit = params.limit;
+				if (params.offset !== undefined) out.offset = params.offset;
+				return { url: `${teamPath(teamID)}/audit-logs`, method: "GET", params: out };
+			},
+			providesTags: (_r, _e, { teamID }) => [{ type: "MemberTeamWorkspace", id: `audit:${teamID}` }],
+		}),
+		getMemberTeamAuditLog: builder.query<AuditLogDetailResponse, { teamID: string; auditID: string }>({
+			query: ({ teamID, auditID }) => ({
+				url: `${teamPath(teamID)}/audit-logs/${encodeURIComponent(auditID)}`,
+				method: "GET",
+			}),
+		}),
 		listMemberTeamAlertRules: builder.query<MemberTeamAlertRulesListResponse, { teamID: string } & MemberTeamAlertRulesListParams>({
 			query: ({ teamID, severity, status, limit, offset }) => {
 				const params: Record<string, string | number> = {};
@@ -439,4 +474,6 @@ export const {
 	useAckMemberTeamAlertEventMutation,
 	useSilenceMemberTeamAlertEventMutation,
 	useListMemberTeamAlertRulesQuery,
+	useListMemberTeamAuditLogsQuery,
+	useGetMemberTeamAuditLogQuery,
 } = memberTeamWorkspaceApi;

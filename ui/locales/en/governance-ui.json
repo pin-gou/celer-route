@@ -1282,7 +1282,15 @@
 			"quotas": "Member quotas",
 			"logs": "Logs",
 			"billing": "Billing",
-			"alerts": "Alerts"
+			"alerts": "Alerts",
+			"audit": "Audit"
+		},
+		"audit": {
+			"title": "Team audit logs (read-only)",
+			"description": "Read-only audit trail scoped to this team. Team owners and admins can filter by action, actor and time window; ordinary members cannot open this workspace.",
+			"scopeNote": "Only audit records whose team_id matches this team are returned. Other teams' audit rows are never visible; cross-team detail lookups return 404. Credentials, tokens, passwords and request payloads are never recorded.",
+			"copyDetail": "Copy detail",
+			"copied": "Audit detail copied to clipboard."
 		},
 		"alerts": {
 			"eventsTitle": "Team alert events",
@@ -1332,6 +1340,16 @@
 			"keyId": "ID",
 			"keyStatus": "Status",
 			"keyExpires": "Expires",
+			"keyOwner": "Owner",
+			"keyOwnerType_team": "Team template",
+			"keyOwnerType_member": "Member key",
+			"keyExpiryStatus_expiring_soon": "Expiring soon",
+			"keyExpiryStatus_expired": "Expired",
+			"keyExpiryStatus_disabled": "Disabled",
+			"expiringKeys": "Expiring or expired keys",
+			"expiringKeysDesc": "Team-scoped keys expiring within {{days}} days or already expired. Read-only safe fields only (no key values or provider key metadata).",
+			"noExpiringKeys": "No team-scoped keys are expiring soon or expired.",
+			"expiringKeysBoundary": "Read-only reminder list. Rotate keys from the member portal or admin console; no forced rotation policy or IP/scope allowlist is enforced here.",
 			"never": "Never",
 			"boundaryNote": "Team budgets, pricing, and shared template keys are read-only here; mutations require a platform administrator."
 		},
@@ -1576,6 +1594,8 @@
 		"title": "Audit center",
 		"subtitle": "Persistent, append-only audit trail for security-sensitive writes (credentials, roles, keys, budgets, alert rules, policies).",
 		"refresh": "Refresh",
+		"exportCsv": "Export CSV",
+		"exportHint": "Export rows matching the current filters as CSV (max 10,000 rows; whitelisted fields only, formula-injection hardened).",
 		"filters": "Filters",
 		"filtersHint": "Narrow by action, actor, target, team, or time window. All filters are exact-match except the time window.",
 		"action": "Action",

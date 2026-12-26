@@ -253,6 +253,8 @@ type reconciliationRunRequest struct {
 	Period      string `json:"period,omitempty"`
 	PeriodStart string `json:"period_start,omitempty"`
 	PeriodEnd   string `json:"period_end,omitempty"`
+	// Reason is an optional operator rationale recorded in the audit trail.
+	Reason string `json:"reason,omitempty"`
 }
 
 func (h *ReportsReconciliationHandler) list(ctx *fasthttp.RequestCtx) {
@@ -402,25 +404,36 @@ func (h *ReportsReconciliationHandler) run(ctx *fasthttp.RequestCtx) {
 			}
 			logAudit("reconciliation.run", auditActorAdmin, actor, outcome,
 				"provider", provider, "status", status, "reconciliation_id", batchID)
+			runReason := strings.TrimSpace(req.Reason)
+			runSummary := fmt.Sprintf("ran reconciliation for %s (%s): %s", provider, start.UTC().Format("2006-01"), status)
+			if runReason != "" {
+				runSummary += " reason: " + runReason
+			}
+			runAfter := map[string]any{
+				"provider":          provider,
+				"status":            status,
+				"source":            tables.ReconciliationSourceUsageAPI,
+				"reconciliation_id": batchID,
+				"outcome":           outcome,
+				"period_start":      start.UTC().Format(time.RFC3339),
+				"period_end":        end.UTC().Format(time.RFC3339),
+			}
+			if runReason != "" {
+				runAfter["reason"] = runReason
+			}
 			persistAuditEvent(ctx, writer, auditEvent{
 				ActorType:  auditActorAdmin,
 				ActorID:    actor,
 				Action:     "reconciliation.run",
 				TargetType: "billing_reconciliation",
 				TargetID:   batchID,
-				Summary:    fmt.Sprintf("ran reconciliation for %s (%s): %s", provider, start.UTC().Format("2006-01"), status),
+				Summary:    runSummary,
 				Before: map[string]any{
 					"provider":     provider,
 					"period_start": start.UTC().Format(time.RFC3339),
 					"period_end":   end.UTC().Format(time.RFC3339),
 				},
-				After: map[string]any{
-					"provider":          provider,
-					"status":            status,
-					"source":            tables.ReconciliationSourceUsageAPI,
-					"reconciliation_id": batchID,
-					"outcome":           outcome,
-				},
+				After: runAfter,
 			})
 		}
 	}
@@ -983,6 +996,17 @@ func (h *ReportsReconciliationHandler) apply(ctx *fasthttp.RequestCtx) {
 	if !ok {
 		return
 	}
+	applyReason := ""
+	if body := strings.TrimSpace(string(ctx.PostBody())); body != "" {
+		var payload struct {
+			Reason string `json:"reason"`
+		}
+		if err := sonic.Unmarshal([]byte(body), &payload); err != nil {
+			SendError(ctx, fasthttp.StatusBadRequest, "invalid request payload: "+err.Error())
+			return
+		}
+		applyReason = strings.TrimSpace(payload.Reason)
+	}
 	plan, err := h.plan(ctx, id)
 	if err != nil {
 		writeReconciliationLookupError(ctx, err)
@@ -1092,15 +1116,32 @@ func (h *ReportsReconciliationHandler) apply(ctx *fasthttp.RequestCtx) {
 		actor := auditAdminActor(ctx, auditStore)
 		logAudit("reconciliation.apply", auditActorAdmin, actor, auditOutcomeOK,
 			"reconciliation_id", batch.ID, "provider", batch.Provider, "rows", fmt.Sprintf("%d", changed))
+		applySummary := fmt.Sprintf("applied reconciliation batch for %s (%d datasheet rows)", batch.Provider, changed)
+		if applyReason != "" {
+			applySummary += " reason: " + applyReason
+		}
+		applyAfter := map[string]any{
+			"status":            batch.Status,
+			"reconciliation_id": batch.ID,
+			"provider":          batch.Provider,
+			"ratio":             plan.CorrectionRatio,
+			"count":             changed,
+			"source":            batch.Source,
+			"period_start":      batch.PeriodStart.UTC().Format(time.RFC3339),
+			"period_end":        batch.PeriodEnd.UTC().Format(time.RFC3339),
+		}
+		if applyReason != "" {
+			applyAfter["reason"] = applyReason
+		}
 		persistAuditEvent(ctx, auditStore, auditEvent{
 			ActorType:  auditActorAdmin,
 			ActorID:    actor,
 			Action:     "reconciliation.apply",
 			TargetType: "billing_reconciliation",
 			TargetID:   batch.ID,
-			Summary:    fmt.Sprintf("applied reconciliation batch for %s (%d datasheet rows)", batch.Provider, changed),
+			Summary:    applySummary,
 			Before:     map[string]any{"status": "matched"},
-			After:      map[string]any{"status": batch.Status, "reconciliation_id": batch.ID, "provider": batch.Provider, "ratio": plan.CorrectionRatio, "count": changed},
+			After:      applyAfter,
 		})
 	}
 	SendJSON(ctx, map[string]any{

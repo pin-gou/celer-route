@@ -48,6 +48,10 @@ type Config struct {
 	SMTP     *SMTPConfig     `json:"smtp,omitempty"`
 	Slack    *SlackConfig    `json:"slack,omitempty"`
 	Delivery *DeliveryConfig `json:"delivery,omitempty"`
+	// RetentionDays controls the optional sidekiq cleanup job for in-app
+	// notifications. 0 (default) keeps all notifications; only an explicit
+	// value > 0 enables deletion of rows older than the cutoff.
+	RetentionDays int `json:"retention_days,omitempty"`
 }
 
 // SMTPConfig configures the SMTP email channel. All fields are optional while
@@ -143,6 +147,9 @@ func (c *Config) SlackEnabled() bool { return c != nil && c.Slack != nil && c.Sl
 func (c *Config) Validate() error {
 	if c == nil {
 		return nil
+	}
+	if c.RetentionDays < 0 {
+		return errors.New("notifications.retention_days must be >= 0")
 	}
 	if c.SMTP != nil && c.SMTP.Enabled {
 		if err := c.SMTP.ValidateFields(); err != nil {

@@ -288,6 +288,9 @@ type BifrostHTTPServer struct {
 	// reconciliationScheduleJobOnce guards the one-time registration + periodic
 	// ticker for the opt-in reconciliation schedule job (default disabled).
 	reconciliationScheduleJobOnce sync.Once
+	// auditRetentionJobOnce guards the one-time registration + periodic ticker
+	// for the opt-in audit/notification retention cleanup job (default off).
+	auditRetentionJobOnce sync.Once
 
 	// Background live model catalog refresher. Guarded because the framework
 	// config handler can restart it from a request goroutine while the boot
@@ -3591,6 +3594,44 @@ func (s *BifrostHTTPServer) Bootstrap(ctx context.Context) error {
 				}
 			}
 		}()
+		// Opt-in retention cleanup (P5b): registered only when audit.retention_days
+		// or notifications.retention_days is explicitly > 0. Default 0 means no
+		// handler registration, no ticker goroutine and zero deletion side effects.
+		auditDays := s.Config.AuditRetentionDays()
+		notifDays := s.Config.NotificationRetentionDays()
+		if auditDays > 0 || notifDays > 0 {
+			retentionStore, ok := any(s.Config.ConfigStore).(jobs.AuditRetentionStore)
+			if ok && retentionStore != nil {
+				s.auditRetentionJobOnce.Do(func() {
+					retentionJob := jobs.NewAuditRetentionJob(retentionStore, logger, auditDays, notifDays)
+					if !retentionJob.Enabled() {
+						return
+					}
+					s.SidekiqRunner.Register(retentionJob.Kind(), retentionJob.Handle)
+					tickerCtx := ctx
+					if tickerCtx == nil {
+						tickerCtx = context.Background()
+					}
+					go func() {
+						defer recoverServerGoroutinePanic("audit-retention-cleanup")
+						ticker := time.NewTicker(jobs.AuditRetentionJobInterval)
+						defer ticker.Stop()
+						for {
+							select {
+							case <-tickerCtx.Done():
+								return
+							case <-ticker.C:
+								if _, err := jobs.EnqueueAuditRetentionCleanupNow(s.SidekiqRunner, retentionJob); err != nil {
+									if logger != nil {
+										logger.Warn("failed to enqueue periodic audit retention cleanup: %v", err)
+									}
+								}
+							}
+						}
+					}()
+				})
+			}
+		}
 	}
 
 	// Register routes

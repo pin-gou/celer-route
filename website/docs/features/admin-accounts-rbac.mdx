@@ -48,7 +48,7 @@ method+path 映射判定（`transports/celer-route-http/handlers/admin_rbac.go`�
 | `observability` | `/api/logs*`、`/api/mcp-logs*`、`/api/cache*`（统计/清理） | 读写 | 读写 | 只读 | 只读 |
 | `alerting` | `/api/alert-rules*`、`/api/alert-events*`、`/api/webhooks*`、`/api/notifications*`（含 channels/deliveries） | 读写 | 读写 | 只读 | 只读 |
 | `security` | `/api/config*`、`/api/proxy-config*`、`/api/feature-flags*`、`/api/oauth*`、`/api/oauth2*` | 读写 | 只读 | 只读 | ❌ |
-| `audit` | `/api/audit-logs*` | 只读 | 只读 | 只读 | 只读 |
+| `audit` | `/api/audit-logs*`（含 `GET /api/audit-logs/export.csv`；写方法拒绝） | 只读 | 只读 | 只读 | 只读 |
 | `admin-users` | `/api/admin-users*` | 读写 | ❌ | ❌ | ❌ |
 | `sessions` | `/api/sessions*` | 全量（handler 作用域） | 仅自己（handler 作用域） | 仅自己 | 仅自己 |
 | `session`（自助） | `/api/session/me`、`/api/session/password`、`/api/session/2fa/*`、logout、ws-ticket | 允许 | 允许 | 允许 | 允许 |
@@ -59,7 +59,11 @@ method+path 映射判定（`transports/celer-route-http/handlers/admin_rbac.go`�
   能访问；其他角色一律 `403`。新增端点必须同步更新 `admin_rbac.go` 的映射与
   权限矩阵测试。
 - **auditor 严格只读**：仅可读取日志/报表/审计/告警，禁止所有写操作；其他
-  资源域（providers/治理/用户/安全）也返回 403。
+  资源域（providers/治理/用户/安全）也返回 403。审计 CSV 导出（`GET /api/audit-logs/export.csv`）
+  视为审计域读操作，`auditor` 可导出（POST 等写方法仍拒绝）。
+- **团队审计只读（成员会话面）**：与 admin RBAC 分离，团队 `owner`/`admin` 仅可读本团队
+  `/api/member/teams/{team_id}/audit-logs[/{id}]`（强制 team 范围、无导出），`member` 403，
+  非成员/跨团队 404；平台管理员通过 admin 端点查看全量并可导出 CSV。
 - **自服务例外**：任何已登录管理员都可以访问自己的 `/api/session/me`、
   修改自己的密码、管理自己的 2FA 与会话；`/api/sessions` 的非 platform-admin
   只能看到并撤销自己的 admin 会话（跨用户/成员会话返回 403）。

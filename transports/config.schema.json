@@ -1631,6 +1631,25 @@
             }
           },
           "additionalProperties": false
+        },
+        "retention_days": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Optional in-app notification retention window in days. 0 (default) disables cleanup and keeps all notifications; a value > 0 registers a daily sidekiq cleanup job that deletes notifications older than the cutoff in bounded batches. First tick fires after the interval (no startup cleanup)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "audit": {
+      "type": "object",
+      "description": "Persistent audit_logs retention policy. Default 0 keeps audit rows forever; only an explicit retention_days > 0 registers the daily audit_retention_cleanup sidekiq job, which deletes rows older than the cutoff in bounded batches (no startup cleanup, cleanup itself is not audited). Audit rows are append-only via the API; there is no write/update/delete endpoint.",
+      "properties": {
+        "retention_days": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Delete audit_logs rows older than this many days when > 0. 0 (default) disables cleanup entirely (zero side effects). Cleanup runs in bounded batches and writes only aggregate counts to process logs."
         }
       },
       "additionalProperties": false

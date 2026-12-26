@@ -11,6 +11,7 @@ import (
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/auth"
 	"github.com/pin-gou/celer-route/framework/configstore"
+	"github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
 )
@@ -156,6 +157,11 @@ func (h *MemberAccountHandler) changePassword(ctx *fasthttp.RequestCtx) {
 		// current password is wrong, and the SPA's global 401 handler would
 		// otherwise bounce the member back to the login screen.
 		logAudit("member.password_change", auditActorMember, user.ID, auditOutcomeFail, "reason", "current_password_incorrect")
+		persistAuditEvent(ctx, h.store, auditEvent{
+			ActorType: auditActorMember, ActorID: user.ID, Action: "member.password_change",
+			TargetType: "user", TargetID: user.ID, Summary: "member password change rejected: current password incorrect",
+			After: map[string]any{"user_id": user.ID, "outcome": auditOutcomeFail, "reason": "current_password_incorrect"},
+		})
 		SendError(ctx, fasthttp.StatusBadRequest, "Current password is incorrect")
 		return
 	}
@@ -180,6 +186,11 @@ func (h *MemberAccountHandler) changePassword(ctx *fasthttp.RequestCtx) {
 
 	MemberClearCookie(ctx)
 	logAudit("member.password_change", auditActorMember, user.ID, auditOutcomeOK)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType: auditActorMember, ActorID: user.ID, Action: "member.password_change",
+		TargetType: "user", TargetID: user.ID, Summary: "member changed password and revoked existing member sessions",
+		After: map[string]any{"user_id": user.ID, "outcome": auditOutcomeOK, "revoked_count": 0, "session_kind": tables.SessionKindMember},
+	})
 	SendJSON(ctx, map[string]any{"message": "Password changed successfully"})
 }
 
@@ -201,5 +212,10 @@ func (h *MemberAccountHandler) logoutAll(ctx *fasthttp.RequestCtx) {
 	}
 	MemberClearCookie(ctx)
 	logAudit("member.logout_all", auditActorMember, userID, auditOutcomeOK)
+	persistAuditEvent(ctx, h.store, auditEvent{
+		ActorType: auditActorMember, ActorID: userID, Action: "member.logout_all",
+		TargetType: "user", TargetID: userID, Summary: "member signed out of all devices (revoked member sessions)",
+		After: map[string]any{"user_id": userID, "outcome": auditOutcomeOK, "session_kind": tables.SessionKindMember},
+	})
 	SendJSON(ctx, map[string]any{"message": "Signed out of all devices"})
 }

@@ -2823,6 +2823,9 @@ func (m *MockConfigStore) GetAuditLogByID(ctx context.Context, id string) (*tabl
 func (m *MockConfigStore) ListAuditLogs(ctx context.Context, params configstore.AuditLogQueryParams) ([]tables.TableAuditLog, int64, error) {
 	return nil, 0, nil
 }
+func (m *MockConfigStore) DeleteAuditLogsBefore(ctx context.Context, before time.Time, limit int) (int64, error) {
+	return 0, nil
+}
 
 // Notification stubs.
 func (m *MockConfigStore) CreateNotification(ctx context.Context, notification *tables.TableNotification) error {
@@ -2853,6 +2856,9 @@ func (m *MockConfigStore) DeleteNotificationsByTeamBefore(ctx context.Context, t
 	return 0, nil
 }
 func (m *MockConfigStore) DeleteNotificationsBefore(ctx context.Context, before time.Time) (int64, error) {
+	return 0, nil
+}
+func (m *MockConfigStore) DeleteNotificationsBeforeBatch(ctx context.Context, before time.Time, limit int) (int64, error) {
 	return 0, nil
 }
 

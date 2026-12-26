@@ -829,6 +829,10 @@ type ConfigStore interface {
 	CreateAuditLog(ctx context.Context, entry *tables.TableAuditLog) error
 	GetAuditLogByID(ctx context.Context, id string) (*tables.TableAuditLog, error)
 	ListAuditLogs(ctx context.Context, params AuditLogQueryParams) ([]tables.TableAuditLog, int64, error)
+	// DeleteAuditLogsBefore deletes at most `limit` audit rows whose
+	// created_at is strictly before the cutoff. Bounded batches keep the
+	// opt-in retention cleanup job lock-friendly on SQLite and PostgreSQL.
+	DeleteAuditLogsBefore(ctx context.Context, before time.Time, limit int) (int64, error)
 
 	// In-app notifications (D4). Member queries always hardcode
 	// audience='user' AND user_id=<session user>; admin queries filter
@@ -845,10 +849,13 @@ type ConfigStore interface {
 	// non-null and <= cutoff, keyset-ordered by id ascending (id > afterID).
 	// Used by the daily expiry-reminder sidekiq job.
 	ListExpiringVirtualKeys(ctx context.Context, cutoff time.Time, afterID string, limit int) ([]tables.TableVirtualKey, error)
-	// Retention helpers (reserved for a future cleanup job; no job ships in
-	// this phase). Return the number of deleted rows.
+	// Retention helpers. Return the number of deleted rows. The *Before
+	// helpers delete every matching row; the *BeforeBatch variants delete at
+	// most `limit` rows per call (bounded small transactions, used by the
+	// opt-in audit/notification retention cleanup job).
 	DeleteNotificationsByTeamBefore(ctx context.Context, teamID string, before time.Time) (int64, error)
 	DeleteNotificationsBefore(ctx context.Context, before time.Time) (int64, error)
+	DeleteNotificationsBeforeBatch(ctx context.Context, before time.Time, limit int) (int64, error)
 
 	// External notification deliveries (P4b2): durable queue/history for
 	// opt-in SMTP/Slack alert channels. Rows never store credentials or URLs.

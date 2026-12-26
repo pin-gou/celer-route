@@ -221,6 +221,57 @@ export default function TeamWorkspaceOverviewTab({ overview }: Props) {
 				</CardContent>
 			</Card>
 
+			<Card data-testid="member-team-overview-expiring-keys">
+				<CardHeader>
+					<CardTitle className="flex items-center gap-2 text-base">
+						<KeyRound className="h-4 w-4" />
+						{t("memberTeamWorkspace.overview.expiringKeys")}
+					</CardTitle>
+					<CardDescription>
+						{t("memberTeamWorkspace.overview.expiringKeysDesc", { days: overview.expiring_virtual_keys_window_days ?? 7 })}
+					</CardDescription>
+				</CardHeader>
+				<CardContent>
+					{(overview.expiring_virtual_keys ?? []).length === 0 ? (
+						<p className="text-muted-foreground text-sm" data-testid="member-team-overview-expiring-keys-empty">
+							{t("memberTeamWorkspace.overview.noExpiringKeys")}
+						</p>
+					) : (
+						<Table>
+							<TableHeader>
+								<TableRow>
+									<TableHead>{t("memberTeamWorkspace.overview.keyName")}</TableHead>
+									<TableHead>{t("memberTeamWorkspace.overview.keyId")}</TableHead>
+									<TableHead>{t("memberTeamWorkspace.overview.keyOwner")}</TableHead>
+									<TableHead>{t("memberTeamWorkspace.overview.keyStatus")}</TableHead>
+									<TableHead>{t("memberTeamWorkspace.overview.keyExpires")}</TableHead>
+								</TableRow>
+							</TableHeader>
+							<TableBody>
+								{(overview.expiring_virtual_keys ?? []).map((vk) => (
+									<TableRow key={vk.id} data-testid={`member-team-overview-expiring-key-${vk.id}`}>
+										<TableCell className="font-medium">{vk.name || "—"}</TableCell>
+										<TableCell className="font-mono text-xs">{vk.id}</TableCell>
+										<TableCell className="text-xs">
+											{t(`memberTeamWorkspace.overview.keyOwnerType_${vk.owner_type}`, { defaultValue: vk.owner_type })}
+										</TableCell>
+										<TableCell>
+											<Badge variant={vk.status === "expired" ? "destructive" : vk.status === "active" ? "success" : "secondary"}>
+												{t(`memberTeamWorkspace.overview.keyExpiryStatus_${vk.status}`, { defaultValue: vk.status })}
+											</Badge>
+										</TableCell>
+										<TableCell className="text-xs">{new Date(vk.expires_at).toLocaleString()}</TableCell>
+									</TableRow>
+								))}
+							</TableBody>
+						</Table>
+					)}
+					<p className="text-muted-foreground mt-3 text-xs" data-testid="member-team-overview-expiring-keys-note">
+						{t("memberTeamWorkspace.overview.expiringKeysBoundary")}
+					</p>
+				</CardContent>
+			</Card>
+
 			<div className="text-muted-foreground flex items-center gap-1.5 text-xs" data-testid="member-team-overview-boundary">
 				<Users className="h-3 w-3" />
 				{t("memberTeamWorkspace.overview.boundaryNote")}

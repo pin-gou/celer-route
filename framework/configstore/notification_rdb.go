@@ -256,3 +256,32 @@ func (s *RDBConfigStore) DeleteNotificationsBefore(ctx context.Context, before t
 	}
 	return res.RowsAffected, nil
 }
+
+// DeleteNotificationsBeforeBatch deletes at most `limit` notifications older
+// than before. Selecting ids first keeps the SQL portable across SQLite and
+// PostgreSQL and bounds each transaction for the retention cleanup job.
+func (s *RDBConfigStore) DeleteNotificationsBeforeBatch(ctx context.Context, before time.Time, limit int) (int64, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	if limit > 5000 {
+		limit = 5000
+	}
+	var ids []string
+	q := s.DB().WithContext(ctx).Model(&tables.TableNotification{}).
+		Where("created_at < ?", before.UTC()).
+		Order("created_at ASC").
+		Order("id ASC").
+		Limit(limit)
+	if err := q.Pluck("id", &ids).Error; err != nil {
+		return 0, s.parseGormError(err)
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	res := s.DB().WithContext(ctx).Where("id IN ?", ids).Delete(&tables.TableNotification{})
+	if res.Error != nil {
+		return 0, s.parseGormError(res.Error)
+	}
+	return res.RowsAffected, nil
+}
