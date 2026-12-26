@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/pin-gou/celer-route/core/schemas"
 	configstoreTables "github.com/pin-gou/celer-route/framework/configstore/tables"
 	"github.com/pin-gou/celer-route/framework/webhooks"
@@ -331,6 +332,7 @@ func (e *AlertEvaluator) fireAndEnqueue(
 		e.logger.Warn("alert: write event for rule %s failed: %v", rule.ID, err)
 		return
 	}
+	e.persistAdminNotification(ctx, rule, event)
 	if e.dispatcher == nil || len(rule.Channels) == 0 {
 		return
 	}
@@ -350,6 +352,63 @@ func (e *AlertEvaluator) fireAndEnqueue(
 		if err := e.store.UpdateAlertEventDeliveryStatus(ctx, event.ID, configstoreTables.AlertEventDeliveryStatusFailed); err != nil {
 			e.logger.Warn("alert: mark event %s delivery as failed failed: %v", event.ID, err)
 		}
+	}
+}
+
+// alertNotificationWriter is an optional capability of the config store used
+// by the evaluator to write admin-audience in-app notifications for fired
+// alerts. Keeping it an optional assertion means test fakes that only
+// implement AlertEvaluatorStore continue to work unchanged.
+type alertNotificationWriter interface {
+	CreateNotification(ctx context.Context, notification *configstoreTables.TableNotification) error
+}
+
+// persistAdminNotification writes an admin-audience in-app notification for a
+// fired alert event. Best-effort: failures are logged and never propagate to
+// the request hot path. Title/body use fixed text + the fixed event enum only
+// (never rule name, message, payload or credentials).
+func (e *AlertEvaluator) persistAdminNotification(ctx context.Context, rule *configstoreTables.TableAlertRule, event *configstoreTables.TableAlertEvent) {
+	if e == nil || e.store == nil || rule == nil || event == nil {
+		return
+	}
+	writer, ok := e.store.(alertNotificationWriter)
+	if !ok {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			if e.logger != nil {
+				e.logger.Warn("alert: write in-app notification for event %s panicked: %v", event.ID, r)
+			}
+		}
+	}()
+	var teamID *string
+	if rule.ScopeType == configstoreTables.AlertScopeTeam && strings.TrimSpace(rule.ScopeID) != "" {
+		tid := strings.TrimSpace(rule.ScopeID)
+		teamID = &tid
+	}
+	kind := strings.TrimSpace(event.Event)
+	if kind == "" {
+		kind = "alert.triggered"
+	}
+	if len(kind) > 64 {
+		kind = kind[:64]
+	}
+	link := "/workspace/alerting"
+	target := event.ID
+	row := &configstoreTables.TableNotification{
+		ID:        uuid.NewString(),
+		Audience:  configstoreTables.NotificationAudienceAdmin,
+		TeamID:    teamID,
+		Kind:      kind,
+		Title:     "Alert triggered",
+		Body:      fmt.Sprintf("An alert rule triggered (%s). Open the alerting center for details.", kind),
+		Link:      &link,
+		TargetID:  &target,
+		CreatedAt: event.TriggeredAt.UTC(),
+	}
+	if err := writer.CreateNotification(ctx, row); err != nil && e.logger != nil {
+		e.logger.Warn("alert: write in-app notification for event %s failed: %v", event.ID, err)
 	}
 }
 

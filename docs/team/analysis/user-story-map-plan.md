@@ -1,6 +1,6 @@
 # 团队共享 LLM 网关 — 用户故事地图与 P0~P5 分阶段实施计划
 
-> **执行记录（2026-12-26，实施偏差摘要）**：P1（团队 owner 工作台 + 持久化审计底座 `audit_logs`）先于 D5 团队内成员额度落地；D5 随后作为 **P2a** 单独实现，未做 P2 的成员日志投影/自测与通知中心。D5 最终选择**自管 `team_member_quotas.current_usage/reset_duration/last_reset`**（不引用 `TableBudget` 行、不给 `governance_model_configs` 加 `scope_team_id`）：经核对预算列表/reset/dump/告警/删除路径会枚举所有 `governance_budgets` 行，复用会污染这些路径；自管方案独立加载、CAS 回写与周期 reset/dump，语义边界更清晰且可回滚。治理检查落在 Step 3.5（仅 `request.Model != ""`），写后通过 `ReloadTeamMemberQuota` 热刷新/驱逐；成员移除/退出/团队删除保留 DB 历史但不再生效。落地细节与风险见 `docs/team/status.md` 地雷 #26。
+> **执行记录（2026-12-26，实施偏差摘要）**：P1（团队 owner 工作台 + 持久化审计底座 `audit_logs`）先于 D5 团队内成员额度落地；D5 随后作为 **P2a** 单独实现。随后 **P2b** 先行落地 D4 站内通知中心（`notifications` 表、成员/管理员隔离端点、事件接线、到期提醒 sidekiq job、双端铃铛），未做 P2 的成员日志投影/自测，也未做 P4 外部通道与通知留存清理。D5 最终选择**自管 `team_member_quotas.current_usage/reset_duration/last_reset`**（不引用 `TableBudget` 行、不给 `governance_model_configs` 加 `scope_team_id`）：经核对预算列表/reset/dump/告警/删除路径会枚举所有 `governance_budgets` 行，复用会污染这些路径；自管方案独立加载、CAS 回写与周期 reset/dump，语义边界更清晰且可回滚。治理检查落在 Step 3.5（仅 `request.Model != ""`），写后通过 `ReloadTeamMemberQuota` 热刷新/驱逐；成员移除/退出/团队删除保留 DB 历史但不再生效。落地细节与风险见 `docs/team/status.md` 地雷 #26、#27。
 
 - **文档性质**：**实施计划（Plan），不是现状说明**。本文档只描述后续要做什么、边界与验收标准；当前代码事实以 [`../status.md`](../status.md) 与 [`../README.md`](../README.md) 为准，附录 A 仅记录本次撰写时核对到的基线事实。
 - **基线**：`main` @ `0a114fb9`（2026-12-26）。

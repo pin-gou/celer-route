@@ -1,4 +1,5 @@
 import { LanguageSwitcher } from "@/components/LanguageSwitcher/LanguageSwitcher";
+import { NotificationBell } from "@/components/notifications/notificationBell";
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/themeToggle";
 import { useBranding } from "@/lib/hooks/useBranding";
@@ -94,6 +95,7 @@ export function MemberShell() {
 								</p>
 							)}
 						</div>
+						<NotificationBell audience="user" testIdPrefix="member-notification" />
 						<ThemeToggle />
 						<LanguageSwitcher />
 						<Button variant="outline" size="sm" onClick={onSignOut} isLoading={isLoggingOut} data-testid="member-shell-signout">

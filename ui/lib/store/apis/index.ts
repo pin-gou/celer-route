@@ -30,6 +30,7 @@ export * from "./skillsApi";
 export * from "./keyRequestsApi";
 export * from "./memberTeamWorkspaceApi";
 export * from "./auditLogsApi";
+export * from "./notificationsApi";
 export * from "./invitationsApi";
 export * from "./teamsApi";
 export * from "./teamModelPoliciesApi";

@@ -375,6 +375,7 @@ func (h *InvitationHandler) updateTeamMemberRole(ctx *fasthttp.RequestCtx) {
 			Before:     map[string]any{"role_in_team": oldRole},
 			After:      map[string]any{"role_in_team": role, "user_id": userID, "team_id": teamID},
 		})
+		notifyTeamRoleChangedBestEffort(ctx, h.store, teamID, userID, oldRole, role)
 	}
 
 	SendJSON(ctx, map[string]any{
@@ -442,6 +443,7 @@ func (h *InvitationHandler) removeTeamMember(ctx *fasthttp.RequestCtx) {
 		Before:     map[string]any{"status": tables.TeamMemberStatusActive},
 		After:      map[string]any{"status": tables.TeamMemberStatusRemoved, "user_id": userID, "team_id": teamID, "disabled_virtual_keys": disabled, "count": len(disabled)},
 	})
+	notifyTeamMemberRemovedBestEffort(ctx, h.store, teamID, userID)
 	reloadDeactivatedVirtualKeys(ctx, h.governanceManager, disabled, fmt.Sprintf("removing team member %s from team %s", userID, teamID))
 
 	SendJSON(ctx, map[string]any{
@@ -610,6 +612,7 @@ func (h *InvitationHandler) acceptInvitation(ctx *fasthttp.RequestCtx) {
 	// retained team member quota (D5) from a prior tenure; refresh it now so it
 	// applies immediately (no-op when no quota row exists).
 	reloadTeamMemberQuota(ctx, h.governanceManager, result.Invitation.TeamID, result.User.ID, "accepting invitation")
+	notifyInvitationAcceptedBestEffort(ctx, h.store, result.Invitation.TeamID, result.Invitation.ID, result.User.ID)
 	SendJSONWithStatus(ctx, map[string]any{
 		"message": "Invitation accepted",
 		"user":    memberUserView(result.User),
@@ -647,6 +650,7 @@ func (h *InvitationHandler) declineInvitation(ctx *fasthttp.RequestCtx) {
 	}
 	logAudit("invitation.decline", auditActorMember, "", auditOutcomeOK,
 		"invitation_id", invID, "team_id", teamID)
+	notifyInvitationDeclinedBestEffort(ctx, h.store, inv)
 	SendJSON(ctx, map[string]any{"message": "Invitation declined"})
 }
 

@@ -330,6 +330,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 | 阶段 10 | 目标 4 告警闭环收口：金额/百分比/消费速率/错误率评估与冷却零写入、`resolved_at` 恢复、硬阈值 `budget.exceeded` 订阅+去重、Webhook 告警事件订阅表单、规则 CRUD 实体选择器与详情修复、全局事件中心/详情/真实投递结果/测试发送反馈、预算投影最新窗口/风险口径/手动采样、`user`/`model` scope 与团队预算只读互链、过时文案清理、E2E alerting smoke + local 运行时验证与文档同步 |
 | 阶段 11 | 目标 5 安全与资产防护收口：SecretVar 全 fmt 脱敏、MCP/后台 goroutine panic 恢复、存储加密姿态 API 与安全页只读卡片/明文警示、加密语义护栏与 re-encrypt 流程对齐、成员密码策略与重置/停用会话撤销、成员创建 VK 201 响应裁剪、unsafe 团队密钥 UI 修复闭环、Provider 凭证轮换来源/刷新结果/后果提示、Cookie Secure 统一、结构化 actor 日志与 MCP SSRF 运维指引、官网安全专题/文档修正、E2E 扩展 + local 运行时验证与文档同步（默认零新增配置/迁移） |
 | 阶段 12 | 团队自治 P1/P2a：团队 owner/admin 工作台（成员/邀请/审批/模型策略）+ 持久化审计底座；**团队内成员额度（D5）**：`team_member_quotas` 自管用量/窗口、治理 Step 3.5 检查与 usage 回写/周期 reset/dump、成员/团队 reload 热刷新、成员只读水位、前端配额 Tab 与成员用量卡片、i18n 与文档同步 |
+| 阶段 13 | 站内通知 P2b（D4）：`notifications` 表 + 幂等可回滚迁移；成员/管理员 audience 隔离端点（列表/未读数/单条已读/全部已读）；审批/邀请/成员变更/团队额度/告警事件 best-effort 通知接线；密钥到期提醒 sidekiq job（每日扫描 7 天内/已过期 active VK，keyset 分页 + 按 kind/user/target 去重）；成员端与管理端铃铛（未读徽标、分页、已读、站内 link 白名单跳转）；哨兵脱敏/隔离/事件集成/到期提醒测试与文档同步；不做外部通道（SMTP/Slack/usage API）与留存清理 job |
 
 ## 刻意取舍
 
@@ -352,6 +353,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 仍未纳入本目标的边界：成员创建 VK 的 201 响应**已裁剪**为一次性 `value` + 基础归属字段（移除 provider key 元数据，见目标 5）；
 存量 `allow_all_keys=true` 团队 VK 仍只提供只读排查端点 + UI 逐键修复闭环，不提供批量自动修复；
 成员/团队 owner 标准账单视图、价簿 actor/reason 审计字段、对账结构化快照、外部 usage API 客户端与定时对账 ticker 留待后续目标/迁移评审。
-目标 4 的未实现边界：Slack/SMTP 通道、严重度分级、成员/团队 owner 告警中心与新 RBAC 资源暂不实现（默认零新增迁移/配置）；
-告警事件不提供自动重投。目标 5 的未实现边界：key/salt 轮换工具、MCP `allow_private_network` 字段、2FA/登录限流/多管理员、
-持久化审计表/审计中心。
+目标 4 的未实现边界：Slack/SMTP 通道、严重度分级、成员/团队 owner 告警中心与新 RBAC 资源暂不实现；
+告警事件不提供自动重投。**P2b 已落地站内通知中心**（`notifications` 表、成员/管理员隔离端点、审批/邀请/成员/额度/告警事件接线、密钥到期提醒 job、双端铃铛）；仍未做外部通知通道（SMTP/Slack/邮件/usage API）、通知留存清理 job、通知重发与团队自定义订阅。
+目标 5 的未实现边界：key/salt 轮换工具、MCP `allow_private_network` 字段、2FA/登录限流/多管理员、
+团队审计只读/CSV 导出/审计留存清理 job（持久化审计表/管理员审计中心已落地）。

@@ -23,6 +23,7 @@
 | `team_model_policies`（`teammodelpolicy.go`） | 团队 × provider 模型策略 | `allowed_models`、`blacklisted_models`（黑名单优先；空白名单=全禁） | 已实现：管理面 CRUD + 请求门禁 + `/v1/models` 收窄；团队 owner/admin 工作台可读写本团队策略 |
 | `team_member_quotas`（`teammemberquota.go`） | 团队 × 成员（`(team_id,user_id)` 唯一） | `max_limit`、`reset_duration`、自管 `current_usage`、`last_reset`、`created_by_user_id` | 已实现（P2a / D5）：团队 owner/admin 工作台 `/api/member/teams/{team_id}/quotas` GET/PUT/DELETE；仅对本团队 active 成员生效；治理热路径在 Team 预算后新增 Step 3.5 检查（仅 `request.Model != ""`），用量由 `UsageTracker` 计入并周期 reset/dump；写审计 `team_member_quota.upsert/delete` |
 | `audit_logs`（`auditlog.go`） | 全局 / 团队安全审计（只追加） | `actor_type`/`actor_id`/`actor_email`/`action`/`target_type`/`target_id`/`team_id`/`summary`/`before_json`/`after_json`/`request_id`/`ip`/`created_at`；5 个查询索引 | 已实现：迁移 `add_audit_logs_table`（幂等 + 可回滚）、白名单 diff/best-effort 写入 helper、admin `GET /api/audit-logs` + `GET /api/audit-logs/{id}`、`/workspace/audit` UI；覆盖团队工作台写操作及 provider rotate / 用户与 VK 安全写 / 价簿与对账 / 告警规则 / 预算相关写路径；不含密钥/令牌/密码 |
+| `notifications`（`notification.go`） | 站内通知（成员 `audience=user` 按 `user_id`；管理员 `audience=admin`，`user_id` 为空） | `audience`/`user_id`/`team_id`/`kind`/`title`/`body`/`link`/`target_id`（去重句柄）/`read_at`/`created_at`；4 个查询索引 `(user_id, read_at, created_at)`、`(team_id, created_at)`、`(kind, created_at)`、`(audience, read_at, created_at)` | 已实现（P2b）：迁移 `add_notifications_table`（幂等 + 可回滚）；成员与管理员端点严格按 audience 隔离、仅可改本人/本 audience 已读（越权/不存在统一 404）；事件源接线覆盖 `key_requests` 提交/审批/拒绝/撤回、邀请接受/拒绝、团队成员角色变更/移除/退出、团队内成员额度 upsert/delete、`extend_quota` 落额、告警触发/测试事件；写入 best-effort（失败只告警不回滚业务），link 仅允许固定站内路径，标题/正文固定模板 + 防御性脱敏；**无外部通道（SMTP/Slack/usage API）与留存清理 job** |
 | `config_keys`（`key.go`） | provider 密钥 | `provider`、`key_id`、`models`、`weight`、`budgets`、`config_hash` | 已实现；凭证轮换 `POST /api/providers/{provider}/keys/{key_id}/rotate`（原地替换 Value、保留 KeyID/Name，additive 返回 `refresh_status`/`warnings`；结构化 actor 日志，无审计表） |
 
 ### 分账 / 告警
@@ -113,7 +114,9 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
 | 持久化审计底座与管理员审计中心 | ✅ 已实现：`audit_logs` 表 + 幂等迁移；`persistAuditEvent` 白名单裁剪/长度截断/best-effort（失败仅告警不回滚业务）；`GET /api/audit-logs` 支持 action/actor_type/actor_id/actor_email/target_type/target_id/team_id/时间窗/分页与总数，`GET /api/audit-logs/{id}`；`/workspace/audit` 列表+过滤+详情 Sheet；覆盖团队工作台全部写操作及 provider key rotate、用户停用/重置令牌/角色状态、admin/member VK rotate/disable/delete、标准价簿/定价档/对账 apply、告警规则 CRUD、VK 预算 override 与团队/客户/模型配置写入；**不记录密钥/令牌/密码/明文凭证** |
 | 审计未实现边界 | ❌ 团队 owner 只读审计端点/UI、CSV 导出、审计留存清理 job（均留后续阶段）；审计写入为同步 best-effort，无异步队列；未做启动期历史进程日志回填；OSS 无独立 `POST/PUT/DELETE /api/governance/budgets` 端点（预算写入通过 VK/团队/客户/模型配置与 override 端点发生，已覆盖审计） |
 | 团队内成员额度（P2a / D5） | ✅ 已实现：新表 `team_member_quotas`（幂等可回滚迁移 `add_team_member_quotas_table`，唯一索引 `(team_id,user_id)`）；自管 `current_usage/reset_duration/last_reset`（不复用 `governance_budgets` 行，避免污染预算列表/重置/删除与告警路径）；`LocalGovernanceStore` 启动加载仅安装 active 成员 + 存在团队的行，新增 `CheckTeamMemberQuota`（Step 3.5，402 预算超限语义）与 `UpdateTeamMemberQuotaUsageInMemory`（CAS 无丢增量）、`ResetExpiredTeamMemberQuotasInMemory` + `ResetExpiredTeamMemberQuotas` + `DumpTeamMemberQuotas`（接入 tracker 10s worker/启动/关闭）；团队额度 PUT/DELETE/成员移除/退出/接受邀请/join_team 审批后均通过 `ReloadTeamMemberQuota` 热刷新或驱逐；`GET /api/member/quota` additive 返回本人 active 团队的 `team_member_quotas` 水位与说明；前端团队工作台新增「成员额度」Tab、成员用量页新增团队内额度卡片；中英文 locale 同步 |
-| 团队 owner 未实现边界（P1 之外） | ❌ 团队日志元数据投影（P2b）、团队只读账单（P3）、站内通知/外部通道（P4）、团队审计只读（P5）；团队工作台不开放共享模板 VK/provider key/团队预算/定价档写入；团队内成员额度仅约束 LLM 推理请求（MCP 工具调用不计入） |
+| 团队 owner 未实现边界（P1 之外） | ❌ 团队日志元数据投影与成员自测（P2）、团队只读账单（P3）、外部通知通道 SMTP/Slack/usage API（P4）、团队审计只读（P5）；团队工作台不开放共享模板 VK/provider key/团队预算/定价档写入；团队内成员额度仅约束 LLM 推理请求（MCP 工具调用不计入） |
+| 站内通知中心（P2b / D4） | ✅ 已实现：`notifications` 表（迁移 `add_notifications_table`，幂等可回滚）；成员端点 `GET /api/member/notifications`（`items/total/unread_count` + `unread_only` + `limit/offset`）、`GET /api/member/notifications/unread-count`、`POST /api/member/notifications/{id}/read`、`POST /api/member/notifications/read-all`（SQL 硬编码 `audience='user' AND user_id=<session user>`）；管理员端点 `GET /api/notifications`、`GET /api/notifications/unread-count`、`POST /api/notifications/{id}/read`、`POST /api/notifications/read-all`（仅 `audience='admin'`）；事件源 best-effort 接线：`key_requests` 提交（`join_team`/`add_vk` -> 团队 active owner/admin；`extend_quota` -> 团队 owner/admin + admin audience）、审批/拒绝（admin 与团队工作台两条路径 -> 申请人）、撤回（-> 团队 owner/admin）、邀请接受（-> 团队 owner/admin）/拒绝（-> 创建者或团队 owner/admin，admin 创建通知 admin audience）、团队成员角色变更/移除（-> 被操作用户，仅用户仍存在）/自助退出（-> 团队 owner/admin）、`team_member_quota.upsert/delete`（-> 目标成员）、`extend_quota` 审批落额（额外 `quota.updated`）、告警事件/测试发送（admin audience）；**密钥到期提醒**子任务 `virtual_key_expiry_reminder`（sidekiq 注册 + 24h ticker，代码常量；扫描 active 且 `expires_at <= now+7d`（含已过期）的 VK，keyset 分页有界批处理，归属成员或团队 active owner/admin 收件，按 `kind+vk target_id+user_id` 去重，不读/不写密钥明文）；前端成员页头与管理员侧栏铃铛（未读徽标 + 30s tag 轮询 + `skipPollingIfUnfocused` + 列表/未读筛选/分页/单条与全部已读 + 站内 link 白名单 router 跳转），`data-testid` 齐备，中英文 locale 同步 |
+| 通知未实现边界 | ❌ 不做外部投递（SMTP / Slack / 邮件 / usage API，均留 P4）；不做通知留存清理 job（store 已预留 `DeleteNotificationsByTeamBefore` / `DeleteNotificationsBefore`，无 job 注册）；不做通知自动重发/重试；不做团队 owner 自定义通知订阅；`notifications` 刷新依赖前端轮询（无 WebSocket 推送）；管理员通知为单 admin `audience=admin`（无多管理员 per-recipient receipt）；到期提醒首 tick 在启动后 24h，无配置项/环境变量可调；告警通知仅写库、不替代既有 webhook 投递 |
 | 未实现安全边界 | ❌ key/salt 轮换工具（`rotate-key` reserved/unsupported）、MCP `allow_private_network` 字段、2FA/TOTP、登录失败锁定/限流、多管理员/RBAC 新资源、团队 owner 标准账单只读视图、成员端/团队 owner 告警中心（均留后续独立安全立项/迁移评审；持久化审计底座与团队 owner 工作台已于 P1 落地） |
 | 团队 `cost-by-vk` 的 SQL 级 team 过滤 | ✅ 已实现：cost-by-vk 传入 `TeamIDs` 查询真实 VK 排行，不再先查全站再内存筛团队行 |
 | 成员/团队 owner 标准账单只读视图 | ❌ 未实现（默认只做 admin 标准账单；成员/团队侧保持只读 actual 并显式标注，留待后续评审） |
@@ -243,3 +246,26 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
       （日志 `BudgetIDs` 不包含配额 ID）；进程崩溃最多丢最近一个 dump 周期（≤10s）的未落库增量；滚动窗口非自然月对齐。
     - 成员只读视图 `GET /api/member/quota` additive 返回 `team_member_quotas`（仅本人 + active 团队）与
       `team_member_quota_note`；不返回非本人/非 active/跨团队行，也不返回 provider key 元数据。
+27. **站内通知的 audience 隔离、链接白名单与 best-effort**：
+    - `notifications` 共用单表 + `audience`（`user`/`admin`）；成员端点 SQL 硬编码
+      `audience='user' AND user_id=<session user>`，管理员端点仅 `audience='admin'`；跨用户、管理员行、
+      不存在 id 的标记已读统一折叠 404。管理员行 `user_id` 为 NULL（单 admin 模型，无 per-admin 已读）。
+    - 通知写入均为业务成功后的 best-effort（`persistNotificationBestEffort` 带 recover；失败/panic/测试 fake
+      未实现只 `logger.Warn`，不回滚业务）；**禁止把密钥/令牌/密码/请求 payload 放入通知**：事件调用方只用
+      固定模板 + 安全枚举/标识，helper 额外对敏感赋值/前缀/关键词脱敏并截断长度，且不返回 `purpose`/
+      `decision_note`/VK 明文/密钥值/团队名/邮箱等用户可注入文本。
+    - `link` 仅允许固定站内相对路径：必须以 `/` 开头，拒绝 `//`、`http://`、`https://`、`javascript:`、
+      `data:`、`vbscript:`、query/fragment、反斜杠/空白/控制字符；非法 link 被丢弃（不落库），前端还有
+      同源白名单二次校验，只用 `router.navigate({ href })` 内跳。业务方勿在通知中传临时 token 链接。
+    - 新增事件接线点：`key_requests` submit/approve/reject/cancel、invitation accept/decline、team member
+      role/remove/leave、`team_member_quota.upsert/delete`、alert fired/test；修改这些 handler 时注意保留
+      事务提交后的 best-effort 调用位置。新增敏感写操作仍按地雷 #25 补 `persistAuditEvent`；通知已读状态
+      变更不是安全审计动作。
+    - 到期提醒 job `virtual_key_expiry_reminder` 注册在既有 sidekiq runner（`framework/sidekiq/jobs`），
+      24h ticker 为代码常量（无新配置/环境变量，首 tick 24h 后）；扫描 `ListExpiringVirtualKeys`
+      keyset 分页（`id > afterID`，默认批 200），只 `Select` 安全元数据列不载入 `Value`；按
+      `(kind, audience=user, user_id, target_id=vk.ID)` 去重避免重复提醒；用户自有 VK 通知本人、团队自有
+      VK 通知团队 active owner/admin（不通知普通成员/removed）；测试/进程崩溃后重跑不会重复；当前不清理
+      旧通知（留存 helper 已预留、无 job）。
+    - 前端轮询：铃铛未读数 30s 轮询且 `skipPollingIfUnfocused`（隐藏/失焦暂停）；成员壳登出卸载、admin
+      登出 `resetApiState` 后不再请求；管理员铃铛在侧栏底部（非新主导航项），成员铃铛在页头顶栏。

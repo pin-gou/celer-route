@@ -2763,6 +2763,38 @@ func (m *MockConfigStore) ListAuditLogs(ctx context.Context, params configstore.
 	return nil, 0, nil
 }
 
+// Notification stubs.
+func (m *MockConfigStore) CreateNotification(ctx context.Context, notification *tables.TableNotification) error {
+	return nil
+}
+func (m *MockConfigStore) CreateNotifications(ctx context.Context, notifications []tables.TableNotification) error {
+	return nil
+}
+func (m *MockConfigStore) ListNotifications(ctx context.Context, params configstore.NotificationListParams) ([]tables.TableNotification, int64, error) {
+	return nil, 0, nil
+}
+func (m *MockConfigStore) CountUnreadNotifications(ctx context.Context, audience, userID string) (int64, error) {
+	return 0, nil
+}
+func (m *MockConfigStore) MarkNotificationRead(ctx context.Context, id, audience, userID string, readAt time.Time) (bool, error) {
+	return false, nil
+}
+func (m *MockConfigStore) MarkAllNotificationsRead(ctx context.Context, audience, userID string, readAt time.Time) (int64, error) {
+	return 0, nil
+}
+func (m *MockConfigStore) NotificationTargetExists(ctx context.Context, kind, audience, userID, targetID string) (bool, error) {
+	return false, nil
+}
+func (m *MockConfigStore) ListExpiringVirtualKeys(ctx context.Context, cutoff time.Time, afterID string, limit int) ([]tables.TableVirtualKey, error) {
+	return nil, nil
+}
+func (m *MockConfigStore) DeleteNotificationsByTeamBefore(ctx context.Context, teamID string, before time.Time) (int64, error) {
+	return 0, nil
+}
+func (m *MockConfigStore) DeleteNotificationsBefore(ctx context.Context, before time.Time) (int64, error) {
+	return 0, nil
+}
+
 // Helper functions for tests
 
 // createTempDir creates a temporary directory for test files

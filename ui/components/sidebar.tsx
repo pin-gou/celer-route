@@ -32,6 +32,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, Fragment } from "rea
 import { useCookies } from "react-cookie";
 import { useTranslation } from "react-i18next";
 import { LanguageSwitcher } from "./LanguageSwitcher/LanguageSwitcher";
+import { NotificationBell } from "./notifications/notificationBell";
 import { ThemeToggle } from "./themeToggle";
 import { Badge } from "./ui/badge";
 import { PromoCardStack } from "./ui/promoCardStack";
@@ -1120,6 +1121,7 @@ export default function AppSidebar() {
 										</div>
 									</a>
 								))}
+							<NotificationBell audience="admin" testIdPrefix="admin-notification" />
 							<ThemeToggle />
 							<LanguageSwitcher />
 							{isAuthEnabled ? (

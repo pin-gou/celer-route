@@ -210,6 +210,7 @@ func (h *MemberTeamsHandler) leaveTeam(ctx *fasthttp.RequestCtx) {
 		}
 	}
 	reloadTeamMemberQuota(ctx, h.governanceManager, teamID, userID, "member left team")
+	notifyTeamMemberLeftBestEffort(ctx, h.store, teamID, userID)
 
 	SendJSON(ctx, map[string]any{
 		"message":               "Left team",

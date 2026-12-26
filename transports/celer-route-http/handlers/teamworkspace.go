@@ -355,6 +355,7 @@ func (h *TeamWorkspaceHandler) updateMemberRole(ctx *fasthttp.RequestCtx) {
 			Before:     map[string]any{"role_in_team": oldRole},
 			After:      map[string]any{"role_in_team": role, "user_id": userID, "team_id": access.teamID},
 		})
+		notifyTeamRoleChangedBestEffort(ctx, h.store, access.teamID, userID, oldRole, role)
 	}
 	SendJSON(ctx, map[string]any{"message": "Team member role updated", "member": teamMemberView(member)})
 }
@@ -420,6 +421,7 @@ func (h *TeamWorkspaceHandler) removeMember(ctx *fasthttp.RequestCtx) {
 		Before:     map[string]any{"status": tables.TeamMemberStatusActive, "role_in_team": target.RoleInTeam},
 		After:      map[string]any{"status": tables.TeamMemberStatusRemoved, "user_id": userID, "team_id": access.teamID, "disabled_virtual_keys": disabled, "count": len(disabled)},
 	})
+	notifyTeamMemberRemovedBestEffort(ctx, h.store, access.teamID, userID)
 	reloadDeactivatedVirtualKeys(ctx, h.governanceManager, disabled, fmt.Sprintf("removing team member %s from team %s", userID, access.teamID))
 	// Evict any team member quota (D5) for the removed member from the hot path.
 	reloadTeamMemberQuota(ctx, h.governanceManager, access.teamID, userID, "removing team member")
@@ -708,6 +710,7 @@ func (h *TeamWorkspaceHandler) approveKeyRequest(ctx *fasthttp.RequestCtx) {
 		Before:     map[string]any{"status": tables.KeyRequestStatusPending},
 		After:      map[string]any{"status": req.Status, "kind": req.Kind, "user_id": req.UserID, "team_id": access.teamID, "key_request_id": req.ID, "decision_note": payload.DecisionNote, "virtual_key_id": payload.VirtualKeyID},
 	})
+	notifyKeyRequestDecisionBestEffort(ctx, h.store, req, true, memberQuotaApplied)
 	kr := &KeyRequestHandler{store: h.store, governanceManager: h.governanceManager}
 	SendJSON(ctx, map[string]any{
 		"key_request":          kr.viewForRequest(ctx, req),
@@ -777,6 +780,7 @@ func (h *TeamWorkspaceHandler) rejectKeyRequest(ctx *fasthttp.RequestCtx) {
 		Before:     map[string]any{"status": tables.KeyRequestStatusPending},
 		After:      map[string]any{"status": req.Status, "kind": req.Kind, "user_id": req.UserID, "team_id": access.teamID, "key_request_id": req.ID, "decision_note": reason},
 	})
+	notifyKeyRequestDecisionBestEffort(ctx, h.store, req, false, false)
 	kr := &KeyRequestHandler{store: h.store, governanceManager: h.governanceManager}
 	SendJSON(ctx, map[string]any{
 		"key_request": kr.viewForRequest(ctx, req),
@@ -978,6 +982,7 @@ func (h *TeamWorkspaceHandler) upsertMemberQuota(ctx *fasthttp.RequestCtx) {
 		Before:     beforeView,
 		After:      afterView,
 	})
+	notifyTeamMemberQuotaUpdatedBestEffort(ctx, h.store, access.teamID, userID, upserted.ID)
 	SendJSON(ctx, map[string]any{
 		"message": "Team member quota updated",
 		"quota":   h.teamMemberQuotaView(ctx, upserted),
@@ -1043,5 +1048,6 @@ func (h *TeamWorkspaceHandler) deleteMemberQuota(ctx *fasthttp.RequestCtx) {
 		Before:     beforeView,
 		After:      afterView,
 	})
+	notifyTeamMemberQuotaDeletedBestEffort(ctx, h.store, access.teamID, userID, before.ID)
 	SendJSON(ctx, map[string]any{"message": "Team member quota deleted"})
 }

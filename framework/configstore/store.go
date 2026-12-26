@@ -31,6 +31,21 @@ type VirtualKeyQueryParams struct {
 	ForUserAssignment                  bool   // When true, exclude VKs assigned to any entity (team, customer, access profile, or user) — intended for user-assignment pickers
 }
 
+// NotificationListParams narrows a notification list query. Audience is
+// required ("user" or "admin"). For audience="user" UserID must be non-empty
+// and the RDB implementation hardcodes audience='user' AND user_id=?; for
+// audience="admin" UserID is ignored and rows are filtered to
+// audience='admin'. UnreadOnly restricts to read_at IS NULL.
+type NotificationListParams struct {
+	Audience   string
+	UserID     string
+	Kind       string
+	TeamID     string
+	UnreadOnly bool
+	Limit      int
+	Offset     int
+}
+
 // AuditLogQueryParams narrows the persistent audit log query. All string
 // filters are exact matches; StartTime/EndTime bound created_at inclusively.
 type AuditLogQueryParams struct {
@@ -766,6 +781,26 @@ type ConfigStore interface {
 	CreateAuditLog(ctx context.Context, entry *tables.TableAuditLog) error
 	GetAuditLogByID(ctx context.Context, id string) (*tables.TableAuditLog, error)
 	ListAuditLogs(ctx context.Context, params AuditLogQueryParams) ([]tables.TableAuditLog, int64, error)
+
+	// In-app notifications (D4). Member queries always hardcode
+	// audience='user' AND user_id=<session user>; admin queries filter
+	// audience='admin'. Read-state mutations only touch rows owned by the
+	// caller's audience/user scope.
+	CreateNotification(ctx context.Context, notification *tables.TableNotification) error
+	CreateNotifications(ctx context.Context, notifications []tables.TableNotification) error
+	ListNotifications(ctx context.Context, params NotificationListParams) ([]tables.TableNotification, int64, error)
+	CountUnreadNotifications(ctx context.Context, audience, userID string) (int64, error)
+	MarkNotificationRead(ctx context.Context, id, audience, userID string, readAt time.Time) (bool, error)
+	MarkAllNotificationsRead(ctx context.Context, audience, userID string, readAt time.Time) (int64, error)
+	NotificationTargetExists(ctx context.Context, kind, audience, userID, targetID string) (bool, error)
+	// ListExpiringVirtualKeys pages active virtual keys whose expires_at is
+	// non-null and <= cutoff, keyset-ordered by id ascending (id > afterID).
+	// Used by the daily expiry-reminder sidekiq job.
+	ListExpiringVirtualKeys(ctx context.Context, cutoff time.Time, afterID string, limit int) ([]tables.TableVirtualKey, error)
+	// Retention helpers (reserved for a future cleanup job; no job ships in
+	// this phase). Return the number of deleted rows.
+	DeleteNotificationsByTeamBefore(ctx context.Context, teamID string, before time.Time) (int64, error)
+	DeleteNotificationsBefore(ctx context.Context, before time.Time) (int64, error)
 
 	// Model parameters
 	GetModelParameters(ctx context.Context) ([]tables.TableModelParameters, error)

@@ -187,6 +187,8 @@ func (h *KeyRequestHandler) submit(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to create key request: %v", err))
 		return
 	}
+	// Best-effort in-app notification after the request row is committed.
+	notifyKeyRequestSubmittedBestEffort(ctx, h.store, req)
 	SendJSONWithStatus(ctx, map[string]any{
 		"key_request": h.viewForRequest(ctx, req),
 		"message":     "Key request submitted",
@@ -370,6 +372,7 @@ func (h *KeyRequestHandler) approve(ctx *fasthttp.RequestCtx) {
 		Before:     map[string]any{"status": tables.KeyRequestStatusPending},
 		After:      map[string]any{"status": req.Status, "kind": req.Kind, "user_id": req.UserID, "team_id": req.TeamID, "key_request_id": req.ID, "budget_limit": payload.BudgetLimit, "reset_duration": resetDuration, "member_quota_applied": memberQuotaApplied},
 	})
+	notifyKeyRequestDecisionBestEffort(ctx, h.store, req, true, memberQuotaApplied)
 	SendJSON(ctx, map[string]any{
 		"key_request":          h.viewForRequest(ctx, req),
 		"message":              "Key request approved",
@@ -440,6 +443,7 @@ func (h *KeyRequestHandler) reject(ctx *fasthttp.RequestCtx) {
 		Before:     map[string]any{"status": tables.KeyRequestStatusPending},
 		After:      map[string]any{"status": req.Status, "kind": req.Kind, "user_id": req.UserID, "team_id": req.TeamID, "key_request_id": req.ID, "decision_note": reason},
 	})
+	notifyKeyRequestDecisionBestEffort(ctx, h.store, req, false, false)
 	SendJSON(ctx, map[string]any{
 		"key_request": h.viewForRequest(ctx, req),
 		"message":     "Key request rejected",
@@ -479,6 +483,7 @@ func (h *KeyRequestHandler) cancel(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to update key request: %v", err))
 		return
 	}
+	notifyKeyRequestCancelledBestEffort(ctx, h.store, req)
 	SendJSON(ctx, map[string]any{
 		"key_request": h.viewForRequest(ctx, req),
 		"message":     "Key request cancelled",

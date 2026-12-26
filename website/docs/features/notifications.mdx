@@ -1,0 +1,107 @@
+---
+title: "站内通知中心"
+description: "审批结果、邀请、团队成员变更、团队额度与密钥到期等事件的站内通知；成员与管理员 audience 严格隔离"
+sidebar_position: 6
+---
+
+# 站内通知中心
+
+celer-route 提供默认开启的**站内通知**能力：事件发生时在业务写操作成功后 best-effort 写入
+`notifications` 表，成员在 `/member/*` 门户页头、管理员在 `/workspace/*` 侧栏通过铃铛查看未读
+计数、列表、分页并标记已读。通知写入失败只记录告警日志，不会回滚或阻断业务操作。
+
+> 本阶段不包含任何外部投递（SMTP 邮件、Slack、usage API），也不包含通知留存清理任务；
+> 未配置时不会静默尝试外部发送。
+
+## 表结构
+
+`notifications` 是 configstore 内的控制面表（非请求日志表）：
+
+| 字段 | 说明 |
+|---|---|
+| `id` | UUID |
+| `audience` | `user`（成员通知）或 `admin`（管理员通知），默认 `user` |
+| `user_id` | 成员收件人 user id；`audience=admin` 时为空（当前单 admin 模型） |
+| `team_id` | 团队作用域归属（可空） |
+| `kind` | 事件类型，如 `key_request.approved`、`invitation.accepted`、`team.role_changed`、`quota.updated`、`virtual_key.expiring` |
+| `title` / `body` | 固定模板生成的标题与正文；**禁止包含密钥、令牌、密码或请求 payload** |
+| `link` | 仅允许固定站内相对路径（如 `/member/requests`、`/member/keys`、`/member/teams/{id}`、`/workspace/...`） |
+| `target_id` | 可选去重句柄（如到期提醒的 virtual key id），不向用户展示敏感信息 |
+| `read_at` | `NULL` 为未读；单条/全部已读写入 UTC 时间 |
+| `created_at` | UTC 创建时间 |
+
+索引覆盖 `(user_id, read_at, created_at)`、`(team_id, created_at)`、`(kind, created_at)`、
+`(audience, read_at, created_at)`。迁移 `add_notifications_table` 在 SQLite/PostgreSQL 幂等，
+支持回滚（仅删除本表）。
+
+## API
+
+时间字段为 UTC RFC3339，响应字段为 snake_case。
+
+### 成员端点（成员会话中间件）
+
+- `GET /api/member/notifications`：`limit`（默认 50，最大 200）、`offset`、可选 `unread_only=true`；
+  返回 `{ items, total, unread_count, limit, offset }`。
+- `GET /api/member/notifications/unread-count`：返回 `{ unread_count }`，供铃铛轻量轮询。
+- `POST /api/member/notifications/{id}/read`：标记本人单条已读。
+- `POST /api/member/notifications/read-all`：标记本人全部未读为已读，返回 `{ message, updated }`。
+
+成员查询 SQL 硬编码 `audience='user' AND user_id=<session user>`；访问其他成员的通知、管理员
+通知或不存在的 id 统一返回 404（不泄露行是否存在）。
+
+### 管理员端点（管理员会话中间件）
+
+- `GET /api/notifications`（列表/未读数/分页，与成员响应同形）
+- `GET /api/notifications/unread-count`
+- `POST /api/notifications/{id}/read`
+- `POST /api/notifications/read-all`
+
+管理员端点仅查询 `audience='admin'` 的行，无法读取或修改成员通知。
+
+## 事件源
+
+所有写入均在业务成功后 best-effort 执行（`persistNotificationBestEffort` 带 recover，失败仅
+警告日志）：
+
+| 事件 | 收件人 | 说明 |
+|---|---|---|
+| 成员提交 `join_team` / `add_vk` | 本团队 active `owner`/`admin` | 通知链接为团队工作台 |
+| 成员提交 `extend_quota` | 本团队 active `owner`/`admin` + 管理员 `audience=admin` | 额度跨团队，仍由平台管理员审批 |
+| 审批通过/拒绝（管理员与团队工作台两条路径） | 申请成员 | 链接 `/member/requests`；`extend_quota` 批准并实际落额时额外写 `quota.updated` |
+| 成员撤回申请 | 本团队 active `owner`/`admin` | 可选提示，不影响撤回 |
+| 邀请接受 | 本团队 active `owner`/`admin`（排除接受者本人） | `kind=invitation.accepted` |
+| 邀请拒绝 | 创建者/团队 `owner`/`admin`；管理员创建的邀请通知 `audience=admin` | 不可定位时跳过 |
+| 团队成员角色变更/移除 | 被操作用户（仅当用户仍存在） | 链接 `/member/home` |
+| 成员自助退出团队 | 本团队 active `owner`/`admin` | 链接团队工作台 |
+| 团队内成员额度 upsert / delete | 目标成员 | 链接 `/member/usage` |
+| 告警触发/测试告警事件 | 管理员 `audience=admin` | 仅站内写库，不替代既有告警 webhook |
+| 虚拟密钥到期提醒（每日任务） | 归属成员或团队 active `owner`/`admin` | 见下文 |
+
+创建邀请时无法通知未注册用户，因此创建邀请本身不写通知。
+
+## 密钥到期提醒后台任务
+
+sidekiq 任务 `virtual_key_expiry_reminder` 随服务注册，24 小时 ticker 触发（周期与 7 天窗口
+均为代码常量，无新增配置项/环境变量；首次 tick 在启动后 24 小时）。任务：
+
+- 扫描 active（`is_active=true` 或 NULL 默认 active）且 `expires_at <= now + 7d` 的虚拟密钥
+  （包含已过期）。
+- 使用 `id > afterID` keyset 分页（默认每批 200）并有界循环，避免一次无界查询。
+- 用户归属 VK 通知该成员（链接 `/member/keys`）；团队归属 VK 通知团队 active `owner`/`admin`
+  （链接 `/member/teams/{id}`），不通知普通成员或 removed 成员。
+- 按 `(kind, user_id, target_id=vk.id)` 去重，重复 tick 不会重复提醒。
+- 不读取密钥明文/值（只查询安全元数据列），标题/正文不包含密钥名、值或凭据。
+
+## 安全边界与前端
+
+- **无凭据/无 payload**：事件调用方只使用固定模板与安全枚举（角色、请求类型等），不拼接
+  `purpose`、`decision_note`、VK 明文、provider key、密码、令牌或请求内容；helper 另做
+  敏感赋值/前缀/关键词脱敏与长度截断作为防御兜底。
+- **link 白名单**：仅允许以 `/` 开头的固定站内路径，拒绝协议相对 `//`、`http://`、`https://`、
+  `javascript:`、`data:`、`vbscript:`、query/fragment、反斜杠、空白/控制字符；非法链接直接丢弃，
+  不写入数据库。前端还有同源白名单二次校验，只使用站内路由跳转。
+- **前端铃铛**：成员端在门户页头、管理员端在侧栏底部（不新增主导航项）。未读数每 30 秒轮询，
+  页面失焦/隐藏时暂停（`skipPollingIfUnfocused`）；登出后组件卸载或缓存重置不再请求。支持
+  未读筛选、分页、单条点击已读并按安全 link 站内跳转、全部已读。
+- **未实现边界**：SMTP/Slack/邮件/usage API 外部投递、通知留存清理 job、通知自动重发、团队
+  自定义订阅、多管理员 per-recipient 已读状态。

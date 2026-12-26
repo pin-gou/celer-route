@@ -247,6 +247,8 @@ export const baseApi = createApi({
 		"LogsStorage",
 		"KeyRequests",
 		"MemberTeamWorkspace",
+		"MemberNotifications",
+		"AdminNotifications",
 	],
 	endpoints: () => ({}),
 });

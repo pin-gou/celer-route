@@ -444,6 +444,11 @@ func (h *AlertingHandler) testAlertRule(ctx *fasthttp.RequestCtx) {
 				warning += "; "
 			}
 			warning += "test event row not persisted: " + err.Error()
+		} else {
+			notifyAdminBestEffort(ctx, h.store, "", notificationKindAlertTriggered,
+				"Test alert triggered",
+				"A test alert event was fired from the alerting center.",
+				"/workspace/alerting", event.ID)
 		}
 	}
 	resp := map[string]any{

@@ -76,4 +76,5 @@ sidebar_position: 5
 - 既有的成员自助端点（`/api/member/me`、`/member/keys`、`/member/requests`、
   `DELETE /api/member/teams/{team_id}` 等）保持兼容。
 - `extend_quota` 仍只由平台管理员审批；团队 owner/admin 不可通过团队额度影响成员在其他团队的总额。
-- 本期不包含团队日志/账单、通知中心与团队审计只读（后续阶段）。
+- 本期不包含团队日志/账单与团队审计只读（后续阶段）；站内通知中心已落地（见 [站内通知中心](/features/notifications)），
+  不包含 SMTP/Slack 等外部通道。

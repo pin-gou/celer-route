@@ -1298,6 +1298,21 @@
 			"deleteDescription": "The member falls back to the personal quota and team budget rules only. This does not change the member's personal cross-team total."
 		}
 	},
+	"notifications": {
+		"bellLabel": "Notifications",
+		"title": "Notifications",
+		"unreadSummary": "{{count}} unread",
+		"markAllRead": "Mark all read",
+		"markAllSuccess": "All notifications marked as read.",
+		"loadFailed": "Failed to load notifications.",
+		"empty": "No notifications yet.",
+		"emptyUnread": "No unread notifications.",
+		"filterAll": "All",
+		"filterUnread": "Unread",
+		"pageInfo": "{{start}}–{{end}} of {{total}}",
+		"previousPage": "Previous page",
+		"nextPage": "Next page"
+	},
 	"auditLogs": {
 		"title": "Audit center",
 		"subtitle": "Persistent, append-only audit trail for security-sensitive writes (credentials, roles, keys, budgets, alert rules, policies).",

@@ -2766,11 +2766,18 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 		// derived solely from the member session; non-members fold to 404.
 		teamWorkspaceHandler := handlers.NewTeamWorkspaceHandler(s.Config.ConfigStore, memberGovernanceManager)
 		teamWorkspaceHandler.RegisterRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
+
+		// Member in-app notifications (P2b): same store, member-session only.
+		notificationsHandler := handlers.NewNotificationsHandler(s.Config.ConfigStore)
+		notificationsHandler.RegisterMemberRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
 	}
 	// Persistent audit query surface (admin-only, read-only). Registered
 	// outside the member-auth block because it is an admin route.
 	auditLogsHandler := handlers.NewAuditLogsHandler(s.Config.ConfigStore)
 	auditLogsHandler.RegisterRoutes(s.Router, middlewares...)
+	// Admin in-app notifications (P2b): admin middleware only, audience='admin'.
+	adminNotificationsHandler := handlers.NewNotificationsHandler(s.Config.ConfigStore)
+	adminNotificationsHandler.RegisterAdminRoutes(s.Router, middlewares...)
 	if promptsHandler != nil {
 		promptsHandler.RegisterRoutes(s.Router, middlewares...)
 	}
@@ -3443,6 +3450,26 @@ func (s *BifrostHTTPServer) Bootstrap(ctx context.Context) error {
 				case <-ticker.C:
 					if _, err := jobs.EnqueueBudgetSnapshotNow(s.SidekiqRunner, s.Config.ConfigStore); err != nil {
 						logger.Warn("failed to enqueue periodic budget snapshot: %v", err)
+					}
+				}
+			}
+		}()
+		// Daily virtual-key expiry reminder: scan active VKs expiring within 7
+		// days (or already expired) and write deduped in-app notifications to
+		// the owning member or team active owner/admin. Cadence and window are
+		// code constants (no config change); first tick fires after 24h.
+		expiryJob := jobs.NewVirtualKeyExpiryJob(s.Config.ConfigStore, logger)
+		s.SidekiqRunner.Register(expiryJob.Kind(), expiryJob.Handle)
+		go func() {
+			ticker := time.NewTicker(jobs.VirtualKeyExpiryJobInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-s.Ctx.Done():
+					return
+				case <-ticker.C:
+					if _, err := jobs.EnqueueVirtualKeyExpiryNow(s.SidekiqRunner, expiryJob); err != nil {
+						logger.Warn("failed to enqueue periodic virtual key expiry reminder: %v", err)
 					}
 				}
 			}
