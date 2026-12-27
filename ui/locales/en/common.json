@@ -150,7 +150,29 @@
 		"customPricing": "Custom Pricing",
 		"pricingOverrides": "Pricing Overrides",
 		"caching": "Caching",
-		"observabilityConfig": "Observability Config"
+		"observabilityConfig": "Observability Config",
+		"breadcrumbs": {
+			"providerDetail": "Provider details",
+			"logDetail": "Log details",
+			"alertRuleDetail": "Alert rule details",
+			"alertEventDetail": "Alert event details",
+			"teamDetail": "Team details",
+			"teamMembers": "Team members",
+			"memberDetail": "Member details",
+			"reconciliationDetail": "Reconciliation details",
+			"routingTree": "Routing rule tree",
+			"rtk": "RTK administration",
+			"rtkFilters": "Filter catalog",
+			"rtkPreview": "Preview",
+			"rtkRawOutput": "Raw output",
+			"rtkTest": "Test",
+			"mcpOAuthCallback": "OAuth callback",
+			"mcpSessionAuth": "Session authorization",
+			"mcpSessionAuthSuccess": "Authorization succeeded",
+			"mcpSessionAuthFailed": "Authorization failed",
+			"onboarding": "Onboarding",
+			"docs": "Documentation"
+		}
 	},
 	"action": {
 		"save": "Save",

@@ -159,48 +159,32 @@ export function SkillEditView({
 	return (
 		<div className="flex h-full min-h-0 flex-col overflow-hidden">
 			<div className="shrink-0 overflow-y-auto px-4">
-				{/* Breadcrumb */}
-				<nav aria-label="Breadcrumb" className="py-4">
-					<ol className="text-muted-foreground flex min-w-0 items-center gap-1.5 text-sm">
-						<li>
+				{/* Contextual back button + title — the workspace breadcrumb above is the single breadcrumb landmark. */}
+				<div className="flex min-w-0 items-center gap-3 py-4">
+					<button
+						type="button"
+						data-testid="skill-back-btn"
+						onClick={onNavigateToList ?? onBack}
+						className="text-muted-foreground hover:text-foreground shrink-0 cursor-pointer text-sm transition-colors"
+					>
+						← Skills
+					</button>
+					{isCreate ? (
+						<h2 className="text-foreground min-w-0 truncate text-base font-semibold">{form.name || "<new-skill>"}</h2>
+					) : (
+						<h2 className="text-foreground min-w-0 truncate text-base font-semibold">
 							<button
 								type="button"
-								data-testid="skill-back-btn"
-								onClick={onNavigateToList ?? onBack}
-								className="hover:text-foreground cursor-pointer transition-colors"
+								data-testid="skill-view-btn"
+								onClick={onBack}
+								className="hover:text-foreground min-w-0 cursor-pointer truncate transition-colors"
 							>
-								Skills
+								{skillName}
 							</button>
-						</li>
-						<li aria-hidden="true" className="text-muted-foreground/60">
-							/
-						</li>
-						{isCreate ? (
-							<li aria-current="page" className="text-foreground min-w-0 truncate font-medium">
-								{form.name || "<new-skill>"}
-							</li>
-						) : (
-							<>
-								<li className="min-w-0 truncate">
-									<button
-										type="button"
-										data-testid="skill-view-btn"
-										onClick={onBack}
-										className="hover:text-foreground min-w-0 cursor-pointer truncate transition-colors"
-									>
-										{skillName}
-									</button>
-								</li>
-								<li aria-hidden="true" className="text-muted-foreground/60">
-									/
-								</li>
-								<li aria-current="page" className="text-foreground font-medium">
-									new
-								</li>
-							</>
-						)}
-					</ol>
-				</nav>
+							<span className="text-muted-foreground ml-1.5 text-xs font-normal">new version</span>
+						</h2>
+					)}
+				</div>
 
 				<Alert variant="info">
 					<AlertTriangle aria-hidden="true" />

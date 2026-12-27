@@ -381,9 +381,9 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
     - **Onboarding 管道与首用引导**：`GET /api/member/teams/{team_id}/overview` additive `onboarding_pipeline` 只含聚合计数（active_members/pending_invitations/expiring_soon_invitations(48h)/expiring_window_hours/expired_invitations/pending_join_requests），查询失败降级 0 并告警；不返回邀请 token/link/email/原始 creator；授权沿用 D1/D2（owner/admin 200，member 403，非成员/跨团队/未知团队 404）。`/api/invitations/{token}/accept` 响应 additive `team_name`/`role_in_team`（`/api/member/invitations/{id}/accept` 已有）；`/invite/$token` 与 `/member/invitations` 成功态只提供固定站内链接（`/member/setup-guide`、`/member/keys`、`/member/requests`、`/member/models`、`/member/home`、owner/admin `/member/teams/{id}`），不携带 token/session/query。
     - **边界**：不做 J5 公开自助注册/发现入口/自助加入；不改公开 token 接受安全语义、J1 已有账号不接管/最后 owner 守卫、J2 投递行为与 J4 收件箱投影；不新增表/迁移/配置/必需环境变量，不改 `core/`；SMTP/外部网络默认关闭（仅显式启用事务邮件后才可能出现 `invitation.reminder` 投递行）；不新增邀请过期落库清理任务；批量接口不是全有或全无事务（逐项结果设计），调用方需按逐项结果展示/重试失败项。
 
-## 7. 侧边栏导航与信息架构（N1 + N2 + N3 收口，2026-12-27）
+## 7. 侧边栏导航与信息架构（N1 + N2 + N3 + N4 收口，2026-12-27）
 
-> 导航 UX 分阶段计划 N1→N5 串行推进；本节记录 **N1（注册表/IA 收口）、N2（默认展开/存储迁移/flyout/页脚/移动端与可访问性）与 N3（导航搜索与全局命令面板升级）已完成** 的现状。N4–N5 尚未实现（边界见本节末尾）。
+> 导航 UX 分阶段计划 N1→N5 串行推进；本节记录 **N1（注册表/IA 收口）、N2（默认展开/存储迁移/flyout/页脚/移动端与可访问性）、N3（导航搜索与全局命令面板升级）与 N4（详情页面包屑与成员门户导航统一）已完成** 的现状。N5（全量验收/官网文档统一整理）尚未实现（边界见本节末尾）。
 
 ### 7.1 单一导航注册表与解析
 
@@ -445,7 +445,26 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
 - **测试与 E2E 调整**：新增 `src/__tests__/components/navigation/navSearch.test.ts`（中英文关键词矩阵与双语 locale、多词 AND/大小写/trim、排序/前缀/稳定顺序、无结果、空 query 隐藏锁定、锁定排序/分组、personal 与 allowlist 边界）、`localNavPrefs.test.ts`（版本化读写、recent 去重/上限/剥离 query+hash+token、pinned 去重/上限/取消、坏 JSON/版本/存储不可用降级、精确路径匹配排除详情/auth/allowlist）、`navSearchUi.test.tsx`（侧栏与面板中英文检索结果一致、受限 admin finance 与普通 RBAC 用户锁定展示/点击无效/空 query 隐藏一致、面板 section 分组与稳定 testid 跨语言、实体分组回归、Pin/Unpin 两侧同步与不导航、recent 记录排除详情/敏感 query、平台快捷键提示）。更新 `tests/e2e/features/navigation/commandPalette.spec.ts` 的导航分组断言为 `command-palette-group-nav-system`（保留原性能调优页面命中覆盖）；既有 `navigation/**`、`reportsNav`、`alertingNav`、`i18n` 测试全部回归通过。
 - **N3 边界**：不改 Go 后端 / `core/`；不做 N4 面包屑与成员门户导航统一，不做 N5 全量验收/官网大改；固定/最近访问仅本浏览器 localStorage（不跨设备同步、不写后端）；折叠 icon rail 未加行内 Pin 按钮（可在展开侧栏/移动 Sheet 或命令面板管理固定）；详情/回调/首用/帮助页按 allowlist 不作为导航搜索行也不记录最近访问。
 
-### 7.7 N4–N5 待办边界（本轮不做）
+### 7.7 N4 已完成：详情页面包屑与成员门户导航统一
 
-- **N4**：面包屑、成员门户与管理员导航统一、跨页信息架构互链；当前不改成员门户导航。
-- **N5**：验收文档/官网文档统一整理与最终 IA 验收；当前只更新 `docs/team/status.md`，不大改官网。
+- **Workspace 统一面包屑**：
+  - 纯映射 `ui/lib/navigation/breadcrumb.ts`：`resolveWorkspaceBreadcrumbs(pathname)` 基于 `NAV_SECTIONS` + `PERSONAL_NAV_SECTION_DEF` 生成 `section（不可点击）> 父导航页（链到自身 URL）> 注册子页（当前不可点击）`；redirect alias 先经 `canonicalNavPathname` 规范化；`/workspace/home` 与未知路由返回 `null`（不渲染错误 crumb）。
+  - 动态/allowlist 详情集中映射（`WORKSPACE_DETAIL_BREADCRUMB_PATTERNS`，覆盖 `NAV_ROUTE_ALLOWLIST` 的 detail/subroute/callback/first-run/help）：provider 详情（`Setup & Routing > Model Providers > Provider details`）、日志详情（`Observability & Alerting > LLM Logs > Log details`）、告警规则/事件（含 `Alerting > Event center > Alert event details` 4 级）、团队详情/成员（`Organization & Access > Teams > Team details > Team members`，成员页中间层链到具体 `/workspace/governance/teams/<id>`）、成员详情、对账批次详情（`Reports > Reconciliation > Reconciliation details`）、路由规则树、RTK 管理及各 tab、MCP OAuth 回调 / 会话授权结果、onboarding、docs。动态参数只显示静态本地化文案，不读取/请求任何详情数据。
+  - 通用组件 `ui/components/appBreadcrumb.tsx` + `WorkspaceBreadcrumb` 挂载在 `ClientLayout` 工作区内容区顶部（含 `hideSidebar` 独立日志详情外壳）；唯一 `<nav aria-label="Breadcrumb">`、`aria-current="page"`、可键盘聚焦链接、干净父级路径（不带 query/hash，保留页面自身 query 逻辑），长链路在窄屏折叠中间段为省略号并截断标签；文案全部来自 `common` 的 `nav.*` / `nav.breadcrumbs.*` 中英文 key，随语言切换。
+  - 去重：移除 provider 详情页旧内联 breadcrumb（由全局组件保留 `providers2-detail-breadcrumb` / `providers2-breadcrumb-list-link` 兼容 testid 与回列表链接）；skills-repo 的详情/编辑内联导航改为普通返回提示，不再出现第二个面包屑 landmark。
+- **成员门户导航注册表（`ui/lib/navigation/memberNav.ts`）**：
+  - 3 个分组：**工作台 / Workspace**（首页、团队邀请、我的团队）、**接入与使用 / Access & usage**（接入指引提前到首位，随后我的密钥、成员申请、用量、日志、模型）、**账户 / Account**（账号设置）；保留全部原 testid `member-shell-nav-{home,invitations,keys,requests,usage,logs,models,settings,setup-guide}` 并新增 `member-shell-nav-teams` 与 `member-shell-nav-section-{workspace,access,account}`。`resolveMemberNavSections` 提供统一文案/双语别名，`resolveActiveMemberNavItemId` 保证唯一 active + `aria-current="page"`。
+  - 成员端搜索/命令面板纯函数：`buildMemberSearchEntries` + 仅 owner/admin 可见的 `buildMemberTeamSearchEntries` + `searchMemberEntries`（trim/大小写/多词 AND/中英文别名/排序）+ `groupMemberSearchEntries`；不含管理员接口与锁定管理员项。
+- **我的团队页 `/member/teams`**：新增 `ui/app/member/teams/layout.tsx` + `page.tsx` + `views/memberTeamsView.tsx`（TanStack 路由树确认生成 `/member/teams` 并作为 `/member/teams/$teamId` 父级，深链保持可用）。
+  - 复用缓存 `useMemberMeQuery().teams`（不新增后端接口/请求）：展示所属团队与本地化角色；`owner`/`admin` 显示 `/member/teams/$teamId` 工作台入口（`member-teams-workspace-<teamID>`）；普通成员不暴露工作台链接，显示「仅所有者/管理员可进入」提示（`member-teams-member-hint-<teamID>`）；空态提供加入团队 `JoinTeamSheet`、查看邀请 `/member/invitations` 与首页链接；401/403/加载失败展示通用错误卡 + 重试，不泄露他人团队/邀请（响应本身仅 member 自己的 `/member/me`）。
+  - 页面完全 member-scoped，不链接 `/workspace`；首页团队卡片与既有退出团队流程保持不变。
+- **成员 Shell 重构（`ui/app/member/views/memberShell.tsx`）**：桌面端 header 分两行——品牌 + 操作区（成员快速导航触发、通知铃铛 `audience=user`、主题、语言、登出/账户菜单）+ 分组导航（桌面可换行分组展示不挤压，窄屏不换行、`overflow-x-auto` 横向滚动且入口 `min-h-10 shrink-0`，所有 testid 仍可点击）；`useIsMobile()` 下邮箱/角色与登出收进账户菜单（触发器 `member-shell-account-menu-trigger`，菜单内保留 `member-shell-email`/`member-shell-role`/`member-shell-signout` 数据与操作），桌面仍直接展示原 testid；桌面 `member-shell-signout` 保持原按钮。
+- **待处理邀请徽标**：成员 Shell 在 `/member/me` 确认登录用户后调用 `useListMemberInvitationsQuery({status:"pending",limit:1,offset:0})`（`skip: !user`，未认证不请求；60s 轻量轮询 + `skipPollingIfUnfocused: true`，复用 RTK 缓存与 accept/decline 失效刷新）；`pending_count > 0` 才在「团队邀请」入口显示 `member-shell-nav-invitations-badge`（本地化 `aria-label`/`title`，>99 显示 `99+`）；接口失败/0/无数据静默隐藏，不阻塞 Shell。
+- **成员端快速导航 `MemberCommandPalette`（`ui/components/memberCommandPalette.tsx`）**：⌘K / Ctrl+K（`detectCommandPaletteShortcut`）与 header 搜索按钮事件 `member-shell-command-palette-open` 打开；复用 `components/ui/command`（自研匹配 `shouldFilter:false`），按成员导航分组展示页面，并对 owner/admin 团队追加「团队工作台」分组直达 `/member/teams/$teamId`；中英文别名检索、空态/键盘导航/页脚提示本地化；testid 全部使用 `member-command-palette-*`（不渲染管理员 `command-palette`），不请求任何管理员接口；普通成员/无团队/无团队管理角色时不会出现团队工作台条目。
+- **成员端面包屑**：`ui/components/memberBreadcrumb.tsx` 复用同一 `AppBreadcrumb` + `nav aria-label="Breadcrumb"`，在 `MemberShell` 内容区顶部渲染 `首页（链 /member/home）> section 分组 > 页面（当前）`；`/member/home` 与未知路径隐藏；`/member/teams/$teamId` 显示 `首页 > 我的团队（链 /member/teams）> 团队工作台`（团队名不额外请求详情，保持静态安全文案）；中英文随语言切换、窄屏同样省略中间段/截断。
+- **角色矩阵与边界**：普通成员可见全部成员能力入口（首页/团队邀请/我的团队只读列表/接入指引/我的密钥/成员申请/用量/日志/模型/设置）但 `/member/teams` 无工作台链接；团队 owner/admin 额外得到 `/member/teams/$teamId` 工作台入口及快速导航团队条目；平台管理员工作区 `/workspace` 仍独立，成员 Shell 不出现任何 `/workspace` 链接/管理员侧栏/管理员命令面板；不改 Go 后端与 `core/`（复用现有 `/api/member/me`、`/api/member/invitations`），未新增迁移/环境变量；不做离开团队等敏感新能力。
+- **测试与 E2E 同步**：新增 `src/__tests__/components/navigation/workspaceBreadcrumb.test.tsx`（首页/导航页/报表子页/告警事件/团队详情与成员/提供商详情/设置子项/allowlist 覆盖/未知路径/语言切换/provider 兼容 testid/窄屏省略/唯一 landmark）与 `src/__tests__/components/memberPortal/memberNavigation.test.tsx`（分组顺序与 testid、唯一定位、成员面包屑、双语搜索与 owner/admin 团队过滤、我的团队列表/空态/错误态、邀请徽标有值/0/失败/未登录 skip、移动端横向滚动与账户菜单、登出、成员快速导航 Ctrl+K/中文别名/团队直达/空态/无团队）；更新 `tests/e2e/core/fixtures/member.fixture.ts`（Ctrl+K 断言管理员面板不出现、等待成员面板打开后关闭）与 `tests/e2e/features/member-portal/member-portal.spec.ts`（新增分组导航、我的团队工作台入口、成员面包屑与快速导航用例）；既有 `memberPortal/**` 与 `navigation/**` 回归通过；`npm run format` / `npm run i18n:check` / `npm run build` 通过。
+
+### 7.8 N5 待办边界（本轮不做）
+
+- **N5**：全量 IA 验收、官网文档统一整理与最终检查；N4 仅小幅记录 `docs/team/status.md` 并保持成员/团队既有官网说明可用，不做官网大改。

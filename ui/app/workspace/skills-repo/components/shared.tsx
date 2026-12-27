@@ -178,26 +178,17 @@ export function SkillHeader({
 			<div className={cn("flex w-full flex-row items-center gap-2 bg-card relative", sticky && "sticky top-0 z-30 py-4")}>
 				<div className="flex h-5 flex-row items-center gap-2 align-middle">
 					{onBack ? (
-						<nav aria-label="Breadcrumb" className="min-w-0">
-							<ol className="text-muted-foreground flex items-center gap-1.5 text-sm">
-								<li>
-									<button
-										type="button"
-										data-testid="skill-back-btn"
-										onClick={onBack}
-										className="hover:text-foreground cursor-pointer transition-colors"
-									>
-										Skills
-									</button>
-								</li>
-								<li aria-hidden="true" className="text-muted-foreground/60">
-									/
-								</li>
-								<li aria-current="page" className="text-foreground truncate font-medium">
-									{name}
-								</li>
-							</ol>
-						</nav>
+						<div className="flex min-w-0 items-center gap-2">
+							<button
+								type="button"
+								data-testid="skill-back-btn"
+								onClick={onBack}
+								className="text-muted-foreground hover:text-foreground shrink-0 cursor-pointer text-sm transition-colors"
+							>
+								← Skills
+							</button>
+							<h2 className="text-foreground truncate text-xl font-semibold">{name}</h2>
+						</div>
 					) : (
 						<h2 className="truncate text-xl font-semibold">{name}</h2>
 					)}

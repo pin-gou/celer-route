@@ -75,6 +75,7 @@ vi.mock("@/lib/store", () => ({
 	useCreateMemberVirtualKeyMutation: () => [mocks.createKey, { isLoading: false }],
 	useRotateMemberVirtualKeyMutation: () => [mocks.rotateKey, { isLoading: false }],
 	useDisableMemberVirtualKeyMutation: () => [mocks.disableKey, { isLoading: false }],
+	useMemberModelsQuery: () => ({ data: { models: [] }, isLoading: false, isError: false, error: undefined, refetch: vi.fn() }),
 	useMemberSetupGuideQuery: () => ({
 		data: {
 			base_url: "http://gateway.local/v1",

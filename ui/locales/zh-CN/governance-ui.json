@@ -440,7 +440,29 @@
 				"requests": "我的申请",
 				"settings": "账号设置",
 				"logs": "日志",
-				"models": "模型"
+				"models": "模型",
+				"label": "成员门户导航",
+				"teams": "我的团队",
+				"pendingInvitations_one": "{{count}} 个待处理邀请",
+				"pendingInvitations_other": "{{count}} 个待处理邀请",
+				"groups": {
+					"workspace": "工作台",
+					"access": "接入与使用",
+					"account": "账户",
+					"teamsWorkspace": "团队工作台"
+				},
+				"descriptions": {
+					"home": "成员门户首页，查看账号与团队概览",
+					"invitations": "发给您的待处理团队邀请",
+					"teams": "查看所属团队与团队工作台入口",
+					"setupGuide": "使用成员密钥将客户端接入网关",
+					"keys": "创建、轮换和停用您的虚拟密钥",
+					"requests": "跟踪加入团队、额度与密钥申请",
+					"usage": "查看您自己的请求、词元与成本用量",
+					"logs": "查看您的虚拟密钥请求日志",
+					"models": "查看您所在团队可用的模型",
+					"settings": "个人资料、密码与账号安全设置"
+				}
 			},
 			"welcome": "欢迎，{{name}}",
 			"signOut": "退出登录",
@@ -479,7 +501,29 @@
 				"success": "您已退出 {{name}}。"
 			},
 			"requests": "我的申请",
-			"manageTeam": "管理团队"
+			"manageTeam": "管理团队",
+			"accountMenu": "账户菜单",
+			"breadcrumbs": {
+				"teamWorkspace": "团队工作台"
+			},
+			"myTeams": {
+				"title": "我的团队",
+				"subtitle": "查看您所属的团队；团队所有者或管理员可进入团队工作台。",
+				"loading": "正在加载您的团队…",
+				"loadFailed": "加载团队失败",
+				"emptyTitle": "暂无团队",
+				"emptyDescription": "您尚未加入任何团队。可以申请加入团队，或等待团队所有者/管理员发送邀请。",
+				"viewInvitations": "查看团队邀请",
+				"managerOnlyHint": "仅团队所有者或管理员可进入团队工作台。"
+			},
+			"quickNav": {
+				"open": "快速导航",
+				"title": "成员快速导航",
+				"description": "搜索成员门户页面与团队工作台",
+				"placeholder": "搜索页面或团队工作台…",
+				"empty": "没有匹配的目标",
+				"hint": "↑↓ 选择 · Enter 打开 · Esc 关闭"
+			}
 		},
 		"keyRequests": {
 			"joinTitle": "申请加入团队",

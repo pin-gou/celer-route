@@ -4,8 +4,8 @@
 // the /member/keys action link, per-team provider access constraints (wildcard,
 // all-denied, blacklist readability), the not-ready template hint, and the
 // empty state while preserving existing setup-guide testids.
-import { render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 
 const mocks = vi.hoisted(() => ({
@@ -95,6 +95,8 @@ vi.mock("react-i18next", () => ({
 import SetupGuideView from "@/app/member/setup-guide/views/setupGuideView";
 
 describe("SetupGuideView — team model visibility and actions", () => {
+	afterEach(cleanup);
+
 	beforeEach(() => {
 		mocks.guide.data.team_access = [
 			{

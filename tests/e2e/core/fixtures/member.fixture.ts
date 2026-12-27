@@ -413,4 +413,11 @@ export async function expectMemberShellWithoutAdminChrome(page: Page): Promise<v
 	await page.keyboard.press("Control+k");
 	await expect(page.getByTestId("command-palette")).toHaveCount(0);
 	await expect(page.getByTestId("command-palette-input")).toHaveCount(0);
+	// N4: the member-scoped quick-navigation palette opens on the same shortcut
+	// (not the admin command palette). Close it again so callers can keep using
+	// the page underneath.
+	const memberPalette = page.getByTestId("member-command-palette");
+	await expect(memberPalette).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(memberPalette).toHaveCount(0);
 }

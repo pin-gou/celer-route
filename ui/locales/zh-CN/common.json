@@ -150,7 +150,29 @@
 		"customPricing": "自定义定价",
 		"pricingOverrides": "定价覆盖",
 		"caching": "缓存设置",
-		"observabilityConfig": "可观测性配置"
+		"observabilityConfig": "可观测性配置",
+		"breadcrumbs": {
+			"providerDetail": "提供商详情",
+			"logDetail": "日志详情",
+			"alertRuleDetail": "告警规则详情",
+			"alertEventDetail": "告警事件详情",
+			"teamDetail": "团队详情",
+			"teamMembers": "团队成员",
+			"memberDetail": "成员详情",
+			"reconciliationDetail": "对账详情",
+			"routingTree": "路由规则树",
+			"rtk": "RTK 管理",
+			"rtkFilters": "过滤器目录",
+			"rtkPreview": "预览",
+			"rtkRawOutput": "原始输出",
+			"rtkTest": "测试",
+			"mcpOAuthCallback": "OAuth 回调",
+			"mcpSessionAuth": "会话授权",
+			"mcpSessionAuthSuccess": "授权成功",
+			"mcpSessionAuthFailed": "授权失败",
+			"onboarding": "首次设置",
+			"docs": "文档"
+		}
 	},
 	"action": {
 		"save": "保存",

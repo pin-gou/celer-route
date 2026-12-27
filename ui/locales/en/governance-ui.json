@@ -440,7 +440,29 @@
 				"requests": "My requests",
 				"settings": "Account settings",
 				"logs": "Logs",
-				"models": "Models"
+				"models": "Models",
+				"label": "Member portal navigation",
+				"teams": "My teams",
+				"pendingInvitations_one": "{{count}} pending invitation",
+				"pendingInvitations_other": "{{count}} pending invitations",
+				"groups": {
+					"workspace": "Workspace",
+					"access": "Access & usage",
+					"account": "Account",
+					"teamsWorkspace": "Team workspaces"
+				},
+				"descriptions": {
+					"home": "Member portal home with account and team overview",
+					"invitations": "Pending team invitations addressed to your email",
+					"teams": "Teams you belong to and team workspace access",
+					"setupGuide": "Connect a client to the gateway with your member key",
+					"keys": "Create, rotate and disable your virtual keys",
+					"requests": "Track join-team, quota and API key requests",
+					"usage": "Your own request, token and cost usage",
+					"logs": "Request logs for your virtual keys",
+					"models": "Models available through your teams",
+					"settings": "Profile, password and account security settings"
+				}
 			},
 			"welcome": "Welcome, {{name}}",
 			"signOut": "Sign out",
@@ -479,7 +501,29 @@
 				"success": "You have left {{name}}."
 			},
 			"requests": "My requests",
-			"manageTeam": "Manage team"
+			"manageTeam": "Manage team",
+			"accountMenu": "Account menu",
+			"breadcrumbs": {
+				"teamWorkspace": "Team workspace"
+			},
+			"myTeams": {
+				"title": "My teams",
+				"subtitle": "Teams you belong to. Owners and admins can open the team workspace.",
+				"loading": "Loading your teams…",
+				"loadFailed": "Failed to load your teams",
+				"emptyTitle": "No teams yet",
+				"emptyDescription": "You are not a member of any team yet. Request to join a team, or wait for an invitation from a team owner or admin.",
+				"viewInvitations": "View invitations",
+				"managerOnlyHint": "Only team owners and admins can open the team workspace."
+			},
+			"quickNav": {
+				"open": "Quick navigation",
+				"title": "Member quick navigation",
+				"description": "Search member portal pages and team workspaces",
+				"placeholder": "Search pages or team workspaces…",
+				"empty": "No matching destination",
+				"hint": "↑↓ navigate · Enter open · Esc close"
+			}
 		},
 		"keyRequests": {
 			"joinTitle": "Request to join a team",

@@ -30,6 +30,50 @@ test.describe("Member portal — unauthenticated redirects", () => {
 });
 
 test.describe("Member portal — signed-in member journey", () => {
+	test("exposes grouped member nav, My Teams workspace entry, breadcrumb, and member quick navigation", async ({
+		browser,
+		baseURL,
+		request,
+	}) => {
+		const member = await provisionMember({ request, role: "owner" });
+		const { context, page } = await openMemberBrowser(browser, baseURL);
+
+		try {
+			await loginMemberViaUI(page, member.email, member.password);
+
+			// Grouped navigation + My Teams list + breadcrumb.
+			await expect(page.getByTestId("member-shell-nav-section-workspace")).toBeVisible();
+			await expect(page.getByTestId("member-shell-nav-section-access")).toBeVisible();
+			await expect(page.getByTestId("member-shell-nav-section-account")).toBeVisible();
+			await page.getByTestId("member-shell-nav-teams").click();
+			await expect(page).toHaveURL(/\/member\/teams$/);
+			await expect(page.getByTestId("member-teams")).toBeVisible();
+			await expect(page.getByTestId("member-breadcrumb")).toBeVisible();
+			const workspaceLink = page.getByTestId(`member-teams-workspace-${member.team.id}`);
+			await expect(workspaceLink).toBeVisible();
+
+			// Member-scoped quick navigation palette (never the admin palette).
+			await page.getByTestId("member-shell-command-palette-trigger").click();
+			await expect(page.getByTestId("member-command-palette")).toBeVisible();
+			await expect(page.getByTestId("command-palette")).toHaveCount(0);
+			await page.getByTestId("member-command-palette-input").fill("Setup guide");
+			await expect(page.getByTestId("member-command-palette-item-nav-setup-guide")).toBeVisible();
+			await page.keyboard.press("Escape");
+			await expect(page.getByTestId("member-command-palette")).toHaveCount(0);
+
+			// Deep-linked team workspace + breadcrumb back to My Teams.
+			await workspaceLink.click();
+			await expect(page).toHaveURL(new RegExp(`/member/teams/${member.team.id}$`));
+			await expect(page.getByTestId(`member-team-workspace-${member.team.id}`)).toBeVisible();
+			await expect(page.getByTestId("member-breadcrumb-current")).toHaveText(/Team workspace|团队工作台/i);
+			await page.getByTestId("member-breadcrumb-link-item:teams").click();
+			await expect(page).toHaveURL(/\/member\/teams$/);
+		} finally {
+			await context.close();
+			await member.cleanup();
+		}
+	});
+
 	test("navigates home → keys → usage → setup-guide → settings, manages a key, and signs out", async ({ browser, baseURL, request }) => {
 		const member = await provisionMember({ request, withSharedConfig: true });
 		const { context, page } = await openMemberBrowser(browser, baseURL);

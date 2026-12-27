@@ -4,6 +4,7 @@ import OnboardingWidget from "@/components/onboardingWidget";
 import ProgressProvider from "@/components/progressBar";
 import Sidebar from "@/components/sidebar";
 import CommandPalette from "@/components/commandPalette";
+import { WorkspaceBreadcrumb } from "@/components/workspaceBreadcrumb";
 import { MobileSidebarTrigger } from "@/components/mobileSidebarTrigger";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { ThemeProvider } from "@/components/themeProvider";
@@ -125,6 +126,7 @@ function AppContent({ children }: { children: React.ReactNode }) {
 				<CookiesProvider>
 					<StoreSyncInitializer />
 					<div className="dark:bg-card custom-scrollbar h-screen w-full overflow-auto bg-white">
+						<WorkspaceBreadcrumb className="px-4 pt-2 md:px-10" />
 						{isLoading ? <FullPageLoader /> : <FullPage config={bifrostConfig}>{children}</FullPage>}
 					</div>
 				</CookiesProvider>
@@ -146,6 +148,7 @@ function AppContent({ children }: { children: React.ReactNode }) {
 						<div className="px-4 md:px-10">
 							<TrialExpiryBanner />
 						</div>
+						<WorkspaceBreadcrumb className="px-4 pt-1 md:px-10" />
 						<main className="custom-scrollbar content-container-inner relative mx-auto flex h-full min-h-0 flex-col overflow-y-hidden p-3 md:p-4">
 							{isLoading ? <FullPageLoader /> : <FullPage config={bifrostConfig}>{children}</FullPage>}
 						</main>

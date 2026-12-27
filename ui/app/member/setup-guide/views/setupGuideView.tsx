@@ -266,7 +266,7 @@ export default function SetupGuideView() {
 							</CardDescription>
 						</CardHeader>
 						<CardContent className="space-y-3">
-							<MemberModelCatalogList models={models} testIdPrefix="member-setup-guide-models" />
+							<MemberModelCatalogList models={models} testIdPrefix="member-setup-guide-model-catalog" />
 							{data.pricing_note ? (
 								<p className="text-muted-foreground text-xs" data-testid="member-setup-guide-pricing-note">
 									{data.pricing_note}

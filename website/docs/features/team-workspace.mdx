@@ -6,8 +6,10 @@ sidebar_position: 5
 
 # 团队 owner 工作台
 
-当成员在某个团队中的 `role_in_team` 为 `owner` 或 `admin` 时，成员门户 `/member/home`
-的团队列表会出现 **管理团队** 入口，进入 `/member/teams/{team_id}` 工作台。
+成员门户导航按「工作台 / 接入与使用 / 账户」分组，「工作台」中的 **我的团队**（`/member/teams`）
+展示当前成员所属团队与本地化角色；当成员在某个团队中的 `role_in_team` 为 `owner` 或 `admin` 时，
+该页与成员门户首页 `/member/home` 的团队列表都会出现 **管理团队** 入口，进入 `/member/teams/{team_id}` 工作台
+（成员端也提供 ⌘K / Ctrl+K 快速导航与面包屑返回 `/member/teams`；普通成员仅能看到只读团队列表与提示）。
 
 工作台全部 API 位于 `/api/member/teams/{team_id}/...`，只接受成员会话
 （`bf_member_session` / Bearer 成员会话令牌）；调用者身份**只**取自会话上下文
