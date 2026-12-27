@@ -1406,6 +1406,10 @@ func (m *MockConfigStore) ListInvitations(ctx context.Context, teamID, status st
 	return nil, 0, nil
 }
 
+func (m *MockConfigStore) ListTeamInvitationsByEmail(ctx context.Context, email, status string, limit, offset int) ([]tables.TableInvitation, int64, int64, error) {
+	return nil, 0, 0, nil
+}
+
 func (m *MockConfigStore) UpdateInvitation(ctx context.Context, inv *tables.TableInvitation) error {
 	return nil
 }

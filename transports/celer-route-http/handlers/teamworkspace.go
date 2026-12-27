@@ -649,6 +649,7 @@ func (h *TeamWorkspaceHandler) createInvitation(ctx *fasthttp.RequestCtx) {
 		After:      map[string]any{"team_id": access.teamID, "invitation_id": inv.ID, "email": inv.Email, "role_in_team": inv.RoleInTeam, "status": inv.Status, "purpose": inv.Purpose},
 	})
 	emailStatus := enqueueInvitationEmailBestEffort(ctx, h.notifications, inv)
+	notifyInvitationReceivedBestEffort(ctx, h.store, inv)
 	invView := attachInvitationEmailStatus(invitationView(inv), inv, emailStatus)
 	SendJSONWithStatus(ctx, map[string]any{
 		"invitation":     invView,
@@ -697,6 +698,7 @@ func (h *TeamWorkspaceHandler) resendInvitation(ctx *fasthttp.RequestCtx) {
 		After:      map[string]any{"team_id": access.teamID, "invitation_id": inv.ID, "role_in_team": inv.RoleInTeam, "status": inv.Status, "purpose": inv.Purpose},
 	})
 	emailStatus := enqueueInvitationEmailBestEffort(ctx, h.notifications, inv)
+	notifyInvitationReceivedBestEffort(ctx, h.store, inv)
 	SendJSON(ctx, map[string]any{
 		"token":          inv.Token,
 		"link":           "/invite/" + inv.Token,

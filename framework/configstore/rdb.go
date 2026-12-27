@@ -7003,6 +7003,65 @@ func (s *RDBConfigStore) ListInvitations(ctx context.Context, teamID, status str
 	return rows, total, nil
 }
 
+// ListTeamInvitationsByEmail returns the team_invite rows addressed to one
+// normalized email (the member invitation inbox). Password-reset rows never
+// match, other users' rows never match, and the token is deliberately not
+// filtered out here — the handler projects a safe view. Status filtering
+// follows the same effective-expired semantics as ListInvitations. The
+// returned pendingCount always counts usable pending rows for the email so
+// the inbox can render a badge regardless of the active status filter.
+func (s *RDBConfigStore) ListTeamInvitationsByEmail(ctx context.Context, email, status string, limit, offset int) ([]tables.TableInvitation, int64, int64, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" {
+		return []tables.TableInvitation{}, 0, 0, nil
+	}
+	now := time.Now().UTC()
+	base := s.DB().WithContext(ctx).Model(&tables.TableInvitation{}).
+		Where("LOWER(email) = ? AND (purpose = ? OR purpose = '')", email, tables.InvitationPurposeTeamInvite)
+
+	var pendingCount int64
+	if err := base.Session(&gorm.Session{}).
+		Where("status = ? AND expires_at > ?", tables.InvitationStatusPending, now).
+		Count(&pendingCount).Error; err != nil {
+		return nil, 0, 0, err
+	}
+
+	q := base.Session(&gorm.Session{})
+	switch status {
+	case "":
+		// No status filter.
+	case tables.InvitationStatusPending:
+		q = q.Where("status = ? AND expires_at > ?", tables.InvitationStatusPending, now)
+	case tables.InvitationStatusExpired:
+		q = q.Where("(status = ? OR (status = ? AND expires_at <= ?))",
+			tables.InvitationStatusExpired, tables.InvitationStatusPending, now)
+	default:
+		q = q.Where("status = ?", status)
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, 0, err
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	var rows []tables.TableInvitation
+	if err := q.Order("created_at DESC").Order("id DESC").Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
+		return nil, 0, 0, err
+	}
+	for i := range rows {
+		rows[i].OriginalStatus = rows[i].Status
+		rows[i].Status = rows[i].EffectiveStatus(now)
+	}
+	return rows, total, pendingCount, nil
+}
+
 // UpdateInvitation writes the row back; the BeforeSave hook re-validates
 // any field the caller changed (notably status transitions on accept /
 // revoke). The token is treated as immutable after creation — handlers

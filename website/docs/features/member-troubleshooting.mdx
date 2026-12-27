@@ -49,6 +49,22 @@ sidebar_position: 7
 
 日志存储不可用时降级为 `{ "available": false }`，不阻塞工作台其它内容；不新增数据库表或后台任务。
 
+## 团队邀请收件箱
+
+- `GET /api/member/invitations`（成员会话）：仅列出发给**当前登录成员邮箱**且 `purpose=team_invite` 的邀请，默认只返回
+  可处理的 pending 邀请（过期 pending 呈现为 `expired` 且不可操作），支持 `status=expired|accepted|declined|revoked|all`
+  与分页；响应只含 `id`/`team_id`/`team_name`/`role_in_team`/`inviter`/`created_at`/`expires_at`/`status`/`actionable`
+  与 `pending_count`/`total`，**绝不返回 token 或完整链接**。
+- `POST /api/member/invitations/{id}/accept` / `decline`（成员会话）：按当前会话 user id/邮箱校验归属；跨邮箱、不存在、
+  跨团队与密码重置行统一 404 折叠；复用的接受事务会更新成员关系/角色、取消 pending `join_team`、执行最后 active owner
+  守卫（409）并通知团队 owner/admin；active 账号接受**不改密码、不撤会话、不强制重新登录**；过期/重复操作返回 410。
+- 前端页面 `/member/invitations`（成员导航入口）：展示团队、角色、邀请人、过期时间与状态；接受/拒绝均需确认；接受成功
+  后可前往 `/member/setup-guide`、`/member/home`（owner/admin 额外可打开 `/member/teams/{team_id}`）完成密钥与指南配置；
+  不强制跳转。团队 owner/admin 创建/重发邀请且邮箱匹配现有 active 账号时，成员通知铃铛会收到 `invitation.received`
+  并跳转到该固定站内路径（不携带 token/query）。
+- **未配置邮件时的兜底**：SMTP 未启用/缺少 `public_base_url` 时事务邮件不发送；已有 active 账号仍能通过站内通知与
+  `/member/invitations` 收件箱接受，全新邮箱则由管理员复制 `/invite/<token>` 链接发送。
+
 ## 有效模型目录与接入指引
 
 - `GET /api/member/models`（成员会话）：按当前成员所在 **active** 团队的共享模板配置与

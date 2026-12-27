@@ -48,6 +48,10 @@ sidebar_position: 5
   成员 `scope_team_id` 密钥中 7 天内过期或已过期项，只展示安全字段；不做强制轮换策略）。
 - **成员**：成员列表、角色下拉调整、移除确认（软删 + 停用该团队作用域 VK）。
 - **邀请**：列表、创建一次性链接（沿用 7 天 TTL 与既有 token 规则）、重发（轮换 token 并续期）、吊销。
+  若被邀请邮箱已是 active 账号，创建/重发会 best-effort 写一条 `invitation.received` 站内通知（链接固定
+  `/member/invitations`，不含 token；同一邀请重发按邀请 id 去重），成员可在成员门户「团队邀请」收件箱直接接受，
+  无需再次输入密码且不会撤销既有会话；新邮箱/disabled/pending 用户仍依赖邮件或手动复制 `/invite/<token>` 链接。
+  邀请列表/创建响应继续展示事务邮件投递状态与手动复制链接兜底。
 - **申请审批**：按状态/类型筛选本团队 `key_requests`，批准/拒绝 `join_team` 与 `add_vk`；
   `extend_quota` 在 UI 标记「仅平台管理员」并在后端拒绝。
 - **模型策略**：按提供商新增/更新/删除 `team_model_policies`，复用既有 VK allowlist 校验与
@@ -96,7 +100,8 @@ sidebar_position: 5
   [告警运营化与团队告警中心](/features/team-alerts)、[站内通知中心](/features/notifications)）；
   团队审计只读已落地（P5b，团队侧不提供导出，CSV 导出仅平台管理员）；
   外部通知通道（SMTP/Slack）默认关闭且仅由平台管理员通过 `config.json` 配置，SMTP 同时可承载
-  邀请/密码重置事务邮件（团队工作台邀请列表展示投递状态，未配置或失败时可复制链接）；团队不可配置
+  邀请/密码重置事务邮件（团队工作台邀请列表展示投递状态，未配置或失败时可复制链接；已有 active 账号的邀请还会写入
+  成员站内收件箱 `/member/invitations`，成员接受无需重输密码）；团队不可配置
   外部通道或凭据，也不可创建/修改/启停/删除告警规则（告警规则与 webhook 通道仍仅平台管理员维护）；
   外部供应商 usage API 自动拉取/定时对账与团队对账 apply 不在团队能力内。
   不做强制密钥轮换策略 / API key scope / IP allowlist；不做 OIDC/SSO/SAML/LDAP、member 2FA 与多节点共享登录限流。

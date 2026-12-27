@@ -23,9 +23,9 @@ celer-route 提供默认开启的**站内通知**能力：事件发生时在业�
 | `audience` | `user`（成员通知）或 `admin`（管理员通知），默认 `user` |
 | `user_id` | 成员收件人 user id；`audience=admin` 时为空（当前单 admin 模型） |
 | `team_id` | 团队作用域归属（可空） |
-| `kind` | 事件类型，如 `key_request.approved`、`invitation.accepted`、`team.role_changed`、`quota.updated`、`virtual_key.expiring` |
+| `kind` | 事件类型，如 `key_request.approved`、`invitation.received`、`invitation.accepted`、`invitation.declined`、`team.role_changed`、`quota.updated`、`virtual_key.expiring` |
 | `title` / `body` | 固定模板生成的标题与正文；**禁止包含密钥、令牌、密码或请求 payload** |
-| `link` | 仅允许固定站内相对路径（如 `/member/requests`、`/member/keys`、`/member/teams/{id}`、`/workspace/...`） |
+| `link` | 仅允许固定站内相对路径（如 `/member/requests`、`/member/invitations`、`/member/keys`、`/member/teams/{id}`、`/workspace/...`） |
 | `target_id` | 可选去重句柄（如到期提醒的 virtual key id），不向用户展示敏感信息 |
 | `read_at` | `NULL` 为未读；单条/全部已读写入 UTC 时间 |
 | `created_at` | UTC 创建时间 |
@@ -69,15 +69,17 @@ celer-route 提供默认开启的**站内通知**能力：事件发生时在业�
 | 成员提交 `extend_quota` | 本团队 active `owner`/`admin` + 管理员 `audience=admin` | 额度跨团队，仍由平台管理员审批 |
 | 审批通过/拒绝（管理员与团队工作台两条路径） | 申请成员 | 链接 `/member/requests`；`extend_quota` 批准并实际落额时额外写 `quota.updated` |
 | 成员撤回申请 | 本团队 active `owner`/`admin` | 可选提示，不影响撤回 |
+| 邀请创建/重发（`team_invite`） | 被邀请邮箱匹配的现有 **active** 成员 | `kind=invitation.received`；link 固定 `/member/invitations`；不含 token；团队名/角色脱敏；新邮箱/disabled/pending/密码重置不写；同一邀请 resend 按 `target_id=邀请 id` 去重 |
 | 邀请接受 | 本团队 active `owner`/`admin`（排除接受者本人） | `kind=invitation.accepted` |
-| 邀请拒绝 | 创建者/团队 `owner`/`admin`；管理员创建的邀请通知 `audience=admin` | 不可定位时跳过 |
+| 邀请拒绝 | 创建者/团队 `owner`/`admin`；管理员创建的邀请通知 `audience=admin` | `kind=invitation.declined`；不可定位时跳过 |
 | 团队成员角色变更/移除 | 被操作用户（仅当用户仍存在） | 链接 `/member/home` |
 | 成员自助退出团队 | 本团队 active `owner`/`admin` | 链接团队工作台 |
 | 团队内成员额度 upsert / delete | 目标成员 | 链接 `/member/usage` |
 | 告警触发/测试告警事件 | 管理员 `audience=admin`；团队作用域触发另通知本团队 active owner/admin | 仅站内写库，不替代既有告警 webhook；静默有效期内不写告警通知 |
 | 虚拟密钥到期提醒（每日任务） | 归属成员或团队 active `owner`/`admin` | 见下文 |
 
-创建邀请时无法通知未注册用户，因此创建邀请本身不写通知。
+新邮箱（尚无账号）无法接收站内通知，仍靠事务邮件或手动复制的 `/invite/<token>` 链接；只有邮箱匹配现有 active 用户时，
+创建/重发邀请才会写 `invitation.received`，被邀请人可在 `/member/invitations` 收件箱直接接受/拒绝（无需重输密码）。
 
 ## 密钥到期提醒后台任务
 
@@ -97,8 +99,8 @@ sidekiq 任务 `virtual_key_expiry_reminder` 随服务注册，24 小时 ticker 
 - **无凭据/无 payload**：事件调用方只使用固定模板与安全枚举（角色、请求类型等），不拼接
   `purpose`、`decision_note`、VK 明文、provider key、密码、令牌或请求内容；helper 另做
   敏感赋值/前缀/关键词脱敏与长度截断作为防御兜底。
-- **link 白名单**：仅允许以 `/` 开头的固定站内路径，拒绝协议相对 `//`、`http://`、`https://`、
-  `javascript:`、`data:`、`vbscript:`、query/fragment、反斜杠、空白/控制字符；非法链接直接丢弃，
+- **link 白名单**：仅允许以 `/` 开头的固定站内路径（含成员邀请收件箱 `/member/invitations`），拒绝协议相对 `//`、
+  `http://`、`https://`、`javascript:`、`data:`、`vbscript:`、query/fragment、反斜杠、空白/控制字符；非法链接直接丢弃，
   不写入数据库。前端还有同源白名单二次校验，只使用站内路由跳转。
 - **前端铃铛**：成员端在门户页头、管理员端在侧栏底部（不新增主导航项）。未读数每 30 秒轮询，
   页面失焦/隐藏时暂停（`skipPollingIfUnfocused`）；登出后组件卸载或缓存重置不再请求。支持

@@ -88,10 +88,10 @@ func (h *InvitationHandler) RegisterRoutes(r *router.Router, adminMW ...schemas.
 	r.PUT("/api/governance/teams/{team_id}/members/{user_id}", lib.ChainMiddlewares(h.updateTeamMemberRole, adminMW...))
 	r.DELETE("/api/governance/teams/{team_id}/members/{user_id}", lib.ChainMiddlewares(h.removeTeamMember, adminMW...))
 
-	// Public token endpoints: accept is already whitelisted in
-	// MemberAuthMiddleware.memberUnauthPrefixes (see member_auth.go) so
-	// the member cookie is NOT required to accept an invitation. We
-	// still mount it explicitly here without any auth middleware.
+	// Public token endpoints are mounted explicitly here without any auth
+	// middleware: the token is the proof of authorization. Member inbox
+	// routes (/api/member/invitations*) live in RegisterMemberRoutes and are
+	// always gated by MemberAuthMiddleware.
 	r.GET("/api/invitations/{token}", h.getInvitationByToken)
 	r.POST("/api/invitations/{token}/accept", h.acceptInvitation)
 	r.POST("/api/invitations/{token}/decline", h.declineInvitation)
@@ -163,6 +163,7 @@ func (h *InvitationHandler) createInvitation(ctx *fasthttp.RequestCtx) {
 		After:      map[string]any{"team_id": teamID, "invitation_id": inv.ID, "email": inv.Email, "role_in_team": inv.RoleInTeam, "status": inv.Status, "purpose": inv.Purpose},
 	})
 	emailStatus := enqueueInvitationEmailBestEffort(ctx, h.notifications, inv)
+	notifyInvitationReceivedBestEffort(ctx, h.store, inv)
 	invView := attachInvitationEmailStatus(invitationView(inv), inv, emailStatus)
 	SendJSONWithStatus(ctx, map[string]any{
 		"invitation":     invView,
@@ -298,6 +299,7 @@ func (h *InvitationHandler) resendInvitation(ctx *fasthttp.RequestCtx) {
 		After:      map[string]any{"team_id": teamID, "invitation_id": inv.ID, "role_in_team": inv.RoleInTeam, "status": inv.Status, "purpose": inv.Purpose},
 	})
 	emailStatus := enqueueInvitationEmailBestEffort(ctx, h.notifications, inv)
+	notifyInvitationReceivedBestEffort(ctx, h.store, inv)
 	SendJSON(ctx, map[string]any{
 		"token":          inv.Token,
 		"link":           "/invite/" + inv.Token,

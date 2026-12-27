@@ -739,6 +739,11 @@ func TestMemberAuthMiddlewareNewMemberRoutesRequireMemberSession(t *testing.T) {
 		{fasthttp.MethodGet, "/api/member/teams"},
 		{fasthttp.MethodDelete, "/api/member/teams/team-1"},
 		{fasthttp.MethodPost, "/api/member/key-requests/kr-1/cancel"},
+		// Member invitation inbox endpoints must stay authenticated: the old
+		// "/api/member/invitations/" unauth prefix bypass was removed.
+		{fasthttp.MethodGet, "/api/member/invitations"},
+		{fasthttp.MethodPost, "/api/member/invitations/inv-1/accept"},
+		{fasthttp.MethodPost, "/api/member/invitations/inv-1/decline"},
 	}
 	for _, rt := range routes {
 		// Anonymous → 401.

@@ -222,6 +222,7 @@ func TestNotificationsHandlerMemberAdminIsolationAndReadState(t *testing.T) {
 func TestNotificationLinkValidationAndSecretScrubbing(t *testing.T) {
 	safe := []string{
 		"/member/requests",
+		"/member/invitations",
 		"/member/teams/team-a",
 		"/member/keys",
 		"/member/usage",

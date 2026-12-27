@@ -666,6 +666,13 @@ type ConfigStore interface {
 	GetInvitationByToken(ctx context.Context, token string) (*tables.TableInvitation, error)
 	GetInvitationByID(ctx context.Context, id string) (*tables.TableInvitation, error)
 	ListInvitations(ctx context.Context, teamID, status string, limit, offset int) ([]tables.TableInvitation, int64, error)
+	// ListTeamInvitationsByEmail returns team_invite invitations addressed to
+	// one normalized email address (the member inbox). Password-reset rows are
+	// excluded even when the email matches. status uses the same effective
+	// semantics as ListInvitations ("", pending, expired, accepted, declined,
+	// revoked). It returns (rows, filteredTotal, pendingCount, error) where
+	// pendingCount counts usable pending rows regardless of the status filter.
+	ListTeamInvitationsByEmail(ctx context.Context, email, status string, limit, offset int) ([]tables.TableInvitation, int64, int64, error)
 	UpdateInvitation(ctx context.Context, inv *tables.TableInvitation) error
 	// AcceptInvitationTx applies one TEAM invitation acceptance atomically:
 	// resolve-or-create the user, upsert the team_members row, cancel any

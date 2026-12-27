@@ -30,6 +30,7 @@ func TestAuditActionCoverageChecklist(t *testing.T) {
 		{"membervirtualkeys.go", []string{"member_vk.rotate", "member_vk.disable"}},
 		{"memberselftest.go", []string{"virtual_key.self_test_token_issue", "virtual_key.self_test", "virtual_key.self_test_fail"}},
 		{"invitations.go", []string{"invitation.create", "invitation.resend", "invitation.revoke", "invitation.accept", "invitation.decline", "team_member.role_change", "team_member.remove"}},
+		{"memberinvitations.go", []string{"invitation.accept", "invitation.decline"}},
 		{"passwordresets.go", []string{"user.password_reset_accept", "user.password_reset_decline"}},
 		{"keyrequests.go", []string{"key_request.approve", "key_request.reject"}},
 		{"usermanagement.go", []string{"user.role_change", "user.status_change", "user.disable", "user.disable_vks", "user.reset_password_token", "user.delete"}},

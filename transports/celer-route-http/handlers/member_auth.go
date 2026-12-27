@@ -79,13 +79,13 @@ var memberUnauthPaths = map[string]struct{}{
 	"/api/member/auth-status": {},
 }
 
-// memberUnauthPrefixes matches the open invitation/accept surface
-// (Phase 2 will own this; keeping the prefix list here so it lands as soon
-// as the first invite-accept route is added without a middleware rewrite).
-var memberUnauthPrefixes = []string{
-	"/api/member/invitations/",
-}
-
+// There is deliberately NO unauthenticated /api/member/invitations prefix
+// bypass: the public invitation flow lives at /api/invitations/{token} and
+// /api/password-resets/{token} (mounted without auth middleware), while every
+// /api/member/invitations* endpoint (including /{id}/accept and /{id}/decline)
+// requires a valid member session. Earlier iterations reserved a trailing-
+// slash prefix here for a future public route; keeping it would have let new
+// member invitation routes skip authentication entirely.
 func (m *MemberAuthMiddleware) middleware() schemas.BifrostHTTPMiddleware {
 	return func(next fasthttp.RequestHandler) fasthttp.RequestHandler {
 		return func(ctx *fasthttp.RequestCtx) {
@@ -95,12 +95,6 @@ func (m *MemberAuthMiddleware) middleware() schemas.BifrostHTTPMiddleware {
 			if _, ok := memberUnauthPaths[path]; ok {
 				next(ctx)
 				return
-			}
-			for _, prefix := range memberUnauthPrefixes {
-				if strings.HasPrefix(path, prefix) {
-					next(ctx)
-					return
-				}
 			}
 
 			token := extractMemberToken(ctx)

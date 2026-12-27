@@ -34,6 +34,7 @@ const (
 	notificationKindKeyRequestApproved    = "key_request.approved"
 	notificationKindKeyRequestRejected    = "key_request.rejected"
 	notificationKindKeyRequestCancelled   = "key_request.cancelled"
+	notificationKindInvitationReceived    = "invitation.received"
 	notificationKindInvitationAccepted    = "invitation.accepted"
 	notificationKindInvitationDeclined    = "invitation.declined"
 	notificationKindTeamRoleChanged       = "team.role_changed"
@@ -44,6 +45,7 @@ const (
 	notificationKindVirtualKeyExpiring    = "virtual_key.expiring"
 	notificationKindAlertTriggered        = "alert.triggered"
 	defaultAdminNotificationsWorkspaceURL = "/workspace/governance/teams"
+	memberInvitationInboxLink             = "/member/invitations"
 )
 
 var (
@@ -150,6 +152,42 @@ func notificationStringPtrOrNil(s string) *string {
 	}
 	cp := s
 	return &cp
+}
+
+// sanitizeNotificationLabel strips control characters/CRLF, collapses
+// whitespace, scrubs secret-looking words and truncates a user-controlled
+// label (team name, display name) before it is embedded in a notification
+// template. Returns "" when the value cannot be shown safely.
+func sanitizeNotificationLabel(raw string, max int) string {
+	if max <= 0 {
+		max = 120
+	}
+	var b strings.Builder
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			b.WriteRune(' ')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	cleaned := strings.Join(strings.Fields(b.String()), " ")
+	if cleaned == "" {
+		return ""
+	}
+	cleaned = scrubNotificationText(cleaned, max)
+	if cleaned == "[redacted]" {
+		return ""
+	}
+	return cleaned
+}
+
+func sanitizeInvitationRoleLabel(role string) string {
+	switch strings.TrimSpace(role) {
+	case tables.TeamMemberRoleOwner, tables.TeamMemberRoleAdmin, tables.TeamMemberRoleMember:
+		return strings.TrimSpace(role)
+	default:
+		return tables.TeamMemberRoleMember
+	}
 }
 
 // buildNotificationRow normalizes one event into a persistable table row.
@@ -483,6 +521,72 @@ func notifyJoinRequestAutoCancelledBestEffort(ctx context.Context, store configs
 		"Join request closed",
 		"A pending join request was closed because the invitation was accepted.",
 		teamWorkspaceNotificationLink(req.TeamID), req.ID)
+}
+
+// notifyInvitationReceivedBestEffort writes one in-app inbox notification for
+// an existing ACTIVE user whose normalized email matches a newly created or
+// resent team_invite. New addresses, disabled/pending accounts and
+// password_reset rows never receive an in-app invitation notification. The
+// notification never carries the invitation token or any link beyond the
+// fixed member inbox path; resend dedupes on (kind, user, target_id=invite id)
+// so repeated resends of the same invitation row do not spam the inbox.
+func notifyInvitationReceivedBestEffort(ctx context.Context, store configstore.ConfigStore, inv *tables.TableInvitation) {
+	if store == nil || inv == nil || inv.EffectivePurpose() != tables.InvitationPurposeTeamInvite {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			if logger != nil {
+				logger.Warn("notifications: failed to persist %s notification: %v", notificationKindInvitationReceived, r)
+			}
+		}
+	}()
+	email := strings.ToLower(strings.TrimSpace(inv.Email))
+	if email == "" || strings.TrimSpace(inv.ID) == "" {
+		return
+	}
+	user, err := store.GetUserByEmail(ctx, email)
+	if err != nil {
+		if logger != nil {
+			logger.Warn("notifications: failed to resolve invitee %s: %v", email, err)
+		}
+		return
+	}
+	if user == nil || user.Status != tables.UserStatusActive || strings.TrimSpace(user.ID) == "" {
+		return
+	}
+	exists, err := store.NotificationTargetExists(ctx, notificationKindInvitationReceived, tables.NotificationAudienceUser, user.ID, inv.ID)
+	if err != nil {
+		if logger != nil {
+			logger.Warn("notifications: dedupe check for %s failed: %v", notificationKindInvitationReceived, err)
+		}
+		return
+	}
+	if exists {
+		return
+	}
+	teamName := ""
+	teamID := strings.TrimSpace(inv.TeamID)
+	if teamID != "" {
+		if team, terr := store.GetTeam(ctx, teamID); terr == nil && team != nil {
+			teamName = sanitizeNotificationLabel(team.Name, 120)
+		}
+	}
+	role := sanitizeInvitationRoleLabel(inv.RoleInTeam)
+	body := fmt.Sprintf("You were invited to join a team as %s. Open your invitations to accept or decline.", role)
+	if teamName != "" {
+		body = fmt.Sprintf("You were invited to join the team \"%s\" as %s. Open your invitations to accept or decline.", teamName, role)
+	}
+	persistNotificationBestEffort(ctx, store, notificationEvent{
+		Audience: tables.NotificationAudienceUser,
+		UserID:   user.ID,
+		TeamID:   teamID,
+		Kind:     notificationKindInvitationReceived,
+		Title:    "Team invitation received",
+		Body:     body,
+		Link:     memberInvitationInboxLink,
+		TargetID: inv.ID,
+	})
 }
 
 func notifyInvitationAcceptedBestEffort(ctx context.Context, store configstore.ConfigStore, teamID, invitationID, acceptedUserID string) {

@@ -2751,6 +2751,10 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 		invitationHandler := handlers.NewInvitationHandler(s.Config.ConfigStore, memberGovernanceManager)
 		invitationHandler.SetNotificationService(extNotifyService)
 		invitationHandler.RegisterRoutes(s.Router, middlewares...)
+		// Member invitation inbox (J4): authenticated member sees team
+		// invitations for their own email and can accept/decline without a
+		// password (reuses the shared AcceptTeamInvitation service).
+		invitationHandler.RegisterMemberRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
 
 		// Public password-reset token surface (/api/password-resets/{token}),
 		// disjoint from team invitations via the invitations.purpose column.
