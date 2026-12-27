@@ -156,7 +156,7 @@ celer-route 在既有签名 webhook 之外，提供**默认关闭**的外部通�
 | `POST /api/notifications/channels/test` | body `{"channel":"smtp"\|"slack"}`：真实执行一次测试投递。未启用/未配置返回 `disabled` / `not_configured`（绝不假成功）；真实结果 `sent` / `failed` + 脱敏错误；写审计（不含凭据），并记录 `event_type=test` 的投递行 |
 | `GET /api/notifications/deliveries` | 分页投递历史，支持 `channel`、`status`、`event_type`（如 `invitation.team_invite` / `invitation.password_reset` / `invitation.reminder` / `test` / 告警事件）、`event_id`、`limit`、`offset` 过滤；返回 `transactional` 标记以便区分事件家族；不返回渲染正文与凭据 |
 
-管理端 UI 位于 **设置 → 通知通道**（`/workspace/config/notifications`）：展示两个通道的默认关闭
+管理端 UI 位于 **系统设置 → 通知通道**（`/workspace/config/notifications`）：展示两个通道的默认关闭
 提示、状态/凭据来源/最近投递、**事务邮件状态卡**（configured/disabled/not_configured、base URL
 配置要求与主机，不显示凭据/路径）、测试发送按钮与真实结果、投递历史列表/事件类型过滤/分页/
 脱敏错误；不显示明文凭据，也不提供表单改密（仅 `config.json`）。告警事件详情页的投递区会显示

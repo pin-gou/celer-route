@@ -6,8 +6,9 @@ sidebar_position: 7
 
 # 成员排障、模型接入与密钥自测
 
-成员门户在 `/member/*` 下提供自助排障与接入体验：**我的日志**、**可用模型** 与 **密钥自测**；
+成员门户导航按「工作台 / 接入与使用 / 账户」分组，在 `/member/*` 下提供自助排障与接入体验：**我的日志**、**可用模型** 与 **密钥自测**；
 团队 owner/admin 在 `/member/teams/{team_id}` 工作台新增 **日志** Tab（安全日志元数据 + 团队健康概览）。
+导航分组、成员快速导航（⌘K / Ctrl+K）、面包屑与移动端行为见 [导航、搜索与信息架构](./navigation)。
 
 > **安全边界**：本组接口只返回安全元数据。**绝不返回** prompt/response payload（`input_history`、
 > `output_message`、`raw_request`/`raw_response`、tools、图片/音频等）、provider key 元数据

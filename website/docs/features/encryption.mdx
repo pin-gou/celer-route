@@ -7,7 +7,7 @@ sidebar_position: 5
 # 静态加密与 re-encrypt
 
 celer-route 会对 config store 中的敏感列（提供商密钥、虚拟密钥、会话、OAuth 令牌等）
-做 AES-256-GCM 静态加密。加密姿态由部署期配置决定，管理界面「设置 → 安全 → 存储加密」
+做 AES-256-GCM 静态加密。加密姿态由部署期配置决定，管理界面「系统设置 → 安全 → 存储加密」
 只读展示当前状态、是否配置自定义 salt、残留明文行数与下一步命令。
 
 ## 默认行为与启动守卫
@@ -84,7 +84,7 @@ celer-route-admin admin re-encrypt --confirm   # 在离线/受控窗口执行迁
 
 ## 管理界面与只读姿态 API
 
-- 安全设置页「存储加密」卡片展示：已启用（加密）/ 已启用但保留明文 opt-in / 明文模式 /
+- 「系统设置 → 安全」页的「存储加密」卡片展示：已启用（加密）/ 已启用但保留明文 opt-in / 明文模式 /
   配置异常 / 未知；是否配置自定义 salt；残留明文行数与分表计数；以及上述 CLI 命令与本文档链接。
 - 这些字段属于部署期 `config.json` / CLI 选项，**不能在该页编辑**，也不参与保存 dirty 检查。
 - `GET /api/config` additive 返回只读 `storage_encryption` 对象：

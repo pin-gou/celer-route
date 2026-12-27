@@ -83,6 +83,28 @@ test.describe("Sidebar navigation", () => {
     }
   });
 
+  test("renders one navigable link per URL and keeps a single active row after expanding all", async ({ page }) => {
+    await page.goto("/workspace/reports/cost");
+    await waitForNetworkIdle(page);
+
+    await page.getByTestId("sidebar-toggle-all-sections").click();
+
+    const urls = await page.locator("a[data-nav-url]").evaluateAll((links) =>
+      links.map((link) => link.getAttribute("data-nav-url") ?? ""),
+    );
+    expect(urls.length).toBeGreaterThan(40);
+    expect(new Set(urls).size, "each canonical nav URL should render as one navigable link").toBe(urls.length);
+
+    const active = page.locator('[data-nav-active="true"]');
+    await expect(active).toHaveCount(1);
+    await expect(active).toHaveAttribute("data-nav-url", "/workspace/reports/cost");
+
+    // Collapsible parents sharing their landing URL with a child remain
+    // non-clickable grouping labels (the child carries the unique link).
+    await expect(page.locator('a[data-nav-url="/workspace/alerting"]')).toHaveCount(1);
+    await expect(page.locator('a[data-nav-url="/workspace/mcp-registry"]')).toHaveCount(1);
+  });
+
   test("bands the settings sub-items under labelled headings", async ({ page }) => {
     // Navigating to a System Settings child auto-expands that parent by default;
     // nested items are not force-expanded on an unrelated route anymore.
@@ -136,6 +158,14 @@ test.describe("Sidebar navigation", () => {
     await page.reload();
     await waitForNetworkIdle(page);
     await expect(page.locator('button[data-nav-url="/workspace/reports"]')).toHaveAttribute("aria-expanded", "false");
+
+    // Persisted state is versioned and keyed by stable nav ids, not URLs.
+    const stored = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("celer-route.sidebar.expanded.v3") ?? "null"),
+    );
+    expect(stored?.version).toBe(3);
+    expect(stored?.manualExpanded ?? []).not.toContain("/workspace/reports");
+    expect(stored?.manualCollapsed ?? []).toContain("reports");
   });
 
   test("renders non-clickable section headings and navigates from expandable labels", async ({ page }) => {
@@ -151,5 +181,47 @@ test.describe("Sidebar navigation", () => {
     // the trailing chevron toggles the sub-tree.
     await page.locator('a[data-nav-section-link][data-nav-url="/workspace/custom-pricing"]').click();
     await expect(page).toHaveURL(/\/workspace\/custom-pricing$/);
+  });
+});
+
+test.describe("Sidebar navigation — mobile sheet", () => {
+  test.use({ viewport: { width: 375, height: 812 } });
+
+  test("opens the Sheet with the active path forced expanded and closes after navigation", async ({ page }) => {
+    await page.goto("/workspace/reports/cost");
+    await waitForNetworkIdle(page);
+
+    // Persist a manual collapse of the active parent; the mobile Sheet must
+    // still force the current path open so the active page is reachable.
+    await page.evaluate(() => {
+      localStorage.setItem(
+        "celer-route.sidebar.expanded.v3",
+        JSON.stringify({
+          version: 3,
+          expanded: [],
+          manualExpanded: [],
+          manualCollapsed: ["reports"],
+          autoExpanded: [],
+        }),
+      );
+    });
+    await page.reload();
+    await waitForNetworkIdle(page);
+
+    const trigger = page.getByTestId("mobile-sidebar-trigger");
+    await expect(trigger).toBeVisible();
+    await expect(trigger).toHaveAttribute("aria-label", /open navigation menu|打开导航菜单/i);
+    await trigger.click();
+
+    const sheet = page.locator('[data-mobile="true"]');
+    await expect(sheet).toBeVisible();
+    await expect(sheet).toHaveAttribute("aria-label", /navigation|主导航/i);
+    await expect(sheet.locator('button[data-nav-url="/workspace/reports"]')).toHaveAttribute("aria-expanded", "true");
+    await expect(sheet.locator('a[data-nav-url="/workspace/reports/cost"]')).toBeVisible();
+    await expect(sheet.locator('[data-nav-active="true"]')).toHaveCount(1);
+
+    await sheet.locator('a[data-nav-url="/workspace/dashboard"]').click();
+    await expect(page).toHaveURL(/\/workspace\/dashboard$/);
+    await expect(page.locator('[data-mobile="true"]')).toBeHidden();
   });
 });

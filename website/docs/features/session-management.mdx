@@ -58,7 +58,7 @@ P5a 为管理员提供会话列表与强制撤销能力，并在 `/workspace/ses
 
 ## 前端
 
-- `/workspace/sessions`（任何已认证管理员可见）：身份/角色卡片、修改密码、
+- 通过侧栏页脚账户菜单的「安全与会话」进入 `/workspace/sessions`（任何已认证管理员可见）：身份/角色卡片、修改密码、
   2FA 设置（仅 `admin_users`）、活跃会话表格（当前会话标记、过期标记、按类型
   过滤、单条撤销、撤销其他会话）。撤销当前会话会跳转回 `/login`。
 - 所有交互元素带 `data-testid`（如 `admin-sessions-card`、`admin-sessions-table`、

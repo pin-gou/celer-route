@@ -1,0 +1,165 @@
+---
+title: "导航、搜索与信息架构"
+description: "管理端工作区与成员门户的分组导航、默认仅展开当前路径、⌘K/Ctrl K 命令面板、中英文别名搜索、本地固定与最近访问、面包屑、移动端与可访问性，以及新增页面的导航登记方式"
+sidebar_position: 9
+---
+
+# 导航、搜索与信息架构
+
+celer-route 的管理端（`/workspace/*`）与成员门户（`/member/*`）各自使用一份**单一导航注册表**。
+侧边栏、成员门户页头导航、搜索、命令面板、面包屑与路由盘点都从同一份注册表派生，
+因此不会出现「页面已上线但导航里找不到」「同一 URL 出现两个入口」「中英文搜索各说各话」的情况。
+
+## 分组信息架构
+
+### 管理端工作区（`/workspace/*`）
+
+侧栏按 6 个分组展示，分组标题本身不可点击：
+
+| 分组（section id） | 标题 | 包含页面 |
+|---|---|---|
+| `workspace` | 工作台 | 概览 `/workspace/home` |
+| `routing` | 接入与路由 | 模型提供商、模型目录、接入 AI 客户端、路由规则、复杂度路由、模型限额、自定义定价（子项：定价覆盖） |
+| `observability` | 可观测性与告警 | 仪表板、LLM 日志、时间线、MCP 日志、连接器、报表（成本分配、缓存节省、预算预测、闲置密钥、对账、标准价、网关损益 7 个子项）、告警（告警规则、事件中心） |
+| `extensions` | 扩展 | 插件、MCP 网关（MCP 目录、MCP 库、认证会话、OAuth 授权、MCP 设置）、Webhooks、提示词仓库、技能仓库 |
+| `organization` | 组织与访问 | 虚拟密钥 `/workspace/config/api-keys`、成员、团队、成员申请、审计日志、管理员账号 |
+| `system` | 系统设置 | 系统设置 `/workspace/config`（访问与安全：安全、通知通道；运行时：日志设置、性能调优、缓存设置、可观测性配置、功能开关；客户端：客户端设置、兼容性） |
+
+- **页脚与个人/帮助区**：导航列表底部是通知铃铛、主题切换、语言切换、帮助与关于（文档、GitHub、版本与构建时间）、账户菜单与退出登录。
+  「安全与会话」`/workspace/sessions` 的唯一主入口在账户菜单（稳定导航 id `account-security`），深链仍可直达。
+- **唯一入口与去重**：`/workspace/config/api-keys`（虚拟密钥）是唯一主入口；`/workspace/config/mcp-gateway` 与
+  `/workspace/mcp-settings`、`/workspace/config/pricing-config` 与 `/workspace/custom-pricing` 等同一视图只保留一个规范入口。
+- **权限与可见性**：导航项按 RBAC 资源域、管理员角色权限（`admin_access.permissions`）与运行时条件（如数据库是否连接）
+  声明式过滤。数据库相关页面在不可用时仍保留条目但禁用，避免页面“消失”。前端隐藏或不显示无权限入口只是体验优化，
+  **后端 RBAC 始终是唯一权威**（见 [多管理员账号与 RBAC](./admin-accounts-rbac)）。
+
+### 成员门户（`/member/*`）
+
+成员门户使用独立的页头导航（无管理端侧栏、无管理端命令面板），按 3 个分组展示：
+
+| 分组（section id） | 标题 | 包含页面 |
+|---|---|---|
+| `workspace` | 工作台 | 首页、团队邀请、我的团队（`/member/teams`） |
+| `access` | 接入与使用 | 接入指引、我的密钥、成员申请、用量、日志、模型 |
+| `account` | 账户 | 账号设置 |
+
+- **我的团队与工作台入口**：`/member/teams` 展示当前成员所属团队与本地化角色；团队 `owner`/`admin` 会看到进入
+  `/member/teams/{team_id}` 工作台的入口，普通成员只看到只读列表与提示，不会暴露工作台链接（详见
+  [团队 owner 工作台](./team-workspace)）。
+- **待处理邀请徽标**：「团队邀请」入口在存在待处理邀请时显示数量徽标（超过 99 显示 `99+`），接口失败、为 0 或未登录时静默隐藏，
+  不影响页面其他操作；邀请收件箱见 [团队邀请与密码重置](./invitation-password-reset)。
+- **成员端快速导航**：页头搜索按钮或 `⌘K` / `Ctrl+K` 打开成员专用快速导航面板，搜索成员分组页面，并为 `owner`/`admin`
+  追加「团队工作台」直达条目；不会调用管理端接口，也不会渲染管理端命令面板。
+- **隔离**：成员门户不出现任何 `/workspace` 链接或管理端 Chrome，角色与导航入口由成员会话决定。
+
+## 默认展开、折叠与持久化
+
+- **首次打开 / 无本地状态**：侧栏**只展开当前激活路径**所属父项（父项自身 landing route 或任一子项命中当前路由），其余父项保持折叠；
+  当前路由不属于任何可折叠父项时全部折叠。
+- **手动意图优先**：用户手动展开/折叠某个父项、或使用“全部展开/全部折叠”后，该意图在路由变化与搜索变化时保留；
+  自动展开项仅在属于当前激活路径或搜索命中时打开，离开后自动收拢。
+- **稳定 nav id**：展开状态只存稳定导航项 id（与标题、语言、URL 别名无关），切换中英文不丢失状态。
+- **存储 v3 与本浏览器范围**：展开状态写入 `localStorage` 的 `celer-route.sidebar.expanded.v3`：
+  `{ "version": 3, "expanded": [...], "manualExpanded": [...], "manualCollapsed": [...], "autoExpanded": [...] }`。
+  仅保存在当前浏览器，不写后端、不跨设备同步；清除该键即可恢复默认“仅当前路径展开”。
+- **旧版迁移**：存在旧键 `bifrost.sidebar.expanded.v2`（或更早的 `bifrost.sidebar.expanded`）URL 数组时，会映射为稳定 id 并写入 v3；
+  旧版“全部展开”默认数组无法与用户手动意图区分，按“仅激活路径”兜底；损坏 JSON / 错误结构会清理后回退默认。
+- **折叠 rail 与 flyout**：桌面将侧栏折叠为图标 rail 后，带子项的父项变成可点击/可聚焦的 flyout 触发器（hover 延时打开、Esc/点击外部关闭），
+  面板内展示分组标题、父项 landing 链接与全部嵌套子项（报表 7 项、告警 2 项、MCP 网关 5 项、自定义定价子项等不会丢失）。
+
+## 搜索与命令面板
+
+### 统一匹配规则
+
+侧栏搜索框与全局命令面板共用同一套匹配器与条目生成逻辑：
+
+- 输入做 trim、大小写不敏感；空格分隔的多个词按 **AND** 匹配（每个词可命中不同字段）；中文按子串匹配，无需分词。
+- 索引字段：标题、描述、注册表双语别名、分组标题/别名、URL 路径与 i18n key。
+- 排序：标题命中优先于别名、描述、分组、URL/key；精确/前缀命中优先；同分保持注册表顺序。
+- 每个页面在注册表中携带中英文别名，因此可用常见业务词检索，例如「邀请 / invite」「团队 / team」「标准价」「性能」「MCP 设置」「虚拟密钥 / vk」。
+- 空查询在侧栏恢复层级树，在命令面板展示快捷分组 + 全部有权限页面，按注册表分组。
+
+### 无权限锁定
+
+搜索查询非空时，匹配到但当前主体无权访问的页面（RBAC 资源不足、角色隐藏、或父级隐藏导致的子项）在侧栏与命令面板中仍会显示，
+但会置灰、显示锁图标和本地化“无权限”，不可点击、不可键盘选中，并整体排在所有可访问结果之后；锁定分组单独追加在最后。
+空查询时两侧都不渲染无权限项。该行为只解释“页面存在但当前角色不可用”，不替代后端授权校验。
+
+### 命令面板与快捷键
+
+- 通过侧栏搜索框、侧栏命令面板按钮、`⌘K`（macOS/iOS）或 `Ctrl K`（Windows/Linux/未知平台）打开；侧栏按钮展示当前平台的快捷键提示。
+- 面板导航结果按注册表分组展示，原有实体分组（提供商、密钥、虚拟密钥、路由规则、插件、最近日志）保持可用；点击条目后跳转并关闭面板。
+- 键盘支持上下选择、Enter 打开、Esc 关闭；点击 Pin 按钮只切换固定状态，不跳转也不关闭面板。
+
+### 本地最近访问与固定
+
+- **存储键与形状**：`localStorage` 键 `celer-route.nav.prefs.v1`，形状为
+  `{ "version": 1, "pinned": ["<nav item id>"], "recent": [{ "id": "...", "path": "/workspace/...", "visitedAt": 1234567890 }] }`。
+- **只存安全元数据**：只保存稳定导航 id、规范路径与时间戳；**不保存 query/hash、token、密码或任何请求数据**（读取写入时均剥离 `?`/`#` 并拒绝非法/超长值）。
+- **上限与去重**：固定（pinned）去重、最新的在前、最多 12 项；最近访问按 id 去重、最新在前、最多 8 项。
+- **记录范围**：只记录精确匹配已注册且可访问的规范导航页；详情页、回调页、首用引导（`/workspace/onboarding`）、页内文档（`/workspace/docs`）与登录/邀请链接不会记录。
+- **展示与交互**：命令面板空查询时展示「已固定」与「最近访问」快捷分组（无内容不隐藏整块导航列表）；侧栏在可导航行提供星标固定/取消固定，并在有固定项时展示「快捷访问」分组；快捷行同样不产生第二个 active 高亮。
+- **本地边界与降级**：不写后端、不跨设备同步；隐私模式/配额不足/损坏 JSON/错误版本均安全降级为空偏好，不抛错、不阻塞导航。可通过取消固定或清除该 localStorage 键重置。
+
+## 面包屑与详情上下文
+
+- **管理端面包屑**：工作区内容区顶部渲染统一面包屑，结构为 `分组（不可点击）› 父导航页（可返回）› 当前页`。
+  跳转别名会先规范化为规范路由；`/workspace/home` 与未知路径不渲染面包屑。
+- **详情页上下文**：provider、日志、告警规则/事件、团队/团队成员、成员详情、对账批次、路由规则树、RTK 管理标签、MCP OAuth 回调/会话授权、
+  首用引导与页内文档都有静态上下文面包屑；动态参数不请求详情接口，只显示本地化静态标签（如「提供商详情」「团队工作台」「团队成员」）。
+- **成员门户面包屑**：成员页面渲染 `首页（可返回 /member/home）› 分组 › 页面`；`/member/home` 与未知路径隐藏；
+  `/member/teams/{team_id}` 显示 `首页 › 我的团队（可返回 /member/teams）› 团队工作台`。
+- 两侧面包屑均为唯一的 `<nav aria-label="Breadcrumb">` 地标，中间层可键盘聚焦、父链接为干净路径（不带 query/hash），
+  窄屏自动省略中间段并截断标签；语言切换实时更新文案。
+
+## 旧 URL 与路由盘点约定
+
+- **redirect 别名**：规范入口唯一，旧 URL 继续可达并重定向/规范高亮到对应入口，例如：
+  `/workspace/virtual-keys`、`/workspace/governance`、`/workspace/governance/virtual-keys` → `/workspace/config/api-keys`；
+  `/workspace/config/pricing-config` → `/workspace/custom-pricing`；`/workspace/config/mcp-gateway` → `/workspace/mcp-settings`；
+  `/workspace/providers/model-limits` → `/workspace/model-limits`；`/workspace/providers/routing-rules` → `/workspace/routing-rules`；
+  `/workspace/logs/connectors` → `/workspace/observability`；`/workspace/logs/mcp-logs` → `/workspace/mcp-logs`；
+  `/workspace/config/large-payload` → `/workspace/config/client-settings`；`/workspace/config` → `/workspace/config/client-settings`。
+- **允许的 allowlist（`ui/lib/navigation/routeInventory.ts`）**：
+  - `NAV_ROUTE_ALLOWLIST` 收录管理端非主导航路由并标明原因与分类：`redirect`（旧 URL）、`detail`（详情页）、
+    `subroute`（如 `plugins/rtk/*` 管理标签）、`callback`（MCP OAuth/会话授权回调）、`first-run`（`/workspace/onboarding`）、
+    `help`（`/workspace/docs`）。详情/回调/首用/帮助页不作为导航搜索行，也不记录最近访问，但深链保持可用并拥有面包屑上下文。
+  - `MEMBER_ROUTE_ALLOWLIST` 收录成员端非导航路由：`auth`（`/member` 登录入口）与 `detail`（`/member/teams/$teamId` 团队工作台）。
+- **盘点完整性**：`routeInventory.ts` 与注册表覆盖 `routeTree.gen.ts` 中全部 `/workspace/*` 与 `/member/*` 路由；
+  新增路由若既未登记导航也未进入 allowlist（或登记了不存在的路由），导航不变量测试会直接失败并提示归类方式。
+- **唯一 URL 入口**：同一规范 URL 只产生一个可导航入口；父项与 landing 子项共享 URL 时（告警 → 告警规则、MCP 网关 → MCP 目录），
+  父项仅作为分组标签不生成第二个链接。固定/最近访问只是同一批条目的视图，不新增入口。
+
+## 移动端与可访问性
+
+- **管理端移动端**：窄视口（`< 640px`）下侧栏变为 Sheet 抽屉，通过 `mobile-sidebar-trigger` 打开；Sheet 始终渲染完整展开菜单
+  （不沿用桌面折叠 rail），并强制展开当前激活路径（即使之前手动折叠）、滚动激活项到视口附近。打开导航/选择页面后抽屉自动关闭。
+- **成员门户移动端**：页头分组导航保持单行并可横向滚动（入口保持足够触控高度且不压缩）；邮箱/角色与退出登录收进账户菜单，桌面端仍直接展示。
+- **语义与焦点**：导航区使用本地化 `aria-label` 的 `<nav>` 地标；分组标题为语义 `<h2>`（不可点击）；当前页全页仅一个高亮且带
+  `aria-current="page"`，含激活子项的父级只用弱提示；折叠/展开/搜索清除/命令面板/Pin 等控件具备本地化 `aria-label`/`title` 与可见 focus ring；
+  移动/Sheet 内可交互导航行与页脚工具目标提升到约 40px 触控高度。
+
+## 管理端维护：新增页面如何登记
+
+1. **管理端工作区页面**：
+   - 在 `ui/lib/navigation/registry.ts` 的 `NAV_SECTIONS` 对应分组新增项（或子项）：稳定 `id`、规范 `url`、`titleKey`、`descriptionKey`、
+     `icon`、中英文 `aliases`、必要的 `access`/`roleHidden`/`subItems`/`group`。
+   - 在 `ui/locales/en/common.json` 与 `ui/locales/zh-CN/common.json` 同步补齐 `nav.*`、`nav.descriptions.*`（分组标题为 `nav.sections.*`）。
+   - 若页面是详情/回调/首用/帮助/子路由/redirect 而非主导航页，在 `routeInventory.ts` 的 `NAV_ROUTE_ALLOWLIST` 登记 `pattern`、`category` 与 `reason`
+     （redirect 需填 `canonical`），并在 `ui/lib/navigation/types.ts` 的 `NAV_PATH_ALIASES`（若为 redirect）及 `breadcrumb.ts`（若为动态详情）补充映射。
+2. **成员门户页面**：在 `ui/lib/navigation/memberNav.ts` 的 `MEMBER_NAV_SECTIONS` 新增项（稳定 `id`/`url`/`labelKey`/`descriptionKey`/`testId`/`aliases`），
+   在 `ui/locales/{en,zh-CN}/governance-ui.json` 补齐对应 key；动态详情路由在 `MEMBER_ROUTE_ALLOWLIST` 登记。
+3. **运行护栏**：
+   - 导航不变量测试（`ui/src/__tests__/components/navigation/navInvariants.test.ts`）直接解析 `ui/app/routeTree.gen.ts`，校验 id/URL 唯一、双语 i18n key、
+     别名覆盖、allowlist 分类与成员路由完整性；
+   - `ui/src/__tests__/components/navigation/**` 与 `ui/src/__tests__/components/memberPortal/memberNavigation.test.tsx` 覆盖默认展开/迁移/唯一高亮/搜索锁定/面包屑/移动端；
+   - 提交前运行 `cd ui && npm run format`、`npm run i18n:check`、
+     `npx vitest run src/__tests__/components/navigation src/__tests__/components/memberPortal src/__tests__/components/reports/reportsNav.test.tsx src/__tests__/components/alerting/alertingNav.test.tsx src/__tests__/i18n` 与 `npm run build`；
+     Playwright 回归位于 `tests/e2e/features/navigation/` 与 `tests/e2e/features/member-portal/`。
+
+## 边界
+
+- 固定/最近访问与侧栏展开状态只保存在本浏览器 `localStorage`，不跨设备同步、不写后端；清除对应键即重置。
+- 折叠 icon rail 中不提供行内 Pin 按钮，可在展开侧栏、移动 Sheet 或命令面板中管理固定。
+- 搜索锁定展示与前端导航隐藏仅改善体验；后端 RBAC / 成员会话鉴权仍是访问控制的唯一权威。
+- 极窄或极矮视口下，移动 Sheet 与折叠 flyout 依赖面板内部滚动；当前无虚拟键盘专用布局。

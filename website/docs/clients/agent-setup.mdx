@@ -13,7 +13,7 @@ sidebar_position: 5
 ## 进入页面
 
 - 完成[快速启动](../intro)（已部署 celer-route 并能调用一次 `chat/completions`）
-- 左侧边栏 **模型 → 接入 AI 客户端**
+- 左侧边栏 **接入与路由 → 接入 AI 客户端**
 - 或从首页 onboarding 完成后那张「接入 AI 客户端」卡片点进去
 
 ![接入 AI 客户端 — opencode（简体中文）](./agent-setup.assets/agent-setup-opencode-zh.png)
@@ -41,7 +41,7 @@ sidebar_position: 5
 
 - **Base URL**：默认填当前访问的 origin（如 `http://localhost:8080`）。如要指向远端网关改这里即可，引擎会按所选客户端自动拼 `/v1` 或 `/anthropic`，**不要**手动在结尾追加。
 - **API Key**：
-  - 如果启用了推理鉴权（`enforce_auth_on_inference`），只能从「治理 → API Key」里已有的虚拟 Key 选一个；如果还没有，页面会提示你先去创建。
+  - 如果启用了推理鉴权（`enforce_auth_on_inference`），只能从左侧边栏「组织与访问 → 虚拟密钥」里已有的虚拟 Key 选一个；如果还没有，页面会提示你先去创建。
   - 如果鉴权关闭，页面会显示「推理鉴权已关闭」提示，生成的配置将省略 API Key 字段。
 - **使用 Responses API（@ai-sdk/openai）而非 Chat API**（仅 opencode 出现）：勾上后 opencode 会走 `/v1/responses`；不勾默认走 `/v1/chat/completions`。仅在确认你的链路对 Responses API 完整兼容时勾选。
 

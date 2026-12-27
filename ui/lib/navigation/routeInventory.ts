@@ -1,3 +1,4 @@
+import { MEMBER_NAV_SECTIONS, type MemberNavItemDef } from "./memberNav";
 import { NAV_SECTIONS, PERSONAL_NAV_ITEMS } from "./registry";
 import type { NavItemDef } from "./types";
 
@@ -141,6 +142,47 @@ export const NAV_HIDDEN_SURFACES = [
 		reason: "External third-party evaluations link (`https://www.getmaxim.ai`), not a shipped celer-route page; kept hidden in registry.",
 	},
 ];
+
+/**
+ * Member-portal route inventory (N5, extends the N1 workspace inventory).
+ *
+ * Every `/member/*` route registered in `routeTree.gen.ts` must be either:
+ *   1. registered in `MEMBER_NAV_SECTIONS` (has a member navigation entry),
+ *   2. listed in `MEMBER_ROUTE_ALLOWLIST` below (auth entry / detail page),
+ *   3. documented as intentionally absent (none today).
+ *
+ * The invariant test parses `routeTree.gen.ts` and fails when a new route is
+ * added without classifying it here (or in `NAV_SECTIONS` /
+ * `NAV_ROUTE_ALLOWLIST` for `/workspace/*`).
+ */
+export type MemberRouteAllowlistCategory = "auth" | "detail";
+
+export interface MemberRouteAllowlistEntry {
+	/** TanStack route id (path pattern as registered in `routeTree.gen.ts`). */
+	pattern: string;
+	category: MemberRouteAllowlistCategory;
+	reason: string;
+	/** Canonical destination for redirect aliases (none currently). */
+	canonical?: string;
+}
+
+export const MEMBER_ROUTE_ALLOWLIST: MemberRouteAllowlistEntry[] = [
+	{
+		pattern: "/member",
+		category: "auth",
+		reason: "Member login surface (unauthenticated entry); the member shell navigation starts at /member/home",
+	},
+	{
+		pattern: "/member/teams/$teamId",
+		category: "detail",
+		reason: "Team workspace reached from /member/teams (owner/admin only, guarded by the member session)",
+	},
+];
+
+/** Member-portal registered navigation URLs (sorted, deduplicated). */
+export function collectMemberNavUrls(defs: MemberNavItemDef[] = MEMBER_NAV_SECTIONS.flatMap((section) => section.items)): string[] {
+	return [...new Set(defs.map((item) => item.url))].sort();
+}
 
 /** Recursively collect registered internal URLs (excluding hidden/external items). */
 export function collectRegisteredNavUrls(

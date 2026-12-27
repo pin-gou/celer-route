@@ -1,6 +1,9 @@
 import { expect, test } from "../../core/fixtures/base.fixture";
 import {
 	apiPath,
+	cleanupMemberFixtures,
+	createInvitation,
+	createTeam,
 	expectMemberShellWithoutAdminChrome,
 	loginMemberViaUI,
 	openMemberBrowser,
@@ -11,7 +14,19 @@ import {
 // are owned by the SPA (not the static 404 page) and guarded by the /member
 // layout loader, which redirects an unauthenticated visitor to the member
 // login surface at /member.
-const PROTECTED_MEMBER_ROUTES = ["/member/home", "/member/keys", "/member/usage", "/member/setup-guide", "/member/requests", "/member/settings"];
+const PROTECTED_MEMBER_ROUTES = [
+	"/member/home",
+	"/member/invitations",
+	"/member/teams",
+	"/member/teams/e2e-team",
+	"/member/keys",
+	"/member/usage",
+	"/member/logs",
+	"/member/models",
+	"/member/setup-guide",
+	"/member/requests",
+	"/member/settings",
+];
 
 test.describe("Member portal — unauthenticated redirects", () => {
 	for (const route of PROTECTED_MEMBER_ROUTES) {
@@ -193,4 +208,124 @@ test.describe("Member portal — signed-in member journey", () => {
 			await member.cleanup();
 		}
 	});
+	test("ordinary member sees read-only My Teams, grouped nav, breadcrumb, and no team workspace entry", async ({
+		browser,
+		baseURL,
+		request,
+	}) => {
+		const member = await provisionMember({ request, role: "member" });
+		const { context, page } = await openMemberBrowser(browser, baseURL);
+
+		try {
+			await loginMemberViaUI(page, member.email, member.password);
+
+			await expect(page.getByTestId("member-shell-nav-section-workspace")).toBeVisible();
+			await page.getByTestId("member-shell-nav-teams").click();
+			await expect(page).toHaveURL(/\/member\/teams$/);
+			await expect(page.getByTestId("member-teams")).toBeVisible();
+			await expect(page.getByTestId(`member-teams-row-${member.team.id}`)).toBeVisible();
+			await expect(page.getByTestId(`member-teams-workspace-${member.team.id}`)).toHaveCount(0);
+			await expect(page.getByTestId(`member-teams-member-hint-${member.team.id}`)).toBeVisible();
+			await expect(page.getByTestId("member-breadcrumb-current")).toHaveText(/My teams|我的团队/i);
+
+			await page.getByTestId("member-shell-command-palette-trigger").click();
+			await expect(page.getByTestId("member-command-palette")).toBeVisible();
+			await expect(page.getByTestId("member-command-palette-group-workspace")).toBeVisible();
+			await expect(page.getByTestId("member-command-palette-group-teams")).toHaveCount(0);
+			const input = page.getByTestId("member-command-palette-input");
+			await input.fill("邀请");
+			await expect(page.getByTestId("member-command-palette-item-nav-invitations")).toBeVisible();
+			await input.fill("access");
+			await expect(page.getByTestId("member-command-palette-item-nav-setup-guide")).toBeVisible();
+			await expect(page.getByTestId(`member-command-palette-item-team-${member.team.id}`)).toHaveCount(0);
+			await page.keyboard.press("Escape");
+			await expect(page.getByTestId("member-command-palette")).toHaveCount(0);
+
+			await expectMemberShellWithoutAdminChrome(page);
+		} finally {
+			await context.close();
+			await member.cleanup();
+		}
+	});
+
+	test("shows the pending invitation badge and opens the member invitations inbox", async ({
+		browser,
+		baseURL,
+		request,
+	}) => {
+		const member = await provisionMember({ request, role: "member" });
+		const inviteTeam = await createTeam(request, `E2E Pending Invite Team ${Date.now()}`);
+		let invitationId = "";
+		const { context, page } = await openMemberBrowser(browser, baseURL);
+
+		try {
+			const invitation = await createInvitation(request, inviteTeam.id, member.email, "member");
+			invitationId = invitation.id;
+			await loginMemberViaUI(page, member.email, member.password);
+
+			const badge = page.getByTestId("member-shell-nav-invitations-badge");
+			await expect(badge).toBeVisible();
+			await expect(badge).toHaveText("1");
+			await expect(badge).toHaveAttribute("aria-label", /pending invitation|待处理邀请/i);
+
+			await page.getByTestId("member-shell-nav-invitations").click();
+			await expect(page).toHaveURL(/\/member\/invitations$/);
+			await expect(page.getByTestId("member-invitations")).toBeVisible();
+			await expect(page.getByTestId(`member-invitation-row-${invitationId}`)).toBeVisible();
+			await expect(page.getByTestId(`member-invitation-team-${invitationId}`)).toContainText(inviteTeam.name);
+		} finally {
+			await context.close();
+			await cleanupMemberFixtures(request, {
+				teamIds: [member.team.id, inviteTeam.id],
+				userIds: member.userId ? [member.userId] : [],
+				extraVirtualKeyIds: member.teamVirtualKeyId ? [member.teamVirtualKeyId] : [],
+				providerKey: member.createdProviderKey,
+			});
+		}
+	});
+
+	test("keeps grouped member nav scrollable and account actions accessible on a phone viewport", async ({
+		browser,
+		baseURL,
+		request,
+	}) => {
+		const member = await provisionMember({ request, role: "member" });
+		const { context, page } = await openMemberBrowser(browser, baseURL);
+
+		try {
+			await page.setViewportSize({ width: 375, height: 812 });
+			await loginMemberViaUI(page, member.email, member.password);
+
+			const nav = page.getByTestId("member-shell-nav");
+			await expect(nav).toBeVisible();
+			await expect(page.getByTestId("member-shell-nav-section-workspace")).toBeVisible();
+			const scroll = await nav.evaluate((el) => ({
+				overflowX: getComputedStyle(el).overflowX,
+				scrollWidth: el.scrollWidth,
+				clientWidth: el.clientWidth,
+			}));
+			expect(["auto", "scroll"]).toContain(scroll.overflowX);
+			expect(scroll.scrollWidth).toBeGreaterThan(scroll.clientWidth);
+
+			// Account identity and sign-out live in the account menu on mobile.
+			await expect(page.getByTestId("member-shell-email")).toHaveCount(0);
+			const accountTrigger = page.getByTestId("member-shell-account-menu-trigger");
+			await expect(accountTrigger).toBeVisible();
+			await accountTrigger.click();
+			await expect(page.getByTestId("member-shell-account-menu")).toBeVisible();
+			await expect(page.getByTestId("member-shell-email")).toContainText(member.email);
+			await expect(page.getByTestId("member-shell-role")).toBeVisible();
+			await expect(page.getByTestId("member-shell-signout")).toBeVisible();
+			await page.keyboard.press("Escape");
+
+			// Entries remain reachable by scrolling the horizontal nav.
+			await page.getByTestId("member-shell-nav-keys").click();
+			await expect(page).toHaveURL(/\/member\/keys$/);
+			await expect(page.getByTestId("member-breadcrumb")).toBeVisible();
+		} finally {
+			await context.close();
+			await member.cleanup();
+		}
+	});
+
 });

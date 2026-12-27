@@ -119,7 +119,7 @@ export BIFROST_ENCRYPTION_SALT="$(head -c 32 /dev/urandom | base64)"
    celer-route-admin admin re-encrypt --dry-run   # 只打印分表明文行数，不写库
    celer-route-admin admin re-encrypt --confirm   # 在离线/受控窗口执行迁移
    ```
-5. `rotate-key` 保持保留/不支持；管理界面「安全设置 → 存储加密」卡片只读展示当前加密姿态、是否配置自定义 salt 与残留明文行数。
+5. `rotate-key` 保持保留/不支持；管理界面「系统设置 → 安全 → 存储加密」卡片只读展示当前加密姿态、是否配置自定义 salt 与残留明文行数。
 
 ## 注册为系统服务（Linux）
 
