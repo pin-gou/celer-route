@@ -85,6 +85,23 @@ function testResultLabel(status: string | undefined, t: (key: string) => string)
 	}
 }
 
+function transactionalReasonLabel(reason: string | undefined, t: (key: string) => string) {
+	switch (reason) {
+		case "smtp_disabled":
+			return t("notificationChannels.reason_smtp_disabled");
+		case "transactional_disabled":
+			return t("notificationChannels.reason_transactional_disabled");
+		case "smtp_not_configured":
+			return t("notificationChannels.reason_smtp_not_configured");
+		case "public_base_url_missing":
+			return t("notificationChannels.reason_public_base_url_missing");
+		case "public_base_url_invalid":
+			return t("notificationChannels.reason_public_base_url_invalid");
+		default:
+			return reason ?? "";
+	}
+}
+
 function formatTimestamp(value: string | null | undefined) {
 	if (!value) return "—";
 	const date = new Date(value);
@@ -104,6 +121,7 @@ export default function NotificationChannelsView() {
 	const [testChannel, { isLoading: isTesting }] = useTestNotificationChannelMutation();
 	const [channelFilter, setChannelFilter] = useState<"all" | ExternalNotificationChannel>("all");
 	const [statusFilter, setStatusFilter] = useState<"all" | ExternalNotificationDeliveryStatus>("all");
+	const [eventTypeFilter, setEventTypeFilter] = useState<string>("all");
 	const [offset, setOffset] = useState(0);
 	const [testResults, setTestResults] = useState<Record<string, NotificationChannelTestResponse>>({});
 
@@ -111,10 +129,11 @@ export default function NotificationChannelsView() {
 		() => ({
 			channel: channelFilter === "all" ? undefined : channelFilter,
 			status: statusFilter === "all" ? undefined : statusFilter,
+			event_type: eventTypeFilter === "all" ? undefined : eventTypeFilter,
 			limit: PAGE_SIZE,
 			offset,
 		}),
-		[channelFilter, statusFilter, offset],
+		[channelFilter, statusFilter, eventTypeFilter, offset],
 	);
 	const {
 		data: deliveriesData,
@@ -130,6 +149,7 @@ export default function NotificationChannelsView() {
 			status: map[channel],
 		}));
 	}, [statusData]);
+	const transactional = statusData?.transactional;
 
 	const onTest = async (channel: ExternalNotificationChannel) => {
 		try {
@@ -315,6 +335,51 @@ export default function NotificationChannelsView() {
 				)}
 			</div>
 
+			<Card data-testid="notification-transactional-card">
+				<CardHeader className="flex flex-row items-start justify-between gap-3">
+					<div>
+						<CardTitle className="flex items-center gap-2 text-base">
+							<Mail className="h-4 w-4" /> {t("notificationChannels.transactionalTitle")}
+						</CardTitle>
+						<CardDescription>{t("notificationChannels.transactionalDescription")}</CardDescription>
+					</div>
+					<Badge variant={channelStatusVariant(transactional?.status)} data-testid="notification-transactional-status">
+						{channelStatusLabel(transactional?.status, t)}
+					</Badge>
+				</CardHeader>
+				<CardContent className="space-y-3 text-sm">
+					<div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+						<div>
+							<p className="text-muted-foreground text-xs">{t("notificationChannels.transactionalStatusLabel")}</p>
+							<p data-testid="notification-transactional-status-value">{channelStatusLabel(transactional?.status, t)}</p>
+						</div>
+						<div>
+							<p className="text-muted-foreground text-xs">{t("notificationChannels.publicBaseURLLabel")}</p>
+							<p data-testid="notification-transactional-base-url">
+								{transactional?.public_base_url_configured
+									? t("notificationChannels.publicBaseURLConfigured")
+									: t("notificationChannels.publicBaseURLNotConfigured")}
+							</p>
+						</div>
+						<div>
+							<p className="text-muted-foreground text-xs">{t("notificationChannels.publicBaseURLHostLabel")}</p>
+							<p data-testid="notification-transactional-base-url-host" className="font-mono text-xs">
+								{transactional?.public_base_url_host || "—"}
+							</p>
+						</div>
+						<div>
+							<p className="text-muted-foreground text-xs">{t("notificationChannels.transactionalReasonLabel")}</p>
+							<p data-testid="notification-transactional-reason">
+								{transactional?.reason ? transactionalReasonLabel(transactional.reason, t) : "—"}
+							</p>
+						</div>
+					</div>
+					<p className="text-muted-foreground text-xs" data-testid="notification-transactional-base-url-note">
+						{t("notificationChannels.publicBaseURLNote")}
+					</p>
+				</CardContent>
+			</Card>
+
 			<Card data-testid="notification-deliveries-card">
 				<CardHeader>
 					<CardTitle className="flex items-center gap-2 text-base">
@@ -358,6 +423,30 @@ export default function NotificationChannelsView() {
 								<SelectItem value="disabled">{t("notificationChannels.statusDisabled")}</SelectItem>
 							</SelectContent>
 						</Select>
+						<Select
+							value={eventTypeFilter}
+							onValueChange={(value) => {
+								setEventTypeFilter(value);
+								setOffset(0);
+							}}
+						>
+							<SelectTrigger className="w-48" data-testid="notification-deliveries-event-filter">
+								<SelectValue />
+							</SelectTrigger>
+							<SelectContent>
+								<SelectItem value="all">{t("notificationChannels.allEventTypes")}</SelectItem>
+								<SelectItem value="invitation.team_invite">{t("notificationChannels.eventInvitationTeamInvite")}</SelectItem>
+								<SelectItem value="invitation.password_reset">{t("notificationChannels.eventInvitationPasswordReset")}</SelectItem>
+								<SelectItem value="invitation.reminder">{t("notificationChannels.eventInvitationReminder")}</SelectItem>
+								<SelectItem value="test">{t("notificationChannels.eventTest")}</SelectItem>
+								<SelectItem value="alert.budget_threshold">{t("notificationChannels.eventAlert")} · alert.budget_threshold</SelectItem>
+								<SelectItem value="alert.spend_rate">{t("notificationChannels.eventAlert")} · alert.spend_rate</SelectItem>
+								<SelectItem value="alert.error_rate">{t("notificationChannels.eventAlert")} · alert.error_rate</SelectItem>
+								<SelectItem value="alert.rate_limit_rate">{t("notificationChannels.eventAlert")} · alert.rate_limit_rate</SelectItem>
+								<SelectItem value="alert.latency_p95">{t("notificationChannels.eventAlert")} · alert.latency_p95</SelectItem>
+								<SelectItem value="budget.exceeded">{t("notificationChannels.eventAlert")} · budget.exceeded</SelectItem>
+							</SelectContent>
+						</Select>
 					</div>
 
 					{deliveriesError ? (
@@ -394,6 +483,11 @@ export default function NotificationChannelsView() {
 											<TableCell className="text-xs">{delivery.channel}</TableCell>
 											<TableCell className="text-xs">
 												<div>{delivery.event_type || "—"}</div>
+												{delivery.transactional && (
+													<Badge variant="outline" className="mt-1" data-testid={`notification-delivery-transactional-${delivery.id}`}>
+														{t("notificationChannels.transactionalBadge")}
+													</Badge>
+												)}
 												{delivery.event_id && <div className="text-muted-foreground font-mono">{delivery.event_id}</div>}
 											</TableCell>
 											<TableCell className="max-w-[220px] truncate text-xs" title={delivery.recipient}>

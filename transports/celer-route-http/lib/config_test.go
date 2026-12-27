@@ -2866,6 +2866,10 @@ func (m *MockConfigStore) DeleteNotificationsByTeamBefore(ctx context.Context, t
 func (m *MockConfigStore) DeleteNotificationsBefore(ctx context.Context, before time.Time) (int64, error) {
 	return 0, nil
 }
+func (m *MockConfigStore) SupersedeQueuedExternalNotificationDeliveries(ctx context.Context, eventType, eventID string, now time.Time) (int64, error) {
+	return 0, nil
+}
+
 func (m *MockConfigStore) DeleteNotificationsBeforeBatch(ctx context.Context, before time.Time, limit int) (int64, error) {
 	return 0, nil
 }

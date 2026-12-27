@@ -6,6 +6,7 @@ import { baseApi } from "./baseApi";
 
 export type ExternalNotificationChannel = "smtp" | "slack";
 export type ExternalNotificationDeliveryStatus = "queued" | "sent" | "failed" | "disabled";
+export type TransactionalEmailDeliveryStatus = "queued" | "sent" | "failed" | "disabled" | "not_configured" | "not_sent";
 export type NotificationChannelOperationalStatus = "disabled" | "not_configured" | "enabled" | string;
 export type NotificationChannelTestStatus = "sent" | "failed" | "disabled" | "not_configured" | string;
 
@@ -38,11 +39,22 @@ export interface NotificationChannelStatus {
 	slack_username_set?: boolean;
 }
 
+export interface TransactionalEmailStatus {
+	channel: string;
+	enabled: boolean;
+	configured: boolean;
+	status: NotificationChannelOperationalStatus;
+	public_base_url_configured: boolean;
+	public_base_url_host?: string;
+	reason?: string;
+}
+
 export interface NotificationChannelsStatusResponse {
 	config_source: string;
 	config_editable: boolean;
 	default_disabled: boolean;
 	channels: Record<string, NotificationChannelStatus>;
+	transactional?: TransactionalEmailStatus;
 }
 
 export interface ExternalNotificationDelivery {
@@ -56,6 +68,7 @@ export interface ExternalNotificationDelivery {
 	link?: string | null;
 	status: ExternalNotificationDeliveryStatus | string;
 	attempts: number;
+	transactional?: boolean;
 	last_error?: string;
 	next_retry_at?: string | null;
 	sent_at?: string | null;

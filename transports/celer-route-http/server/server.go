@@ -2715,6 +2715,11 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 	adminUsersHandler.RegisterRoutes(s.Router, middlewares...)
 	sessionsHandler := handlers.NewSessionsHandler(s.Config.ConfigStore)
 	sessionsHandler.RegisterRoutes(s.Router, middlewares...)
+	// External notification channels (P4b2/J2): SMTP/Slack are opt-in and
+	// default disabled. Construct the service early so invitation / password
+	// reset handlers can queue transactional email rows; the service never
+	// performs network I/O on the request path.
+	extNotifyService := extnotify.NewService(s.Config.ConfigStore, s.Config.Notifications, logger)
 	if s.MemberAuthMiddleware != nil {
 		// Member routes share no middleware with the admin path. Login +
 		// auth-status are public; logout + me are guarded by the member
@@ -2744,6 +2749,7 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 			memberGovernanceManager = callbacks
 		}
 		invitationHandler := handlers.NewInvitationHandler(s.Config.ConfigStore, memberGovernanceManager)
+		invitationHandler.SetNotificationService(extNotifyService)
 		invitationHandler.RegisterRoutes(s.Router, middlewares...)
 
 		// Public password-reset token surface (/api/password-resets/{token}),
@@ -2761,6 +2767,7 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 		keyRequestHandler.RegisterRoutes(s.Router, middlewares, s.MemberAuthMiddleware.APIMiddleware())
 
 		userManagementHandler := handlers.NewUserManagementHandler(s.Config.ConfigStore)
+		userManagementHandler.SetNotificationService(extNotifyService)
 		userManagementHandler.RegisterRoutes(s.Router, middlewares...)
 
 		memberPortalHandler := handlers.NewMemberPortalHandler(s.Config.ConfigStore, s.Config.LogsStore)
@@ -2801,6 +2808,7 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 		teamWorkspaceHandler := handlers.NewTeamWorkspaceHandler(s.Config.ConfigStore, memberGovernanceManager)
 		teamWorkspaceHandler.SetLogStore(s.Config.LogsStore)
 		teamWorkspaceHandler.SetTempTokenService(s.TempTokens)
+		teamWorkspaceHandler.SetNotificationService(extNotifyService)
 		teamWorkspaceHandler.RegisterRoutes(s.Router, s.MemberAuthMiddleware.APIMiddleware())
 
 		// Member in-app notifications (P2b): same store, member-session only.
@@ -2815,10 +2823,9 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 	adminNotificationsHandler := handlers.NewNotificationsHandler(s.Config.ConfigStore)
 	adminNotificationsHandler.RegisterAdminRoutes(s.Router, middlewares...)
 
-	// External notification channels (P4b2): SMTP/Slack are opt-in and
-	// default disabled. The service never performs network I/O on the request
-	// path; queued deliveries are drained by a partitioned sidekiq job.
-	extNotifyService := extnotify.NewService(s.Config.ConfigStore, s.Config.Notifications, logger)
+	// Queued deliveries (alert + transactional email) are drained by a
+	// partitioned sidekiq job; only register the job/ticker when a channel is
+	// enabled (default disabled adds no background work).
 	if extNotifyService.Config().Enabled() && s.SidekiqRunner != nil && s.Config.ConfigStore != nil {
 		extNotifyService.SetEnqueuer(s.SidekiqRunner)
 		s.externalNotificationJobOnce.Do(func() {

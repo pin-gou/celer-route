@@ -19,7 +19,7 @@ celer-route 在保留既有结构化进程日志的同时，把安全敏感写�
 | `actor_type` | `admin` / `member` / `system` |
 | `actor_id` | 管理员用户名或成员用户 ID |
 | `actor_email` | 写入时快照的成员邮箱（可空） |
-| `action` | 点分命名动作，如 `invitation.create`、`virtual_key.rotate` |
+| `action` | 点分命名动作，如 `invitation.create`、`virtual_key.rotate`、`invitation.email.sent` / `invitation.email.failed`（事务邮件终态，summary 仅含 purpose/channel/attempts/脱敏错误） |
 | `target_type` / `target_id` | 目标类型与标识（不存明文凭证） |
 | `team_id` | 团队作用域过滤键（全局动作可空） |
 | `summary` | 可读摘要（≤500 字符） |

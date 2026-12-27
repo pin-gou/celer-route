@@ -132,6 +132,43 @@ func TestExternalNotificationDeliveryStoreQueueAndHistory(t *testing.T) {
 	require.Len(t, byEvent[eventID], 1)
 	assert.Equal(t, rows[0].ID, byEvent[eventID][0].ID)
 
+	// SupersedeQueuedExternalNotificationDeliveries disables only queued rows
+	// for the matching transactional event/invitation; sent rows are untouched.
+	invID := "inv-supersede"
+	badLink := "https://portal.example.com/invite/SENTINEL_TOKEN"
+	txOld := &tables.TableExternalNotificationDelivery{
+		Channel: tables.ExternalNotificationChannelSMTP, EventType: "invitation.team_invite", EventID: &invID,
+		Recipient: "invitee@example.com", Status: tables.ExternalNotificationStatusQueued, CreatedAt: now,
+		Subject: "should be cleared", Body: "body with SENTINEL_TOKEN", Link: &badLink,
+	}
+	txSent := &tables.TableExternalNotificationDelivery{
+		Channel: tables.ExternalNotificationChannelSMTP, EventType: "invitation.team_invite", EventID: &invID,
+		Recipient: "invitee@example.com", Status: tables.ExternalNotificationStatusSent, CreatedAt: now,
+	}
+	txOther := &tables.TableExternalNotificationDelivery{
+		Channel: tables.ExternalNotificationChannelSMTP, EventType: "invitation.password_reset", EventID: &invID,
+		Recipient: "invitee@example.com", Status: tables.ExternalNotificationStatusQueued, CreatedAt: now,
+	}
+	for _, r := range []*tables.TableExternalNotificationDelivery{txOld, txSent, txOther} {
+		require.NoError(t, store.CreateExternalNotificationDelivery(ctx, r))
+	}
+	assert.Empty(t, txOld.Subject)
+	assert.Empty(t, txOld.Body)
+	assert.Nil(t, txOld.Link)
+	n, err := store.SupersedeQueuedExternalNotificationDeliveries(ctx, "invitation.team_invite", invID, now.Add(time.Minute))
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, n)
+	gotOld, err := store.GetExternalNotificationDeliveryByID(ctx, txOld.ID)
+	require.NoError(t, err)
+	require.NotNil(t, gotOld)
+	assert.Equal(t, tables.ExternalNotificationStatusDisabled, gotOld.Status)
+	assert.Contains(t, gotOld.LastError, "superseded")
+	assert.Nil(t, gotOld.NextRetryAt)
+	gotSent, _ := store.GetExternalNotificationDeliveryByID(ctx, txSent.ID)
+	assert.Equal(t, tables.ExternalNotificationStatusSent, gotSent.Status)
+	gotOther, _ := store.GetExternalNotificationDeliveryByID(ctx, txOther.ID)
+	assert.Equal(t, tables.ExternalNotificationStatusQueued, gotOther.Status)
+
 	// BeforeSave validates channel/status.
 	badChannel := &tables.TableExternalNotificationDelivery{Channel: "pager", EventType: "test", Recipient: "x"}
 	require.Error(t, store.CreateExternalNotificationDelivery(ctx, badChannel))

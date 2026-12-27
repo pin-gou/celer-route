@@ -1,4 +1,5 @@
 import { baseApi } from "./baseApi";
+import type { EmailDeliveryStatus } from "./teamsApi";
 
 // Admin-side user management endpoints (Phase 1 identity, surfaced in
 // Phase 6 Batch C as /workspace/governance/users). Mirrors the
@@ -127,7 +128,17 @@ export const usersApi = baseApi.injectEndpoints({
 			],
 		}),
 
-		resetUserPasswordToken: builder.mutation<{ message: string; token: string }, string>({
+		resetUserPasswordToken: builder.mutation<
+			{
+				message: string;
+				token: string;
+				link?: string;
+				expires_at?: string;
+				email_status?: string;
+				email_delivery?: EmailDeliveryStatus;
+			},
+			string
+		>({
 			query: (userID) => ({
 				url: `/governance/users/${encodeURIComponent(userID)}/reset-password-token`,
 				method: "POST",

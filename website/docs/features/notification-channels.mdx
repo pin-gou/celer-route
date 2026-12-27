@@ -1,6 +1,6 @@
 ---
 title: "外部通知通道（SMTP / Slack）"
-description: "默认关闭、SecretVar 凭据、严格 SSRF 与 TLS 校验的告警外部投递通道：config.json 配置、状态/测试发送 API、投递历史与排障"
+description: "默认关闭、SecretVar 凭据、严格 SSRF 与 TLS 校验的告警与事务邮件（邀请/密码重置）外部投递通道：config.json 配置、状态/测试发送 API、投递历史与排障"
 sidebar_position: 7
 ---
 
@@ -11,6 +11,9 @@ celer-route 在既有签名 webhook 之外，提供**默认关闭**的外部通�
 
 - **SMTP 邮件**：管理员收件人 `admin_recipients`；团队作用域告警额外发送给该团队 active
   `owner`/`admin` 的用户邮箱（自动去重，仅 active 用户）。
+- **SMTP 事务邮件**：团队邀请（`invitation.team_invite`）与管理员签发的密码重置
+  （`invitation.password_reset`）邮件；收件人**唯一**来自邀请记录的规范化邮箱，绝不使用
+  `admin_recipients`，调用方也不能指定其他收件人或抄送。
 - **Slack Incoming Webhook**：一条固定格式的安全摘要消息到全局配置的 webhook（仅支持
   incoming webhook，不支持 bot token，权限面最小）。
 
@@ -48,10 +51,18 @@ celer-route 在既有签名 webhook 之外，提供**默认关闭**的外部通�
       "retry_backoff_initial_seconds": 30,
       "retry_backoff_max_seconds": 300,
       "attempt_timeout_seconds": 10
-    }
+    },
+    "public_base_url": "https://gateway.example.com",
+    "transactional_enabled": true
   }
 }
 ```
+
+`public_base_url` 用于生成事务邮件内的绝对链接：`<base>/invite/<token>` 与
+`<base>/reset-password/<token>`。它只允许绝对 `http`/`https`、不得含凭据/query/fragment/
+反斜杠/路径穿越，尾斜杠会被清理；**绝不从请求 Host 头拼接**。缺失时告警邮件仍正常，但事务邮件
+状态为 `not_configured`（不写投递行、不联网），管理端可复制链接手动发送。`transactional_enabled`
+在 SMTP 启用时默认为 `true`（SMTP 关闭时事务邮件始终关闭），设为 `false` 可让 SMTP 仅用于告警邮件。
 
 ### SecretVar 与脱敏
 
@@ -68,6 +79,8 @@ celer-route 在既有签名 webhook 之外，提供**默认关闭**的外部通�
 - 启用 SMTP 时必填 `host`、`port`（1–65535）、`from`；`reply_to` 与 `admin_recipients` 必须为合法
   裸邮箱地址；设置 `username` 时 `password` 必须可解析。
 - 启用 Slack 时 `webhook_url` 必须可解析且为 `https`、公网主机。
+- 非空的 `public_base_url` 在启动时校验（非法值启动失败且不回显 URL/凭据）；事务邮件发送前也会
+  再次校验链接只使用白名单路径（`/invite/`、`/reset-password/`）且与配置的 base URL 同源。
 - 启用状态下配置非法会**启动失败并给出明确错误**（错误信息不回显凭据/URL）。未知字段、
   `insecure_skip_verify`、`allow_private_network` 等字段会被 schema 拒绝。
 
@@ -92,10 +105,11 @@ celer-route 在既有签名 webhook 之外，提供**默认关闭**的外部通�
 
 - 邮件/消息正文只包含固定摘要与安全字段：事件类型、严重度、规则名、团队名、指标值/阈值、
   触发时间与站内相对链接；**不包含** provider key、VK 明文、密码/令牌、请求 payload。
-- 用户可控字段（规则名、团队名等）会去除控制字符/换行、折叠空白、脱敏疑似密钥赋值/前缀；
-  邮件 Subject 单行编码，正文 base64 传输，防止邮件头注入。
-- 链接仅站内相对路径（如 `/workspace/alerting/events/{id}`、`/member/teams/{team_id}`），
-  不携带 query/fragment/token/session。
+- 用户可控字段（规则名、团队名、邀请人显示名、角色等）会去除控制字符/换行、折叠空白、脱敏
+  疑似密钥赋值/前缀；邮件 Subject 单行编码，正文 base64 传输，防止邮件头注入。
+- 告警邮件链接仅站内相对路径（如 `/workspace/alerting/events/{id}`、`/member/teams/{team_id}`），
+  不携带 query/fragment/token/session；事务邮件链接只由校验后的 `public_base_url` + 白名单路径
+  在 worker 内存中生成。
 
 ## 异步投递、有界重试与静默语义
 
@@ -111,8 +125,22 @@ celer-route 在既有签名 webhook 之外，提供**默认关闭**的外部通�
   - 通道在投递前被关闭/未配置：该行转为 `disabled`，**不发起网络请求**。
   - `last_error` 入库前脱敏并截断（URL/密钥值不落库）。
 - 仅当至少一个通道启用时才注册任务与 30 秒周期补偿 ticker；默认关闭时不增加后台开销。
-- 本阶段不投递引用/邀请/重置/临时 token 链接，也不把 P2b 站内通知事件扇出到外部通道；外部
-  通道仅服务于告警事件。
+
+### 事务邮件（邀请 / 密码重置）投递语义
+
+- 邀请创建/重发与管理端签发密码重置令牌时，仅写入 `external_notification_deliveries` 的 `queued`
+  行并唤醒同一个 `external_notification_delivery` 任务；**请求热路径不做 SMTP 网络 I/O**。
+- **投递行不存 token、完整链接、Subject 或邮件正文**：只存 `event_type`、`event_id`（邀请 id）、
+  `team_id`、`recipient`（邀请记录规范化邮箱）、`status`、`attempts`、脱敏 `last_error` 等安全字段。
+- worker 发送时按邀请 id **重新读取当前邀请行**并校验 purpose、pending、未过期、未吊销/拒绝；
+  已终止/过期/已接受/团队已删/收件人与邀请邮箱不一致时标记 `disabled` 并跳过，不发送失效链接。
+  链接与模板仅在 worker 内存中按最新 token 渲染，所以重发轮换 token 后不会发出旧链接。
+- 同一邀请同一事件重新入队前会 supersede（标记 `disabled`）旧的 `queued` 行，避免重发造成重复
+  邮件风暴；密码重置同理。终态 `sent`/`failed` 以 `system` actor 写持久化审计
+  `invitation.email.sent` / `invitation.email.failed`（仅 purpose/channel/attempts/event/delivery id/
+  脱敏错误，不含 token、链接、正文、收件人或 SMTP 凭据）；重试过程不刷审计。
+- SMTP 禁用或 base URL 缺失时返回明确 `disabled` / `not_configured`（无投递行、无网络调用），
+  邀请与重置响应仍保留可复制链接作为手动兜底，前端展示中性提示而非版本说明。
 
 ## 管理端点与 UI
 
@@ -120,14 +148,17 @@ celer-route 在既有签名 webhook 之外，提供**默认关闭**的外部通�
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /api/notifications/channels/status` | 返回 `smtp`/`slack` 的 `enabled`、`configured`、`status`（`disabled` / `not_configured` / `enabled`）、`credential_source`、安全元数据与最近投递摘要；不含任何凭据/完整 URL |
+| `GET /api/notifications/channels/status` | 返回 `smtp`/`slack` 的 `enabled`、`configured`、`status`（`disabled` / `not_configured` / `enabled`）、`credential_source`、安全元数据与最近投递摘要；additive `transactional` 返回事务邮件 `enabled`/`configured`/`status`、`public_base_url_configured`、仅主机名 `public_base_url_host` 与安全 `reason`（不含凭据/base URL 路径或 query） |
 | `POST /api/notifications/channels/test` | body `{"channel":"smtp"\|"slack"}`：真实执行一次测试投递。未启用/未配置返回 `disabled` / `not_configured`（绝不假成功）；真实结果 `sent` / `failed` + 脱敏错误；写审计（不含凭据），并记录 `event_type=test` 的投递行 |
-| `GET /api/notifications/deliveries` | 分页投递历史，支持 `channel`、`status`、`event_type`、`event_id`、`limit`、`offset` 过滤；不返回渲染正文与凭据 |
+| `GET /api/notifications/deliveries` | 分页投递历史，支持 `channel`、`status`、`event_type`（如 `invitation.team_invite` / `invitation.password_reset` / `invitation.reminder` / `test` / 告警事件）、`event_id`、`limit`、`offset` 过滤；返回 `transactional` 标记以便区分事件家族；不返回渲染正文与凭据 |
 
 管理端 UI 位于 **设置 → 通知通道**（`/workspace/config/notifications`）：展示两个通道的默认关闭
-提示、状态/凭据来源/最近投递、测试发送按钮与真实结果、投递历史列表/过滤/分页/脱敏错误；不显示
-明文凭据，也不提供表单改密（仅 `config.json`）。告警事件详情页的投递区会显示与该事件关联的
-外部投递记录（安全投影，不含正文/凭据）。
+提示、状态/凭据来源/最近投递、**事务邮件状态卡**（configured/disabled/not_configured、base URL
+配置要求与主机，不显示凭据/路径）、测试发送按钮与真实结果、投递历史列表/事件类型过滤/分页/
+脱敏错误；不显示明文凭据，也不提供表单改密（仅 `config.json`）。告警事件详情页的投递区会显示
+与该事件关联的外部投递记录（安全投影，不含正文/凭据）。邀请列表、团队成员页与管理员用户重置
+密码对话框会展示 `queued`/`sent`/`failed`/`disabled`/`not_configured` 邮件状态，未配置或失败时
+提供可复制的邀请/重置链接。
 
 ## 数据库与迁移
 
@@ -144,5 +175,8 @@ celer-route 在既有签名 webhook 之外，提供**默认关闭**的外部通�
 - 不涉及 usage API 对账（P4c 已由独立文档「供应商 Usage API 对账与定时任务」说明，默认关闭）、多币种/FX、多管理员 RBAC/SSO（P5）或多管理员通知回执。
 - 不新增任意自定义 webhook 新协议；既有签名 webhook 订阅与投递语义不变。
 - 不提供告警事件手动重投界面（投递层已有有界异步重试与历史可查）。
-- 不默认启用任何通道；不提供 SMTP/Slack 的 API 写配置或凭据回显。
-- 不做 P2b 站内通知事件的外部邮件扇出、通知留存清理、团队自定义通知订阅。
+- 不默认启用任何通道；不提供 SMTP/Slack 的 API 写配置或凭据回显；`public_base_url` 仅支持
+  `config.json`（无新增必需环境变量）。
+- 事务邮件仅覆盖团队邀请与管理员密码重置；不做成员站内邀请收件箱/过期提醒（后续阶段）、
+  P2b 站内通知事件的外部邮件扇出、通知留存清理、团队自定义通知订阅。
+- 事务邮件不投递临时 token/自测 token 链接；投递行与审计绝不包含邀请/重置 token、完整链接或正文。

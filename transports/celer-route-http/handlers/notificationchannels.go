@@ -99,15 +99,14 @@ func externalNotificationDeliveryView(row *tables.TableExternalNotificationDeliv
 	if row.SentAt != nil {
 		sentAt = row.SentAt.UTC().Format(time.RFC3339)
 	}
-	return map[string]any{
+	transactional := extnotify.IsTransactionalEventType(row.EventType)
+	out := map[string]any{
 		"id":            row.ID,
 		"channel":       row.Channel,
 		"event_type":    row.EventType,
 		"event_id":      row.EventID,
 		"team_id":       row.TeamID,
 		"recipient":     row.Recipient,
-		"subject":       row.Subject,
-		"link":          row.Link,
 		"status":        row.Status,
 		"attempts":      row.Attempts,
 		"last_error":    extnotify.SanitizeErrorText(row.LastError),
@@ -115,7 +114,17 @@ func externalNotificationDeliveryView(row *tables.TableExternalNotificationDeliv
 		"sent_at":       sentAt,
 		"created_at":    row.CreatedAt.UTC().Format(time.RFC3339),
 		"updated_at":    row.UpdatedAt.UTC().Format(time.RFC3339),
+		// Transactional rows never persist subject/body/link/token; expose the
+		// classification so delivery history can distinguish event families
+		// without leaking email content. Subject/link are only surfaced for
+		// alert/test rows whose templates are safe summaries.
+		"transactional": transactional,
 	}
+	if !transactional {
+		out["subject"] = row.Subject
+		out["link"] = row.Link
+	}
+	return out
 }
 
 func (h *NotificationChannelsHandler) listDeliveries(ctx *fasthttp.RequestCtx) {
@@ -145,10 +154,16 @@ func (h *NotificationChannelsHandler) listDeliveries(ctx *fasthttp.RequestCtx) {
 	if offset < 0 {
 		offset = 0
 	}
+	// Keep event_type filtering open for known families (alert.* events evolve
+	// over time); only trim and bound length here.
+	eventType := strings.TrimSpace(string(args.Peek("event_type")))
+	if len(eventType) > 64 {
+		eventType = eventType[:64]
+	}
 	params := configstore.ExternalNotificationDeliveriesQueryParams{
 		Channel:   channel,
 		Status:    status,
-		EventType: strings.TrimSpace(string(args.Peek("event_type"))),
+		EventType: eventType,
 		EventID:   strings.TrimSpace(string(args.Peek("event_id"))),
 		Limit:     limit,
 		Offset:    offset,

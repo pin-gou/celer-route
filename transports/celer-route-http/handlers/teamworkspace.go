@@ -14,6 +14,7 @@ import (
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
+	"github.com/pin-gou/celer-route/framework/extnotify"
 	"github.com/pin-gou/celer-route/framework/logstore"
 	"github.com/pin-gou/celer-route/framework/temptoken"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
@@ -38,8 +39,17 @@ type TeamWorkspaceHandler struct {
 	governanceManager GovernanceManager
 	// logStore powers the additive team health summary on the overview endpoint.
 	// Nil (e.g. gateway without log persistence) omits the health payload.
-	logStore   memberLogsStore
-	tempTokens *temptoken.Service
+	logStore      memberLogsStore
+	tempTokens    *temptoken.Service
+	notifications *extnotify.Service
+}
+
+// SetNotificationService wires the external notification service used to queue
+// transactional invitation emails. Nil keeps transactional email disabled.
+func (h *TeamWorkspaceHandler) SetNotificationService(svc *extnotify.Service) {
+	if h != nil {
+		h.notifications = svc
+	}
 }
 
 // SetLogStore wires the log store used for the additive team health overview.
@@ -562,9 +572,15 @@ func (h *TeamWorkspaceHandler) listInvitations(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to list invitations: %v", err))
 		return
 	}
+	invPtrs := make([]*tables.TableInvitation, 0, len(rows))
+	for i := range rows {
+		invPtrs = append(invPtrs, &rows[i])
+	}
+	deliveries := loadLatestInvitationDeliveryRows(ctx, h.store, invPtrs)
 	out := make([]map[string]any, 0, len(rows))
 	for i := range rows {
-		out = append(out, invitationView(&rows[i]))
+		inv := &rows[i]
+		out = append(out, attachInvitationEmailDelivery(invitationView(inv), inv, deliveries[inv.ID], h.notifications))
 	}
 	SendJSON(ctx, map[string]any{"invitations": out, "total": total, "limit": limit, "offset": offset})
 }
@@ -632,10 +648,14 @@ func (h *TeamWorkspaceHandler) createInvitation(ctx *fasthttp.RequestCtx) {
 		Summary:    fmt.Sprintf("created invitation for %s as %s", inv.Email, inv.RoleInTeam),
 		After:      map[string]any{"team_id": access.teamID, "invitation_id": inv.ID, "email": inv.Email, "role_in_team": inv.RoleInTeam, "status": inv.Status, "purpose": inv.Purpose},
 	})
+	emailStatus := enqueueInvitationEmailBestEffort(ctx, h.notifications, inv)
+	invView := attachInvitationEmailStatus(invitationView(inv), inv, emailStatus)
 	SendJSONWithStatus(ctx, map[string]any{
-		"invitation": invitationView(inv),
-		"link":       "/invite/" + inv.Token,
-		"token":      inv.Token,
+		"invitation":     invView,
+		"link":           "/invite/" + inv.Token,
+		"token":          inv.Token,
+		"email_status":   emailStatus.Status,
+		"email_delivery": emailDeliveryMapFromStatus(emailStatus),
 	}, fasthttp.StatusCreated)
 }
 
@@ -676,10 +696,13 @@ func (h *TeamWorkspaceHandler) resendInvitation(ctx *fasthttp.RequestCtx) {
 		Summary:    fmt.Sprintf("resent invitation for %s", inv.Email),
 		After:      map[string]any{"team_id": access.teamID, "invitation_id": inv.ID, "role_in_team": inv.RoleInTeam, "status": inv.Status, "purpose": inv.Purpose},
 	})
+	emailStatus := enqueueInvitationEmailBestEffort(ctx, h.notifications, inv)
 	SendJSON(ctx, map[string]any{
-		"token":      inv.Token,
-		"link":       "/invite/" + inv.Token,
-		"expires_at": inv.ExpiresAt.UTC().Format(time.RFC3339),
+		"token":          inv.Token,
+		"link":           "/invite/" + inv.Token,
+		"expires_at":     inv.ExpiresAt.UTC().Format(time.RFC3339),
+		"email_status":   emailStatus.Status,
+		"email_delivery": emailDeliveryMapFromStatus(emailStatus),
 	})
 }
 
@@ -721,7 +744,8 @@ func (h *TeamWorkspaceHandler) revokeInvitation(ctx *fasthttp.RequestCtx) {
 		Before:     map[string]any{"status": tables.InvitationStatusPending},
 		After:      map[string]any{"status": inv.Status, "role_in_team": inv.RoleInTeam, "invitation_id": inv.ID, "team_id": access.teamID, "purpose": inv.Purpose},
 	})
-	SendJSON(ctx, map[string]any{"invitation": invitationView(inv)})
+	deliveries := loadLatestInvitationDeliveryRows(ctx, h.store, []*tables.TableInvitation{inv})
+	SendJSON(ctx, map[string]any{"invitation": attachInvitationEmailDelivery(invitationView(inv), inv, deliveries[inv.ID], h.notifications)})
 }
 
 func (h *TeamWorkspaceHandler) listKeyRequests(ctx *fasthttp.RequestCtx) {

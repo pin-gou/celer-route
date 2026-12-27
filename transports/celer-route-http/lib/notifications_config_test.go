@@ -76,4 +76,38 @@ func TestLoadNotificationsConfigDefaultsDisabledAndSecretEnvRef(t *testing.T) {
 	if err := loadNotificationsConfig(&Config{}, &disabledBad); err != nil {
 		t.Fatalf("disabled channel should not fail startup: %v", err)
 	}
+
+	// Transactional email config: valid normalized base URL + explicit toggle.
+	var txd ConfigData
+	txRaw := `{"notifications":{"smtp":{"enabled":true,"host":"smtp.example.com","port":587,"from":"alerts@example.com","password":"SENTINEL_TX_PASSWORD"},"public_base_url":"https://portal.example.com/base/","transactional_enabled":false}}`
+	if err := json.Unmarshal([]byte(txRaw), &txd); err != nil {
+		t.Fatal(err)
+	}
+	txConfig := &Config{}
+	if err := loadNotificationsConfig(txConfig, &txd); err != nil {
+		t.Fatalf("valid transactional config rejected: %v", err)
+	}
+	if txConfig.Notifications.PublicBaseURL != "https://portal.example.com/base" {
+		t.Fatalf("base URL not normalized: %q", txConfig.Notifications.PublicBaseURL)
+	}
+	if txConfig.Notifications.TransactionalStatus().Status != "disabled" ||
+		txConfig.Notifications.TransactionalStatus().Reason != "transactional_disabled" {
+		t.Fatalf("expected transactional_enabled=false to disable transactional: %+v", txConfig.Notifications.TransactionalStatus())
+	}
+
+	// Invalid public_base_url fails startup without echoing the URL or secret.
+	var badBase ConfigData
+	badBaseRaw := `{"notifications":{"smtp":{"enabled":true,"host":"smtp.example.com","port":587,"from":"alerts@example.com","password":"SENTINEL_TX_PASSWORD"},"public_base_url":"https://user:SENTINEL_BASE_PASSWORD@portal.example.com/?token=SENTINEL_TX"}}`
+	if err := json.Unmarshal([]byte(badBaseRaw), &badBase); err != nil {
+		t.Fatal(err)
+	}
+	err = loadNotificationsConfig(&Config{}, &badBase)
+	if err == nil {
+		t.Fatal("invalid public_base_url must fail startup")
+	}
+	for _, bad := range []string{"SENTINEL_TX_PASSWORD", "SENTINEL_BASE_PASSWORD", "SENTINEL_TX", "portal.example.com"} {
+		if strings.Contains(err.Error(), bad) {
+			t.Fatalf("startup error leaked %q: %v", bad, err)
+		}
+	}
 }

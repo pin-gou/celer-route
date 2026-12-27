@@ -12,6 +12,7 @@ import (
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
+	"github.com/pin-gou/celer-route/framework/extnotify"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
 )
@@ -26,7 +27,16 @@ import (
 // (handlers/invitations.go). Manual creation would skip the email-based
 // audit trail and would let admin bypass the user-invite state machine.
 type UserManagementHandler struct {
-	store configstore.ConfigStore
+	store         configstore.ConfigStore
+	notifications *extnotify.Service
+}
+
+// SetNotificationService wires the external notification service used to queue
+// transactional password-reset emails. Nil keeps transactional email disabled.
+func (h *UserManagementHandler) SetNotificationService(svc *extnotify.Service) {
+	if h != nil {
+		h.notifications = svc
+	}
 }
 
 // NewUserManagementHandler builds the handler. store must be non-nil.
@@ -362,9 +372,11 @@ func (h *UserManagementHandler) disableVks(ctx *fasthttp.RequestCtx) {
 // Password resets are account-scoped and independent of team membership: an
 // orphan user (no teams) can still receive a reset link, and the row is stored
 // with purpose=password_reset (no team_id / role_in_team). The link points to
-// the dedicated /reset-password/{token} accept page. Because there is no email
-// service wired in this stage, the freshly minted token is returned in the
-// response body for the admin to hand to the user.
+// the dedicated /reset-password/{token} accept page. When transactional email
+// is configured the service queues an async email to the user's normalized
+// email address; the response additive email_status/email_delivery fields
+// report the delivery state. The token/link remain in the response as a
+// manual copy fallback (never logged, audited or persisted on delivery rows).
 func (h *UserManagementHandler) resetPasswordToken(ctx *fasthttp.RequestCtx) {
 	userID := ctx.UserValue("user_id").(string)
 	if userID == "" {
@@ -419,12 +431,15 @@ func (h *UserManagementHandler) resetPasswordToken(ctx *fasthttp.RequestCtx) {
 		Summary:    fmt.Sprintf("issued password reset token for %s", user.Email),
 		After:      map[string]any{"user_id": userID, "invitation_id": inv.ID, "purpose": inv.Purpose, "status": inv.Status},
 	})
+	emailStatus := enqueueInvitationEmailBestEffort(ctx, h.notifications, inv)
 	SendJSONWithStatus(ctx, map[string]any{
-		"token":      inv.Token,
-		"link":       "/reset-password/" + inv.Token,
-		"expires_at": inv.ExpiresAt.UTC().Format(time.RFC3339),
-		"purpose":    inv.Purpose,
-		"message":    "Password reset token issued; share the link with the user",
+		"token":          inv.Token,
+		"link":           "/reset-password/" + inv.Token,
+		"expires_at":     inv.ExpiresAt.UTC().Format(time.RFC3339),
+		"purpose":        inv.Purpose,
+		"message":        "Password reset token issued; share the link with the user if email delivery is not configured",
+		"email_status":   emailStatus.Status,
+		"email_delivery": emailDeliveryMapFromStatus(emailStatus),
 	}, fasthttp.StatusCreated)
 }
 

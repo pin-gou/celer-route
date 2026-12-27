@@ -31,6 +31,8 @@ type fakeStore struct {
 	teamMembers map[string][]tables.TableTeamMember
 	users       map[string]*tables.TableUser
 	teams       map[string]*tables.TableTeam
+	invitations map[string]*tables.TableInvitation
+	auditRows   []*tables.TableAuditLog
 	createCalls int
 	updateCalls int
 }
@@ -40,6 +42,7 @@ func newFakeStore() *fakeStore {
 		teamMembers: map[string][]tables.TableTeamMember{},
 		users:       map[string]*tables.TableUser{},
 		teams:       map[string]*tables.TableTeam{},
+		invitations: map[string]*tables.TableInvitation{},
 	}
 }
 
@@ -117,6 +120,9 @@ func (s *fakeStore) ListExternalNotificationDeliveries(_ context.Context, params
 		if params.EventType != "" && r.EventType != params.EventType {
 			continue
 		}
+		if params.EventID != "" && (r.EventID == nil || *r.EventID != params.EventID) {
+			continue
+		}
 		filtered = append(filtered, *r)
 	}
 	sort.Slice(filtered, func(i, j int) bool {
@@ -169,6 +175,66 @@ func (s *fakeStore) GetTeam(_ context.Context, id string) (*tables.TableTeam, er
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.teams[id], nil
+}
+
+func (s *fakeStore) GetInvitationByID(_ context.Context, id string) (*tables.TableInvitation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	inv, ok := s.invitations[id]
+	if !ok {
+		return nil, nil
+	}
+	cp := *inv
+	return &cp, nil
+}
+
+func (s *fakeStore) SupersedeQueuedExternalNotificationDeliveries(_ context.Context, eventType, eventID string, now time.Time) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var n int64
+	for i := range s.rows {
+		r := s.rows[i]
+		if r.Status != tables.ExternalNotificationStatusQueued || r.EventType != eventType {
+			continue
+		}
+		if r.EventID == nil || *r.EventID != eventID {
+			continue
+		}
+		r.Status = tables.ExternalNotificationStatusDisabled
+		r.LastError = "superseded by newer delivery"
+		r.NextRetryAt = nil
+		if now.IsZero() {
+			r.UpdatedAt = time.Now().UTC()
+		} else {
+			r.UpdatedAt = now.UTC()
+		}
+		n++
+	}
+	return n, nil
+}
+
+func (s *fakeStore) CreateAuditLog(_ context.Context, entry *tables.TableAuditLog) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if entry == nil {
+		return errors.New("audit entry is nil")
+	}
+	cp := *entry
+	if cp.ID == "" {
+		cp.ID = fmt.Sprintf("audit-%d", len(s.auditRows)+1)
+	}
+	s.auditRows = append(s.auditRows, &cp)
+	return nil
+}
+
+func (s *fakeStore) snapshotAuditRows() []tables.TableAuditLog {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]tables.TableAuditLog, 0, len(s.auditRows))
+	for _, r := range s.auditRows {
+		out = append(out, *r)
+	}
+	return out
 }
 
 func (s *fakeStore) snapshotRows() []tables.TableExternalNotificationDelivery {

@@ -24,7 +24,8 @@ sidebar_position: 7
 （`team_invite` 默认 / `password_reset`）严格隔离：
 
 - 团队邀请在团队下创建，一次性链接 `/invite/<token>`（7 天有效）；可在管理端复制、重发（轮换 token 并续期）、吊销，
-  被邀请人可拒绝。详见 [团队邀请与密码重置](./invitation-password-reset)。
+  被邀请人可拒绝。配置 SMTP 与 `notifications.public_base_url` 后会自动异步发送邀请/密码重置邮件；
+  投递行不存 token/链接/正文，必要时仍可复制链接手动发送。详见 [团队邀请与密码重置](./invitation-password-reset)。
 - 已有 **active** 用户接受团队邀请时，必须使用匹配的 member 会话或提供当前密码（`current_password`），
   **绝不覆盖密码或撤销既有会话**；新邮箱/历史 pending 用户按统一密码策略设置新密码；disabled 用户 409 拒绝。
 - 管理员「重置密码令牌」生成独立 `password_reset` 用途链接 `/reset-password/<token>`（不依赖团队/成员关系，

@@ -45,6 +45,36 @@ func (s *RDBConfigStore) UpdateExternalNotificationDelivery(ctx context.Context,
 	return nil
 }
 
+// SupersedeQueuedExternalNotificationDeliveries cancels older queued rows for
+// the same transactional event + invitation before a newer delivery is
+// queued (for example after a resend rotates the token). Rows are marked
+// disabled without touching sent/failed history, preventing duplicate emails.
+func (s *RDBConfigStore) SupersedeQueuedExternalNotificationDeliveries(ctx context.Context, eventType, eventID string, now time.Time) (int64, error) {
+	eventType = strings.TrimSpace(eventType)
+	eventID = strings.TrimSpace(eventID)
+	if eventType == "" || eventID == "" {
+		return 0, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	res := s.DB().WithContext(ctx).Model(&tables.TableExternalNotificationDelivery{}).
+		Where("status = ? AND event_type = ? AND event_id = ?",
+			tables.ExternalNotificationStatusQueued, eventType, eventID).
+		UpdateColumns(map[string]any{
+			"status":        tables.ExternalNotificationStatusDisabled,
+			"last_error":    "superseded by newer delivery",
+			"next_retry_at": nil,
+			"updated_at":    now,
+		})
+	if res.Error != nil {
+		return 0, s.parseGormError(res.Error)
+	}
+	return res.RowsAffected, nil
+}
+
 // GetExternalNotificationDeliveryByID returns the row or (nil, nil) when
 // missing.
 func (s *RDBConfigStore) GetExternalNotificationDeliveryByID(ctx context.Context, id string) (*tables.TableExternalNotificationDelivery, error) {

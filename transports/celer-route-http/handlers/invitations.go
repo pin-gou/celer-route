@@ -11,6 +11,7 @@ import (
 	"github.com/pin-gou/celer-route/core/schemas"
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
+	"github.com/pin-gou/celer-route/framework/extnotify"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
 )
@@ -32,6 +33,15 @@ type InvitationHandler struct {
 	// apply on the next load).
 	governanceManager GovernanceManager
 	publicLimiter     *PublicRateLimiter
+	notifications     *extnotify.Service
+}
+
+// SetNotificationService wires the external notification service used to queue
+// transactional invitation emails. Nil keeps transactional email disabled.
+func (h *InvitationHandler) SetNotificationService(svc *extnotify.Service) {
+	if h != nil {
+		h.notifications = svc
+	}
 }
 
 // NewInvitationHandler builds the handler. store must be non-nil.
@@ -152,10 +162,14 @@ func (h *InvitationHandler) createInvitation(ctx *fasthttp.RequestCtx) {
 		Summary:    fmt.Sprintf("created invitation for %s as %s", inv.Email, inv.RoleInTeam),
 		After:      map[string]any{"team_id": teamID, "invitation_id": inv.ID, "email": inv.Email, "role_in_team": inv.RoleInTeam, "status": inv.Status, "purpose": inv.Purpose},
 	})
+	emailStatus := enqueueInvitationEmailBestEffort(ctx, h.notifications, inv)
+	invView := attachInvitationEmailStatus(invitationView(inv), inv, emailStatus)
 	SendJSONWithStatus(ctx, map[string]any{
-		"invitation": invitationView(inv),
-		"link":       "/invite/" + inv.Token,
-		"token":      inv.Token,
+		"invitation":     invView,
+		"link":           "/invite/" + inv.Token,
+		"token":          inv.Token,
+		"email_status":   emailStatus.Status,
+		"email_delivery": emailDeliveryMapFromStatus(emailStatus),
 	}, fasthttp.StatusCreated)
 }
 
@@ -185,9 +199,15 @@ func (h *InvitationHandler) listInvitations(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to list invitations: %v", err))
 		return
 	}
+	invPtrs := make([]*tables.TableInvitation, 0, len(rows))
+	for i := range rows {
+		invPtrs = append(invPtrs, &rows[i])
+	}
+	deliveries := loadLatestInvitationDeliveryRows(ctx, h.store, invPtrs)
 	out := make([]map[string]any, 0, len(rows))
 	for i := range rows {
-		out = append(out, invitationView(&rows[i]))
+		inv := &rows[i]
+		out = append(out, attachInvitationEmailDelivery(invitationView(inv), inv, deliveries[inv.ID], h.notifications))
 	}
 	SendJSON(ctx, map[string]any{
 		"invitations": out,
@@ -234,7 +254,8 @@ func (h *InvitationHandler) revokeInvitation(ctx *fasthttp.RequestCtx) {
 		Before:     map[string]any{"status": tables.InvitationStatusPending},
 		After:      map[string]any{"status": inv.Status, "role_in_team": inv.RoleInTeam, "invitation_id": inv.ID, "team_id": inv.TeamID, "purpose": inv.Purpose},
 	})
-	SendJSON(ctx, map[string]any{"invitation": invitationView(inv)})
+	deliveries := loadLatestInvitationDeliveryRows(ctx, h.store, []*tables.TableInvitation{inv})
+	SendJSON(ctx, map[string]any{"invitation": attachInvitationEmailDelivery(invitationView(inv), inv, deliveries[inv.ID], h.notifications)})
 }
 
 // resendInvitation handles
@@ -276,10 +297,13 @@ func (h *InvitationHandler) resendInvitation(ctx *fasthttp.RequestCtx) {
 		Summary:    fmt.Sprintf("resent invitation for %s", inv.Email),
 		After:      map[string]any{"team_id": teamID, "invitation_id": inv.ID, "role_in_team": inv.RoleInTeam, "status": inv.Status, "purpose": inv.Purpose},
 	})
+	emailStatus := enqueueInvitationEmailBestEffort(ctx, h.notifications, inv)
 	SendJSON(ctx, map[string]any{
-		"token":      inv.Token,
-		"link":       "/invite/" + inv.Token,
-		"expires_at": inv.ExpiresAt.UTC().Format(time.RFC3339),
+		"token":          inv.Token,
+		"link":           "/invite/" + inv.Token,
+		"expires_at":     inv.ExpiresAt.UTC().Format(time.RFC3339),
+		"email_status":   emailStatus.Status,
+		"email_delivery": emailDeliveryMapFromStatus(emailStatus),
 	})
 }
 

@@ -2,7 +2,14 @@ import { baseApi } from "./baseApi";
 import type { AlertEvent, AlertEventSilenceRequest, AlertRule, AlertSeverity } from "./alertingApi";
 import type { AuditLogDetailResponse, AuditLogListParams, AuditLogListResponse } from "./auditLogsApi";
 import type { KeyRequest, KeyRequestKind, KeyRequestListParams, KeyRequestListResponse, KeyRequestStatus } from "./keyRequestsApi";
-import type { TeamInvitation, TeamInvitationListResponse, TeamMember, TeamMemberListResponse, TeamRole } from "./teamsApi";
+import type {
+	EmailDeliveryStatus,
+	TeamInvitation,
+	TeamInvitationListResponse,
+	TeamMember,
+	TeamMemberListResponse,
+	TeamRole,
+} from "./teamsApi";
 import type { TeamModelPolicy, UpsertTeamModelPolicyRequest } from "./teamModelPoliciesApi";
 
 // Team-scoped member workspace (P1): /api/member/teams/{team_id}/...
@@ -113,12 +120,16 @@ export interface MemberTeamInvitationCreateResponse {
 	invitation: TeamInvitation;
 	link: string;
 	token: string;
+	email_status?: string;
+	email_delivery?: EmailDeliveryStatus;
 }
 
 export interface MemberTeamInvitationResendResponse {
 	token: string;
 	link: string;
 	expires_at: string;
+	email_status?: string;
+	email_delivery?: EmailDeliveryStatus;
 }
 
 export interface MemberTeamKeyRequestListParams extends Pick<KeyRequestListParams, "status" | "kind" | "limit" | "offset"> {}

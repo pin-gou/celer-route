@@ -94,7 +94,9 @@ sidebar_position: 5
 - 团队日志安全投影、团队健康概览、团队只读账单/周期对账单、团队告警中心与站内通知中心已落地
   （见 [成员排障](/features/member-troubleshooting)、[团队只读账单](/features/team-billing)、
   [告警运营化与团队告警中心](/features/team-alerts)、[站内通知中心](/features/notifications)）；
-  团队审计只读已落地（P5b，团队侧不提供导出，CSV 导出仅平台管理员）；仍不包含 SMTP/Slack 等外部通道、
-  外部供应商 usage API 自动拉取/定时对账与团队对账 apply；
-  团队不可创建/修改/启停/删除告警规则，告警规则与 webhook 通道仍仅平台管理员维护。
+  团队审计只读已落地（P5b，团队侧不提供导出，CSV 导出仅平台管理员）；
+  外部通知通道（SMTP/Slack）默认关闭且仅由平台管理员通过 `config.json` 配置，SMTP 同时可承载
+  邀请/密码重置事务邮件（团队工作台邀请列表展示投递状态，未配置或失败时可复制链接）；团队不可配置
+  外部通道或凭据，也不可创建/修改/启停/删除告警规则（告警规则与 webhook 通道仍仅平台管理员维护）；
+  外部供应商 usage API 自动拉取/定时对账与团队对账 apply 不在团队能力内。
   不做强制密钥轮换策略 / API key scope / IP allowlist；不做 OIDC/SSO/SAML/LDAP、member 2FA 与多节点共享登录限流。

@@ -52,6 +52,17 @@ type Config struct {
 	// notifications. 0 (default) keeps all notifications; only an explicit
 	// value > 0 enables deletion of rows older than the cutoff.
 	RetentionDays int `json:"retention_days,omitempty"`
+	// PublicBaseURL is the absolute http(s) origin (and optional path prefix)
+	// used to build links in transactional emails (team invitations and
+	// password resets). It is never derived from request Host headers. When
+	// empty, transactional email is reported as not_configured and handlers
+	// fall back to returning the copyable link; alert email delivery is
+	// unaffected.
+	PublicBaseURL string `json:"public_base_url,omitempty"`
+	// TransactionalEnabled optionally toggles transactional email independent
+	// of alert email. nil means "enabled whenever SMTP is enabled"; false
+	// disables transactional email while leaving alert email usable.
+	TransactionalEnabled *bool `json:"transactional_enabled,omitempty"`
 }
 
 // SMTPConfig configures the SMTP email channel. All fields are optional while
@@ -123,6 +134,11 @@ func (c *Config) Normalize() *Config {
 			c.SMTP.TLSMode = strings.ToLower(strings.TrimSpace(c.SMTP.TLSMode))
 		}
 	}
+	// Normalize a non-empty public base URL by trimming surrounding spaces
+	// and trailing slashes; Validate rejects malformed values at startup.
+	if raw := strings.TrimSpace(c.PublicBaseURL); raw != "" {
+		c.PublicBaseURL = strings.TrimRight(raw, "/")
+	}
 	return c
 }
 
@@ -140,6 +156,89 @@ func (c *Config) SMTPEnabled() bool { return c != nil && c.SMTP != nil && c.SMTP
 // SlackEnabled reports whether the Slack channel is enabled.
 func (c *Config) SlackEnabled() bool { return c != nil && c.Slack != nil && c.Slack.Enabled }
 
+// TransactionalMailEnabled reports whether transactional emails (invitations /
+// password resets) are enabled. SMTP must be enabled; transactional_enabled
+// defaults to true when omitted and can be explicitly set to false to keep
+// SMTP for alert email only.
+func (c *Config) TransactionalMailEnabled() bool {
+	if c == nil || !c.SMTPEnabled() {
+		return false
+	}
+	if c.TransactionalEnabled != nil && !*c.TransactionalEnabled {
+		return false
+	}
+	return true
+}
+
+// TransactionalStatus describes the sanitized transactional-email readiness
+// state exposed by the admin status endpoint. It never contains credential
+// values, env var names, path details or base-URL query strings.
+type TransactionalStatus struct {
+	Channel                 string `json:"channel"`
+	Enabled                 bool   `json:"enabled"`
+	Configured              bool   `json:"configured"`
+	Status                  string `json:"status"`
+	PublicBaseURLConfigured bool   `json:"public_base_url_configured"`
+	PublicBaseURLHost       string `json:"public_base_url_host,omitempty"`
+	Reason                  string `json:"reason,omitempty"`
+	// EventTypes is intentionally excluded from JSON: the status payload keeps
+	// only fixed readiness metadata, and delivery event types are visible in
+	// delivery history instead.
+	EventTypes []string `json:"-"`
+}
+
+// TransactionalStatus computes the safe readiness view. Status is one of
+// disabled / not_configured / enabled. Reason (when not enabled) is a fixed
+// machine-readable code (smtp_disabled, transactional_disabled,
+// smtp_not_configured, public_base_url_missing, public_base_url_invalid).
+func (c *Config) TransactionalStatus() TransactionalStatus {
+	st := TransactionalStatus{
+		Channel:    ChannelSMTP,
+		EventTypes: TransactionalEventTypes(),
+	}
+	if c == nil || c.SMTP == nil || !c.SMTP.Enabled {
+		st.Status = "disabled"
+		st.Reason = "smtp_disabled"
+		return st
+	}
+	if c.TransactionalEnabled != nil && !*c.TransactionalEnabled {
+		st.Status = "disabled"
+		st.Reason = "transactional_disabled"
+		return st
+	}
+	st.Enabled = true
+	if c.SMTP.ValidateFields() != nil {
+		st.Status = "not_configured"
+		st.Reason = "smtp_not_configured"
+		return st
+	}
+	canonical, err := CanonicalPublicBaseURL(c.PublicBaseURL)
+	if strings.TrimSpace(c.PublicBaseURL) == "" {
+		st.Status = "not_configured"
+		st.Reason = "public_base_url_missing"
+		return st
+	}
+	if err != nil {
+		st.Status = "not_configured"
+		st.Reason = "public_base_url_invalid"
+		return st
+	}
+	st.Configured = true
+	st.Status = "enabled"
+	st.PublicBaseURLConfigured = true
+	if parsed, perr := url.Parse(canonical); perr == nil {
+		st.PublicBaseURLHost = parsed.Host
+	}
+	return st
+}
+
+// TransactionalReady reports whether transactional email can be queued and
+// sent right now. It requires enabled SMTP, valid SMTP fields, transactional
+// enabled and a valid public_base_url.
+func (c *Config) TransactionalReady() bool {
+	return c.TransactionalStatus().Status == "enabled"
+}
+
 // Validate rejects invalid configuration when a channel is enabled. Disabled
 // channels are allowed to be empty (or partially filled) so operators can
 // stage a config without activating it. Error messages never include secret
@@ -150,6 +249,11 @@ func (c *Config) Validate() error {
 	}
 	if c.RetentionDays < 0 {
 		return errors.New("notifications.retention_days must be >= 0")
+	}
+	if strings.TrimSpace(c.PublicBaseURL) != "" {
+		if _, err := CanonicalPublicBaseURL(c.PublicBaseURL); err != nil {
+			return fmt.Errorf("notifications.public_base_url: %w", err)
+		}
 	}
 	if c.SMTP != nil && c.SMTP.Enabled {
 		if err := c.SMTP.ValidateFields(); err != nil {
@@ -288,6 +392,59 @@ func validatePublicHost(host string) error {
 		}
 	}
 	return nil
+}
+
+// CanonicalPublicBaseURL validates and normalizes the configured public base
+// URL used for transactional email links. It accepts only absolute http/https
+// URLs with a host, rejects userinfo, query, fragment, control characters,
+// backslashes and dot-segment/path-traversal attempts, and strips trailing
+// slashes. Errors never echo the input value.
+func CanonicalPublicBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("public_base_url is required for transactional email")
+	}
+	for _, r := range trimmed {
+		if r <= 0x20 || r == 0x7f || r == '\\' {
+			return "", errors.New("public_base_url must not contain whitespace, control characters or backslashes")
+		}
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", errors.New("public_base_url must be a valid absolute http or https URL")
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", errors.New("public_base_url must use http or https")
+	}
+	if parsed.User != nil {
+		return "", errors.New("public_base_url must not contain userinfo")
+	}
+	if parsed.Host == "" || parsed.Hostname() == "" {
+		return "", errors.New("public_base_url must include a host")
+	}
+	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return "", errors.New("public_base_url must not contain query or fragment")
+	}
+	escapedPath := strings.ToLower(parsed.EscapedPath())
+	if strings.Contains(escapedPath, "..") || strings.Contains(escapedPath, "%2e") || strings.Contains(escapedPath, "//") {
+		return "", errors.New("public_base_url must not contain path traversal or repeated slashes")
+	}
+	path := strings.TrimRight(parsed.Path, "/")
+	if strings.HasSuffix(path, "/") {
+		path = strings.TrimRight(path, "/")
+	}
+	// Rebuild without query/fragment/userinfo so callers get a canonical value.
+	canonical := &url.URL{
+		Scheme: scheme,
+		Host:   parsed.Host,
+		Path:   path,
+	}
+	out := strings.TrimRight(canonical.String(), "/")
+	if out == "" || strings.HasSuffix(out, ":") {
+		return "", errors.New("public_base_url must be a valid absolute http or https URL")
+	}
+	return out, nil
 }
 
 func normalizeEmailAddress(raw string) (string, error) {

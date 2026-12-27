@@ -35,8 +35,9 @@ import {
 	useRevokeTeamInvitationMutation,
 	useUpdateTeamMemberRoleMutation,
 } from "@/lib/store";
+import EmailDeliveryStatusView from "@/components/emailDeliveryStatus";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
-import type { TeamMember, TeamRole } from "@/lib/store/apis/teamsApi";
+import type { EmailDeliveryStatus, TeamMember, TeamRole } from "@/lib/store/apis/teamsApi";
 import { localizeSecurityErrorMessage } from "@/lib/utils/securityErrorMessages";
 import { Link, useParams } from "@tanstack/react-router";
 import {
@@ -73,7 +74,13 @@ export default function TeamMembersView() {
 
 	const [inviteSheetOpen, setInviteSheetOpen] = useState(false);
 	const [pendingRevoke, setPendingRevoke] = useState<string | null>(null);
-	const [inviteLink, setInviteLink] = useState<{ token: string; link: string; email: string } | null>(null);
+	const [inviteLink, setInviteLink] = useState<{
+		token: string;
+		link: string;
+		email: string;
+		emailStatus?: string;
+		emailDelivery?: EmailDeliveryStatus;
+	} | null>(null);
 	const [quotaMember, setQuotaMember] = useState<TeamMember | null>(null);
 	const [resendingID, setResendingID] = useState<string | null>(null);
 
@@ -97,7 +104,13 @@ export default function TeamMembersView() {
 	const onCreateInvite = async (email: string, role: TeamRole) => {
 		try {
 			const res = await createTeamInvitation({ teamID: teamId, body: { email, role } }).unwrap();
-			setInviteLink({ token: res.token, link: res.link, email });
+			setInviteLink({
+				token: res.token,
+				link: res.link,
+				email,
+				emailStatus: res.email_status ?? res.invitation?.email_delivery?.status,
+				emailDelivery: res.email_delivery ?? res.invitation?.email_delivery,
+			});
 			toast.success(t("teams.inviteSuccess", { email }));
 			setInviteSheetOpen(false);
 		} catch (e) {
@@ -124,7 +137,15 @@ export default function TeamMembersView() {
 	const onResend = async (invitationID: string) => {
 		setResendingID(invitationID);
 		try {
-			await resendTeamInvitation({ teamID: teamId, invitationID }).unwrap();
+			const res = await resendTeamInvitation({ teamID: teamId, invitationID }).unwrap();
+			const inv = invitations.find((item) => item.id === invitationID);
+			setInviteLink({
+				token: res.token,
+				link: res.link,
+				email: inv?.email ?? "",
+				emailStatus: res.email_status ?? res.email_delivery?.status,
+				emailDelivery: res.email_delivery,
+			});
 			toast.success(t("teams.inviteResent"));
 		} catch (e) {
 			toast.error(localizeSecurityErrorMessage(getErrorMessage(e), t));
@@ -255,6 +276,7 @@ export default function TeamMembersView() {
 								<TableHead>{t("teams.col_email")}</TableHead>
 								<TableHead>{t("teams.col_role")}</TableHead>
 								<TableHead>{t("teams.col_status")}</TableHead>
+								<TableHead>{t("emailDelivery.label")}</TableHead>
 								<TableHead>{t("teams.col_expires")}</TableHead>
 								<TableHead className="w-12 text-right">{t("teams.col_actions")}</TableHead>
 							</TableRow>
@@ -262,13 +284,13 @@ export default function TeamMembersView() {
 						<TableBody>
 							{invitationsLoading ? (
 								<TableRow>
-									<TableCell colSpan={5} className="text-muted-foreground py-8 text-center text-sm">
+									<TableCell colSpan={6} className="text-muted-foreground py-8 text-center text-sm">
 										<Loader2 className="mr-2 inline h-4 w-4 animate-spin" /> {t("teams.loading")}
 									</TableCell>
 								</TableRow>
 							) : invitations.length === 0 ? (
 								<TableRow>
-									<TableCell colSpan={5} className="text-muted-foreground py-8 text-center text-sm">
+									<TableCell colSpan={6} className="text-muted-foreground py-8 text-center text-sm">
 										{t("teams.noInvitations")}
 									</TableCell>
 								</TableRow>
@@ -283,6 +305,14 @@ export default function TeamMembersView() {
 											<Badge variant={inv.status === "pending" ? "default" : inv.status === "accepted" ? "secondary" : "outline"}>
 												{t(`teams.inviteStatus_${inv.status}`)}
 											</Badge>
+										</TableCell>
+										<TableCell>
+											<EmailDeliveryStatusView
+												status={inv.email_status ?? inv.email_delivery?.status}
+												lastError={inv.email_delivery?.last_error}
+												testID={`team-invitation-email-${inv.id}`}
+												showHint={false}
+											/>
 										</TableCell>
 										<TableCell className="text-muted-foreground text-xs">{new Date(inv.expires_at).toLocaleString()}</TableCell>
 										<TableCell className="text-right">
@@ -355,6 +385,11 @@ export default function TeamMembersView() {
 						<CardDescription>{t("teams.inviteLinkDesc")}</CardDescription>
 					</CardHeader>
 					<CardContent className="space-y-3">
+						<EmailDeliveryStatusView
+							status={inviteLink.emailStatus}
+							lastError={inviteLink.emailDelivery?.last_error}
+							testID="team-members-invite-email-status"
+						/>
 						<div className="bg-muted flex items-center gap-2 rounded-sm p-3 font-mono text-xs">
 							<code className="flex-1 break-all" data-testid="team-members-invite-token">
 								{inviteLink.token}

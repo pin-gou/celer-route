@@ -23,6 +23,18 @@ export interface TeamMemberListResponse {
 	total: number;
 }
 
+export interface EmailDeliveryStatus {
+	event_type?: string;
+	status: string;
+	reason?: string;
+	delivery_id?: string;
+	attempts?: number;
+	last_error?: string;
+	next_retry_at?: string | null;
+	sent_at?: string | null;
+	updated_at?: string | null;
+}
+
 export interface TeamInvitation {
 	id: string;
 	team_id: string;
@@ -35,6 +47,9 @@ export interface TeamInvitation {
 	expires_at: string;
 	created_at: string;
 	accepted_at?: string | null;
+	/** Additive transactional email delivery state (queued/sent/failed/disabled/not_configured/not_sent). */
+	email_status?: string;
+	email_delivery?: EmailDeliveryStatus;
 }
 
 export interface TeamInvitationListResponse {
@@ -56,12 +71,16 @@ export interface CreateTeamInvitationResponse {
 	invitation: TeamInvitation;
 	link: string;
 	token: string;
+	email_status?: string;
+	email_delivery?: EmailDeliveryStatus;
 }
 
 export interface ResendTeamInvitationResponse {
 	token: string;
 	link: string;
 	expires_at: string;
+	email_status?: string;
+	email_delivery?: EmailDeliveryStatus;
 }
 
 export const teamsApi = baseApi.injectEndpoints({

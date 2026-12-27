@@ -137,6 +137,13 @@ func (d *TableExternalNotificationDelivery) BeforeSave(tx *gorm.DB) error {
 			d.Link = &v
 		}
 	}
+	// Transactional invitation/reset rows never persist rendered email content
+	// or links/tokens; clear defensively even if a caller populated them.
+	if strings.HasPrefix(strings.ToLower(d.EventType), "invitation.") {
+		d.Subject = ""
+		d.Body = ""
+		d.Link = nil
+	}
 	if d.ID == "" {
 		d.ID = uuid.NewString()
 	}

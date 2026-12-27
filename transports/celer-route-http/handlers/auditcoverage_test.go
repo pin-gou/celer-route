@@ -61,7 +61,8 @@ func TestAuditWhitelistExcludesSecretFields(t *testing.T) {
 		"api_key", "apikey", "password", "current_password", "new_password", "password_hash", "token", "access_token", "refresh_token",
 		"secret", "provider_key", "value", "virtual_key_value", "authorization", "cookie", "headers",
 		"payload", "raw_request", "raw_response", "input_history", "output_message", "totp_secret",
-		"backup_codes", "session_token",
+		"backup_codes", "session_token", "link", "subject", "body", "recipient", "email_body",
+		"email_subject", "base_url", "invitation_token",
 	}
 	for _, key := range forbidden {
 		_, exists := auditAllowedFields[key]

@@ -35,11 +35,12 @@
 ```
 管理员在团队下创建邀请 (/api/governance/teams/{id}/invitations)
    ↓  校验团队存在/邮箱/非 active 成员；同团队同邮箱旧 pending 自动失效；生成一次性链接 /invite/<token>（7 天有效；列表可再次复制/重发/吊销，被邀请人可拒绝）
+   ↓  配置 SMTP + notifications.public_base_url 时异步发送邀请邮件（收件人仅邀请 email，投递行不存 token/链接/正文；未配置/失败时仍可复制链接手动发送）
 被邀请人打开 /invite/<token>：新邮箱/历史 pending 用户设置密码 (/api/invitations/{token}/accept)；
 已有 active 账号必须使用匹配的 member 会话或提交当前密码（current_password）接受 ← 绝不覆盖密码/撤销会话；
 事务：建/激活 user + 建 team_members + 取消 pending join_team + 标记 accepted（最后 active owner 守卫 409）
    ↓
-管理员「重置密码令牌」(/api/governance/users/{id}/reset-password-token) 生成独立 /reset-password/<token>（password_reset 用途；无团队用户也可用；不改 team_members；接受后撤销 member 会话）
+管理员「重置密码令牌」(/api/governance/users/{id}/reset-password-token) 生成独立 /reset-password/<token>（password_reset 用途；无团队用户也可用；不改 team_members；接受后撤销 member 会话；配置 SMTP + public_base_url 时异步发送重置邮件并 additive 返回投递状态，始终保留可复制链接兜底）
    ↓
 成员独立登录 (/api/member/login，登录页 /member) → 进入成员门户 /member/*
    ├─ 首页 /member/home（账号信息、团队与角色、快捷入口；owner/admin 可见「管理团队」入口）
@@ -368,6 +369,7 @@ Step4 User 预算 / 限流 / user 作用域模型配置（个人总额）
 | 阶段 14 | 告警运营化与团队告警中心（P4b1）：alert_rules/alert_events additive severity/created_by_user_id/ack/silence 列与幂等可回滚迁移；`rate_limit_rate`（429 比例）与 `latency_p95_ms` 指标及新增 webhook 事件枚举；ack 幂等、事件静默仅抑制通知/投递且保持冷却/恢复语义不变；管理员 ack/静默端点与 severity/acknowledged 过滤；团队 `/api/member/teams/{team_id}/alert-events*` + 只读 `alert-rules`（D1/D2 授权/404 折叠/跨团队隔离）；触发/恢复/ack/静默审计与团队 owner 告警站内通知；前端 admin severity/ack/静默展示与操作 + 团队工作台「告警」Tab；Go/日志/治理/迁移测试、i18n/build 与文档同步；不做 SMTP/Slack/usage API 对账/多管理员 RBAC/留存清理 |
 | 阶段 15 | 外部通知通道 P4b2（SMTP/Slack，默认关闭）：`notifications.{smtp,slack,delivery}` config.json schema + SecretVar（env/vault）校验；告警 firing 扇出（admin_recipients + team active owner/admin 邮箱去重；静默不投递）；`external_notification_deliveries` 表 + 幂等可回滚迁移；sidekiq 异步投递有界重试/指数退避/超时；SMTP net/smtp 强制 TLS 证书校验与模板头注入防护；Slack https + 严格 SSRF 拨号/重定向拒绝/错误脱敏；管理员状态/测试发送/投递历史端点与 `/workspace/config/notifications` UI、告警事件详情外部投递展示；不做 usage API 对账/多管理员 RBAC/自定义 webhook 新协议/手动重投界面/P2b 通知外部扇出 |
 | 阶段 16 | 供应商 usage API 对账 P4c（默认关闭）：`reconciliation.usage_api`/`schedule` config.json schema + SecretVar 凭据/SSRF-safe base_url 校验；`framework/reconciliation` openai/anthropic/deepseek adapter（超时/有限重试/4xx/5xx 分类/响应上限/USD-only 拒绝非 USD/错误日志脱敏）；capabilities additive 客户端/来源/schedule 安全状态；run 配置可用时真实拉取并支持 error 批次复用/幂等跳过/脱敏错误反馈，run 写审计；`reconciliation_schedule` sidekiq job 默认不注册，启用后按上一完整 UTC 月串行/幂等/多节点确定性 job id 去重/partial success/system actor 审计；前端对账页状态/定时任务/边界说明；不做多币种/FX、价簿 actor/reason/对账快照表、UI 写凭据、不改 `core/` |
+| 阶段 19 | J1 邀请安全/用途拆分（purpose column、独立 /reset-password、已有账号不接管、Accept* 服务、公开限流、审计/UI/文档）；J2 邀请/密码重置事务邮件闭环：复用 notifications.smtp + additive public_base_url/transactional_enabled、事务事件入队既有 external_notification_delivery 队列（投递行不存 token/链接/正文、worker 重读邀请校验并 supersede 旧 queued）、模板与链接白名单/注入防护、终态 system 审计（sent/failed 一次）、状态 API/UI 邮件状态与中性复制链接提示、清理 OSS 邮件文案；无新表/迁移/必需环境变量 |
 | 阶段 18 | P5b 审计收尾：团队 owner/admin 只读审计端点 + 团队工作台「审计」Tab（强制 team 过滤、跨团队 404、member 403、无导出）；admin `GET /api/audit-logs/export.csv`（复用过滤/白名单 14 列/公式注入防护/最多 10,000 行/RBAC audit 读）；`config.json` `audit.retention_days` + `notifications.retention_days`（默认 0）+ sidekiq `audit_retention_cleanup` 分批删除（ConfigStore `DeleteAuditLogsBefore`/`DeleteNotificationsBeforeBatch`，SQLite/PG 兼容，清理不写审计）；审计覆盖补漏（成员改密/退出全部设备、成员离队、用户停用 VK/删除、邀请接受/拒绝、告警规则测试）+ 覆盖清单测试；价簿 create/delete/sync 与对账 run/apply 可选 `reason` 写审计；团队概览即将过期/已过期密钥只读提醒；不做 OIDC/SSO、member 2FA、强制轮换/API scope/IP allowlist、多币种/FX、不改 `core/` |
 | 阶段 17 | 多管理员账号 + RBAC + 登录防护 + 会话管理 + 管理员 TOTP 2FA（P5a）：`admin_users` 表 + 幂等可回滚迁移（角色 platform-admin/operator/finance/auditor、status active/disabled、bcrypt、TOTP secret 加密敏感列、备份码哈希 JSON）；`/api/admin-users` CRUD/重置密码/删除 + 最后一名 active platform-admin 409 守卫 + 审计不含密码；legacy AuthConfig 登录兼容（platform-admin）；admin_users 登录 + TOTP 挑战/登录 2fa + 禁用即时拒绝；admin/member 登录失败内存限流（账号+IP，窗口/锁定/指数退避/429/清零，单节点边界）；集中式 method+path RBAC（未知端点默认拒绝、auditor 只读、finance 只读/财务写、operator 基础设施读写、self-service 例外）；`/api/sessions` 列表/撤销/revoke-others（platform-admin 可撤销成员会话，token 掩码，撤销即时失效）；`/api/session/me` 与 `/api/config` additive `admin_access` 角色/permissions；前端 `/workspace/admin-users`、`/workspace/sessions`（改密/2FA/会话）、登录页 TOTP 步骤、导航按角色隐藏、中英文 locale+data-testid；RFC 6238 TOTP 标准库实现与加密/审计不回显；不做 OIDC/SSO/SAML/LDAP、member 2FA、持久化失败计数、API key scope/IP allowlist，不改 `core/` |
 

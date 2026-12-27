@@ -1837,6 +1837,14 @@ func TestSchemaExternalNotificationChannels(t *testing.T) {
 			name: "slack enabled with secret object",
 			cfg:  `{"notifications":{"slack":{"enabled":true,"webhook_url":{"ref":"env.SLACK_WEBHOOK_URL","type":"env"},"channel":"#alerts","username":"celer-route"}}}`,
 		},
+		{
+			name: "transactional email with public base url",
+			cfg:  `{"notifications":{"smtp":{"enabled":true,"host":"smtp.example.com","port":587,"from":"alerts@example.com"},"public_base_url":"https://portal.example.com","transactional_enabled":true}}`,
+		},
+		{
+			name: "transactional email explicitly disabled",
+			cfg:  `{"notifications":{"smtp":{"enabled":false},"public_base_url":"https://portal.example.com","transactional_enabled":false}}`,
+		},
 	}
 	for _, tc := range valid {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1857,6 +1865,9 @@ func TestSchemaExternalNotificationChannels(t *testing.T) {
 		{name: "unknown slack field (no allow_private_network)", cfg: `{"notifications":{"slack":{"enabled":false,"allow_private_network":true}}}`},
 		{name: "secret object unknown field", cfg: `{"notifications":{"slack":{"enabled":false,"webhook_url":{"value":"x","extra":1}}}}`},
 		{name: "attempt timeout over max", cfg: `{"notifications":{"delivery":{"attempt_timeout_seconds":121}}}`},
+		{name: "public base url wrong type", cfg: `{"notifications":{"public_base_url":123}}`},
+		{name: "transactional enabled wrong type", cfg: `{"notifications":{"transactional_enabled":"yes"}}`},
+		{name: "unknown transactional field", cfg: `{"notifications":{"transactional":{"enabled":true}}}`},
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1463,7 +1463,7 @@
       "properties": {
         "smtp": {
           "type": "object",
-          "description": "SMTP email channel for alert notifications. Default disabled. When enabled, host/port/from are required and TLS certificate verification is mandatory: tls_mode defaults to starttls (requires server STARTTLS) and implicit TLS is supported; there is intentionally no insecure_skip_verify option. Loopback/private/CGNAT/link-local/metadata SMTP hosts are blocked by the strict SSRF dialer; internal relays require an operator-reviewed proxy/allowlist design. Email templates sanitize rule/team names against header injection and never include credentials, tokens, VKs or request payloads; links are internal relative paths only.",
+          "description": "SMTP email channel for alert and transactional notifications (team invitations and admin-issued password resets). Default disabled. When enabled, host/port/from are required and TLS certificate verification is mandatory: tls_mode defaults to starttls (requires server STARTTLS) and implicit TLS is supported; there is intentionally no insecure_skip_verify option. Loopback/private/CGNAT/link-local/metadata SMTP hosts are blocked by the strict SSRF dialer; internal relays require an operator-reviewed proxy/allowlist design. Email templates sanitize user-controlled fields against header injection and never include credentials, tokens, VKs or request payloads; alert email links are internal relative paths, while transactional email links use notifications.public_base_url plus a fixed /invite or /reset-password path.",
           "properties": {
             "enabled": {
               "type": "boolean",
@@ -1637,6 +1637,15 @@
           "minimum": 0,
           "default": 0,
           "description": "Optional in-app notification retention window in days. 0 (default) disables cleanup and keeps all notifications; a value > 0 registers a daily sidekiq cleanup job that deletes notifications older than the cutoff in bounded batches. First tick fires after the interval (no startup cleanup)."
+        },
+        "public_base_url": {
+          "type": "string",
+          "description": "Absolute http/https base URL used to build links in transactional emails (team invitations: <base>/invite/<token>; password resets: <base>/reset-password/<token>). Default empty: transactional email is then reported as not_configured and handlers fall back to returning a copyable link; alert emails still work. Must not contain userinfo, query, fragment, backslashes or path traversal. Request Host headers are never used to build links. Configurable only via config.json."
+        },
+        "transactional_enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether SMTP also delivers transactional emails (team invitations and admin-issued password resets). Default true when SMTP is enabled; set false to keep SMTP for alert email only. When SMTP is disabled, transactional email is disabled regardless of this flag (zero rows, zero network calls)."
         }
       },
       "additionalProperties": false

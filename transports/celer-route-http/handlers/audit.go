@@ -138,6 +138,10 @@ var auditAllowedFields = map[string]struct{}{
 	"session_id":                {},
 	"password_generated":        {},
 	"legacy":                    {},
+	"attempts":                  {},
+	"event_type":                {},
+	"delivery_id":               {},
+	"last_error":                {},
 }
 
 func truncateAuditString(v string, max int) string {

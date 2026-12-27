@@ -35,6 +35,7 @@ type Store interface {
 	ListTeamMembers(ctx context.Context, teamID string) ([]tables.TableTeamMember, error)
 	GetUserByID(ctx context.Context, id string) (*tables.TableUser, error)
 	GetTeam(ctx context.Context, id string) (*tables.TableTeam, error)
+	GetInvitationByID(ctx context.Context, id string) (*tables.TableInvitation, error)
 }
 
 // DispatchEnqueuer matches the sidekiq Runner's EnqueuePartitioned method.
@@ -172,6 +173,10 @@ type StatusResponse struct {
 	ConfigEditable  bool                     `json:"config_editable"`
 	DefaultDisabled bool                     `json:"default_disabled"`
 	Channels        map[string]ChannelStatus `json:"channels"`
+	// Transactional reports readiness of account-lifecycle emails over SMTP
+	// (invitation + password reset). Additive; contains no credentials or
+	// base-URL path/query.
+	Transactional TransactionalStatus `json:"transactional"`
 }
 
 func channelStatusFromConfig(cfg *Config, channel string) ChannelStatus {
@@ -248,6 +253,7 @@ func (s *Service) Status(ctx context.Context) StatusResponse {
 			ChannelSMTP:  channelStatusFromConfig(cfg, ChannelSMTP),
 			ChannelSlack: channelStatusFromConfig(cfg, ChannelSlack),
 		},
+		Transactional: cfg.TransactionalStatus(),
 	}
 	if s != nil && s.store != nil {
 		for _, ch := range []string{ChannelSMTP, ChannelSlack} {
@@ -450,6 +456,10 @@ func (s *Service) ProcessDue(ctx context.Context, limit int) (ProcessSummary, er
 
 func (s *Service) processOne(ctx context.Context, row *tables.TableExternalNotificationDelivery, summary *ProcessSummary) {
 	now := s.now()
+	if IsTransactionalEventType(row.EventType) {
+		s.processTransactionalOne(ctx, row, summary, now)
+		return
+	}
 	timeout := time.Duration(s.config.Delivery.AttemptTimeoutSeconds) * time.Second
 	if timeout <= 0 {
 		timeout = defaultAttemptTimeoutS * time.Second

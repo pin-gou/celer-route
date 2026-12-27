@@ -16,6 +16,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import EmailDeliveryStatusView from "@/components/emailDeliveryStatus";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import {
 	getErrorMessage,
@@ -24,7 +25,7 @@ import {
 	useResendMemberTeamInvitationMutation,
 	useRevokeMemberTeamInvitationMutation,
 } from "@/lib/store";
-import type { TeamInvitation, TeamRole } from "@/lib/store/apis/teamsApi";
+import type { EmailDeliveryStatus, TeamInvitation, TeamRole } from "@/lib/store/apis/teamsApi";
 import { Copy, Loader2, Plus, RefreshCw, Send, XCircle } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -60,7 +61,13 @@ export default function TeamWorkspaceInvitationsTab({ teamID, myRole }: Props) {
 	const [sheetOpen, setSheetOpen] = useState(false);
 	const [email, setEmail] = useState("");
 	const [role, setRole] = useState<TeamRole>("member");
-	const [issued, setIssued] = useState<{ email: string; token: string; link: string } | null>(null);
+	const [issued, setIssued] = useState<{
+		email: string;
+		token: string;
+		link: string;
+		emailStatus?: string;
+		emailDelivery?: EmailDeliveryStatus;
+	} | null>(null);
 	const [resendingID, setResendingID] = useState<string | null>(null);
 	const [revokeTarget, setRevokeTarget] = useState<TeamInvitation | null>(null);
 
@@ -75,7 +82,13 @@ export default function TeamWorkspaceInvitationsTab({ teamID, myRole }: Props) {
 		}
 		try {
 			const res = await createInvitation({ teamID, body: { email: trimmed, role } }).unwrap();
-			setIssued({ email: trimmed, token: res.token, link: res.link });
+			setIssued({
+				email: trimmed,
+				token: res.token,
+				link: res.link,
+				emailStatus: res.email_status ?? res.invitation?.email_delivery?.status,
+				emailDelivery: res.email_delivery ?? res.invitation?.email_delivery,
+			});
 			setEmail("");
 			setRole("member");
 			setSheetOpen(false);
@@ -95,6 +108,14 @@ export default function TeamWorkspaceInvitationsTab({ teamID, myRole }: Props) {
 		setResendingID(invitationID);
 		try {
 			const res = await resendInvitation({ teamID, invitationID }).unwrap();
+			const inv = invitations.find((item) => item.id === invitationID);
+			setIssued({
+				email: inv?.email ?? "",
+				token: res.token,
+				link: res.link,
+				emailStatus: res.email_status ?? res.email_delivery?.status,
+				emailDelivery: res.email_delivery,
+			});
 			toast.success(t("memberTeamWorkspace.invitations.resent"));
 			if (res.token) {
 				copyLink(res.token);
@@ -125,20 +146,27 @@ export default function TeamWorkspaceInvitationsTab({ teamID, myRole }: Props) {
 						<CardTitle className="text-base">{t("memberTeamWorkspace.invitations.issuedTitle", { email: issued.email })}</CardTitle>
 						<CardDescription>{t("memberTeamWorkspace.invitations.issuedDesc")}</CardDescription>
 					</CardHeader>
-					<CardContent className="flex flex-wrap items-center gap-2">
-						<code
-							className="bg-muted max-w-full flex-1 truncate rounded-sm px-2 py-1 text-xs"
-							data-testid="member-team-invitation-issued-link"
-						>
-							{issued.link}
-						</code>
-						<Button variant="outline" size="sm" onClick={() => copyLink(issued.token)} data-testid="member-team-invitation-issued-copy">
-							<Copy className="mr-1 h-3.5 w-3.5" />
-							{t("memberTeamWorkspace.invitations.copyLink")}
-						</Button>
-						<Button variant="ghost" size="sm" onClick={() => setIssued(null)} data-testid="member-team-invitation-issued-dismiss">
-							{t("memberTeamWorkspace.invitations.dismiss")}
-						</Button>
+					<CardContent className="space-y-3">
+						<EmailDeliveryStatusView
+							status={issued.emailStatus}
+							lastError={issued.emailDelivery?.last_error}
+							testID="member-team-invitation-issued-email-status"
+						/>
+						<div className="flex flex-wrap items-center gap-2">
+							<code
+								className="bg-muted max-w-full flex-1 truncate rounded-sm px-2 py-1 text-xs"
+								data-testid="member-team-invitation-issued-link"
+							>
+								{issued.link}
+							</code>
+							<Button variant="outline" size="sm" onClick={() => copyLink(issued.token)} data-testid="member-team-invitation-issued-copy">
+								<Copy className="mr-1 h-3.5 w-3.5" />
+								{t("memberTeamWorkspace.invitations.copyLink")}
+							</Button>
+							<Button variant="ghost" size="sm" onClick={() => setIssued(null)} data-testid="member-team-invitation-issued-dismiss">
+								{t("memberTeamWorkspace.invitations.dismiss")}
+							</Button>
+						</div>
 					</CardContent>
 				</Card>
 			) : null}
@@ -186,6 +214,7 @@ export default function TeamWorkspaceInvitationsTab({ teamID, myRole }: Props) {
 									<TableHead>{t("memberTeamWorkspace.invitations.colEmail")}</TableHead>
 									<TableHead>{t("memberTeamWorkspace.invitations.colRole")}</TableHead>
 									<TableHead>{t("memberTeamWorkspace.invitations.colStatus")}</TableHead>
+									<TableHead>{t("emailDelivery.label")}</TableHead>
 									<TableHead>{t("memberTeamWorkspace.invitations.colExpires")}</TableHead>
 									<TableHead>{t("memberTeamWorkspace.invitations.colActions")}</TableHead>
 								</TableRow>
@@ -203,6 +232,14 @@ export default function TeamWorkspaceInvitationsTab({ teamID, myRole }: Props) {
 											</TableCell>
 											<TableCell>
 												<Badge variant={invitationStatusVariant(invitation.status)}>{invitation.status}</Badge>
+											</TableCell>
+											<TableCell>
+												<EmailDeliveryStatusView
+													status={invitation.email_status ?? invitation.email_delivery?.status}
+													lastError={invitation.email_delivery?.last_error}
+													testID={`member-team-invitation-email-${invitation.id}`}
+													showHint={false}
+												/>
 											</TableCell>
 											<TableCell className="text-xs">{new Date(invitation.expires_at).toLocaleString()}</TableCell>
 											<TableCell>

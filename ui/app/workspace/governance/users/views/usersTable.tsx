@@ -22,6 +22,7 @@ import { Input } from "@/components/ui/input";
 import { Pagination } from "@/components/ui/pagination";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import EmailDeliveryStatusView from "@/components/emailDeliveryStatus";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import {
 	getErrorMessage,
@@ -32,6 +33,7 @@ import {
 	useResetUserPasswordTokenMutation,
 	useUpdateUserMutation,
 } from "@/lib/store";
+import type { EmailDeliveryStatus } from "@/lib/store/apis/teamsApi";
 import type { AdminUserView } from "@/lib/store/apis/usersApi";
 import { localizeSecurityErrorMessage } from "@/lib/utils/securityErrorMessages";
 import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
@@ -77,7 +79,12 @@ export default function UsersTable() {
 	const [pendingDisableVks, setPendingDisableVks] = useState<AdminUserView | null>(null);
 	const [editingUser, setEditingUser] = useState<AdminUserView | null>(null);
 	const [pendingReset, setPendingReset] = useState<AdminUserView | null>(null);
-	const [resetToken, setResetToken] = useState<string | null>(null);
+	const [resetResult, setResetResult] = useState<{
+		token: string;
+		link?: string;
+		emailStatus?: string;
+		emailDelivery?: EmailDeliveryStatus;
+	} | null>(null);
 
 	const queryParams = useMemo(
 		() => ({
@@ -144,7 +151,12 @@ export default function UsersTable() {
 	const onResetPasswordToken = async (user: AdminUserView) => {
 		try {
 			const res = await resetUserPasswordToken(user.id).unwrap();
-			setResetToken(res.token);
+			setResetResult({
+				token: res.token,
+				link: res.link,
+				emailStatus: res.email_status ?? res.email_delivery?.status,
+				emailDelivery: res.email_delivery,
+			});
 			setPendingReset(user);
 			toast.success(t("users.resetTokenIssued"));
 		} catch (e) {
@@ -436,26 +448,31 @@ export default function UsersTable() {
 
 			<EditUserSheet user={editingUser} open={!!editingUser} onOpenChange={(open) => !open && setEditingUser(null)} />
 
-			<Dialog open={!!resetToken} onOpenChange={(open) => !open && setResetToken(null)}>
-				<DialogContent>
+			<Dialog open={!!resetResult} onOpenChange={(open) => !open && setResetResult(null)}>
+				<DialogContent data-testid="users-reset-dialog">
 					<DialogHeader>
 						<DialogTitle>{t("users.resetTokenTitle", { email: pendingReset?.email })}</DialogTitle>
 						<DialogDescription>{t("users.resetTokenDesc")}</DialogDescription>
 					</DialogHeader>
+					<EmailDeliveryStatusView
+						status={resetResult?.emailStatus}
+						lastError={resetResult?.emailDelivery?.last_error}
+						testID="users-reset-email-status"
+					/>
 					<div className="bg-muted flex items-center gap-2 rounded-sm p-3 font-mono text-xs">
 						<code className="flex-1 break-all" data-testid="users-reset-token">
-							{resetToken ?? (isResetting ? t("users.loading") : "")}
+							{resetResult?.token ?? (isResetting ? t("users.loading") : "")}
 						</code>
-						{resetToken && (
-							<Button variant="ghost" size="icon" onClick={() => copy(resetToken)} data-testid="users-reset-token-copy">
+						{resetResult?.token && (
+							<Button variant="ghost" size="icon" onClick={() => copy(resetResult.token)} data-testid="users-reset-token-copy">
 								<Copy className="h-4 w-4" />
 							</Button>
 						)}
 					</div>
-					{resetToken &&
+					{resetResult?.token &&
 						(() => {
 							const origin = typeof window !== "undefined" ? window.location.origin : "";
-							const fullLink = `${origin}/reset-password/${resetToken}`;
+							const fullLink = `${origin}/reset-password/${resetResult.token}`;
 							return (
 								<div className="space-y-2">
 									<p className="text-muted-foreground text-xs">{t("users.resetFullLinkLabel")}</p>
@@ -484,7 +501,7 @@ export default function UsersTable() {
 							);
 						})()}
 					<DialogFooter>
-						<Button onClick={() => setResetToken(null)} data-testid="users-reset-token-close">
+						<Button onClick={() => setResetResult(null)} data-testid="users-reset-token-close">
 							{t("users.close")}
 						</Button>
 					</DialogFooter>
