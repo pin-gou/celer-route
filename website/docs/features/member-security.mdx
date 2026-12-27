@@ -18,12 +18,22 @@ sidebar_position: 7
 - 密码哈希使用 **bcrypt**；用户名与密码存放在 config store（SQLite / Postgres）。
 - 成员会话与管理员会话通过 `sessions.kind` 区分；成员会话记录 `user_id`。
 
-## 邀请与重置令牌
+## 邀请与密码重置令牌
 
-- 管理员在团队下创建邀请，生成一次性链接 `/invite/<token>`（7 天有效）。
-- 邀请可在管理端复制、重发（轮换 token 并续期）、吊销；被邀请人也可在落地页拒绝。
-- 管理员「重置密码令牌」复用同一 `/invite/<token>` 接受流程。
+团队邀请与管理员签发的密码重置令牌共用 `invitations` 表，但按 additive `purpose`
+（`team_invite` 默认 / `password_reset`）严格隔离：
+
+- 团队邀请在团队下创建，一次性链接 `/invite/<token>`（7 天有效）；可在管理端复制、重发（轮换 token 并续期）、吊销，
+  被邀请人可拒绝。详见 [团队邀请与密码重置](./invitation-password-reset)。
+- 已有 **active** 用户接受团队邀请时，必须使用匹配的 member 会话或提供当前密码（`current_password`），
+  **绝不覆盖密码或撤销既有会话**；新邮箱/历史 pending 用户按统一密码策略设置新密码；disabled 用户 409 拒绝。
+- 管理员「重置密码令牌」生成独立 `password_reset` 用途链接 `/reset-password/<token>`（不依赖团队/成员关系，
+  无团队用户也可重置）；公开端点为 `/api/password-resets/{token}` GET/accept/decline。重置不改 `team_members`，
+  撤销该用户既有 member 会话，disabled 409；重置令牌无法用于团队邀请，团队邀请令牌也无法用于重置。
+- 旧历史 pending 重置行迁移后默认 `team_invite`，旧 `/invite/<token>` 不再承担密码重置，需管理员重新签发。
 - 接受邀请/重置令牌在事务内完成；已被使用、已吊销、已过期或已拒绝的链接显示终态失败页。
+- 公开邀请/重置端点均使用单节点内存滑动窗口限流（按 action + 客户端 IP，超限 429 + `Retry-After`；
+  多节点/公网部署仍需网关或反向代理限流）。
 
 ## 统一密码策略
 
@@ -41,11 +51,11 @@ sidebar_position: 7
 | 动作 | 会话与账号行为 |
 |------|----------------|
 | 成员自助改密 | 删除该用户既有 member 会话（旧 cookie 401），admin 会话不受影响 |
-| 管理员重置密码令牌接受 | 事务内更新密码并撤销该用户既有 member 会话 |
+| 管理员重置密码令牌接受（`password_reset` 用途） | 事务内更新密码并撤销该用户既有 member 会话；不触碰 `team_members`/`role_in_team` |
 | 成员「退出所有设备」 | 删除该用户既有 member 会话 |
 | 管理员停用用户（disable 或更新 status=disabled） | 原子设置 `status=disabled` 并撤销该用户 member 会话；重新启用后旧 cookie 仍失效 |
 | 对 disabled 用户发重置令牌 | 返回 409，保持 disabled（需管理员显式重新启用） |
-| 对 disabled 用户使用既有邀请/重置接受 | 拒绝，不静默激活账号 |
+| 对 disabled 用户使用团队邀请/密码重置接受 | 409 拒绝，不静默激活账号，不修改密码 |
 | 旧成员会话（`sessions.user_id IS NULL`） | 无法按用户撤销，保留最长 30 天自然过期；建议受影响的旧部署让成员重新登录 |
 
 ## Cookie `Secure`
@@ -54,13 +64,12 @@ sidebar_position: 7
 `X-Forwarded-Proto: https` **或**直连 TLS（`ctx.IsTLS()`）；纯 HTTP 时不带 `Secure`。
 cookie 保持 HttpOnly、SameSite 与既有路径/过期语义。
 
-## 尚未实现的认证基线
+## 认证防护现状与边界
 
-当前版本**未实现**：
+- 管理员/成员登录失败限流（单节点内存，429 + `Retry-After`）、管理员多账号/RBAC、管理员 TOTP 2FA、
+  会话管理已实现（详见 `login-rate-limiting`、`admin-accounts-rbac`、`admin-2fa`、`session-management`）；
+- 公开邀请/密码重置端点另有独立的单节点内存滑动窗口限流（见 [团队邀请与密码重置](./invitation-password-reset)）；
+- 仍**未实现**：成员 TOTP/2FA、多节点共享限流/持久化失败计数、OIDC/SSO/SAML/LDAP。
 
-- 登录失败次数限制/限流/锁定；
-- 2FA/TOTP；
-- 多管理员/RBAC 新资源。
-
-部署建议：在公网暴露前通过反向代理做登录接口限流、网络隔离与 TLS 终止，并关注后续独立安全立项。
+部署建议：在公网暴露前通过反向代理配置集群级限流、网络隔离与 TLS 终止。
 临时令牌仅用于特定受控场景（如 MCP per-user OAuth），不等同于管理员/成员会话。

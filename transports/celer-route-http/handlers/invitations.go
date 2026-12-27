@@ -9,10 +9,8 @@ import (
 
 	"github.com/fasthttp/router"
 	"github.com/pin-gou/celer-route/core/schemas"
-	"github.com/pin-gou/celer-route/framework/auth"
 	"github.com/pin-gou/celer-route/framework/configstore"
 	"github.com/pin-gou/celer-route/framework/configstore/tables"
-	"github.com/pin-gou/celer-route/framework/encrypt"
 	"github.com/pin-gou/celer-route/transports/celer-route-http/lib"
 	"github.com/valyala/fasthttp"
 )
@@ -33,12 +31,29 @@ type InvitationHandler struct {
 	// Nil on deployments without the governance plugin (the DB flags still
 	// apply on the next load).
 	governanceManager GovernanceManager
+	publicLimiter     *PublicRateLimiter
 }
 
 // NewInvitationHandler builds the handler. store must be non-nil.
 // governanceManager may be nil when the governance plugin is not loaded.
 func NewInvitationHandler(store configstore.ConfigStore, governanceManager GovernanceManager) *InvitationHandler {
-	return &InvitationHandler{store: store, governanceManager: governanceManager}
+	return &InvitationHandler{
+		store:             store,
+		governanceManager: governanceManager,
+		publicLimiter:     NewPublicRateLimiter(PublicRateLimiterOptions{}),
+	}
+}
+
+// SetPublicRateLimiter swaps the in-memory public-endpoint limiter (tests/tuning).
+func (h *InvitationHandler) SetPublicRateLimiter(l *PublicRateLimiter) {
+	h.publicLimiter = l
+}
+
+func (h *InvitationHandler) limiter() *PublicRateLimiter {
+	if h == nil {
+		return nil
+	}
+	return h.publicLimiter
 }
 
 // RegisterRoutes wires the four invitation endpoints onto the supplied
@@ -91,8 +106,8 @@ func (h *InvitationHandler) createInvitation(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
 		return
 	}
-	email := strings.ToLower(strings.TrimSpace(payload.Email))
-	if email == "" || !strings.Contains(email, "@") {
+	email, emailErr := normalizeInvitationEmail(payload.Email)
+	if emailErr != nil {
 		SendError(ctx, fasthttp.StatusBadRequest, "Valid email is required")
 		return
 	}
@@ -119,9 +134,10 @@ func (h *InvitationHandler) createInvitation(ctx *fasthttp.RequestCtx) {
 
 	inv, err := createInvitationRecord(ctx, h.store, teamID, email, role, creatorID, ttl)
 	if err != nil {
+		status, msg := invitationCreateErrorResponse(err)
 		logAudit("invitation.create", auditActorAdmin, creatorID, auditOutcomeFail,
 			"team_id", teamID, "reason", "create_failed")
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to create invitation: %v", err))
+		SendError(ctx, status, msg)
 		return
 	}
 	logAudit("invitation.create", auditActorAdmin, creatorID, auditOutcomeOK,
@@ -134,7 +150,7 @@ func (h *InvitationHandler) createInvitation(ctx *fasthttp.RequestCtx) {
 		TargetID:   inv.ID,
 		TeamID:     teamID,
 		Summary:    fmt.Sprintf("created invitation for %s as %s", inv.Email, inv.RoleInTeam),
-		After:      map[string]any{"team_id": teamID, "invitation_id": inv.ID, "email": inv.Email, "role_in_team": inv.RoleInTeam, "status": inv.Status},
+		After:      map[string]any{"team_id": teamID, "invitation_id": inv.ID, "email": inv.Email, "role_in_team": inv.RoleInTeam, "status": inv.Status, "purpose": inv.Purpose},
 	})
 	SendJSONWithStatus(ctx, map[string]any{
 		"invitation": invitationView(inv),
@@ -216,7 +232,7 @@ func (h *InvitationHandler) revokeInvitation(ctx *fasthttp.RequestCtx) {
 		TeamID:     inv.TeamID,
 		Summary:    fmt.Sprintf("revoked invitation for %s", inv.Email),
 		Before:     map[string]any{"status": tables.InvitationStatusPending},
-		After:      map[string]any{"status": inv.Status, "role_in_team": inv.RoleInTeam, "invitation_id": inv.ID, "team_id": inv.TeamID},
+		After:      map[string]any{"status": inv.Status, "role_in_team": inv.RoleInTeam, "invitation_id": inv.ID, "team_id": inv.TeamID, "purpose": inv.Purpose},
 	})
 	SendJSON(ctx, map[string]any{"invitation": invitationView(inv)})
 }
@@ -258,7 +274,7 @@ func (h *InvitationHandler) resendInvitation(ctx *fasthttp.RequestCtx) {
 		TargetID:   inv.ID,
 		TeamID:     teamID,
 		Summary:    fmt.Sprintf("resent invitation for %s", inv.Email),
-		After:      map[string]any{"team_id": teamID, "invitation_id": inv.ID, "role_in_team": inv.RoleInTeam, "status": inv.Status},
+		After:      map[string]any{"team_id": teamID, "invitation_id": inv.ID, "role_in_team": inv.RoleInTeam, "status": inv.Status, "purpose": inv.Purpose},
 	})
 	SendJSON(ctx, map[string]any{
 		"token":      inv.Token,
@@ -474,6 +490,9 @@ func teamMemberView(m *tables.TableTeamMember) map[string]any {
 // without leaking any admin-only fields. Token collisions are protected
 // by the unique index on invitations.token.
 func (h *InvitationHandler) getInvitationByToken(ctx *fasthttp.RequestCtx) {
+	if !allowPublicRequest(ctx, h.limiter(), "invitation.get") {
+		return
+	}
 	token := ctx.UserValue("token").(string)
 	if token == "" {
 		SendError(ctx, fasthttp.StatusBadRequest, "token is required")
@@ -484,7 +503,9 @@ func (h *InvitationHandler) getInvitationByToken(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load invitation: %v", err))
 		return
 	}
-	if inv == nil {
+	// Password-reset tokens are not team invitations: collapse them into the
+	// same not-found response as an unknown token (no purpose oracle).
+	if inv == nil || inv.EffectivePurpose() != tables.InvitationPurposeTeamInvite {
 		SendError(ctx, fasthttp.StatusNotFound, "Invitation not found")
 		return
 	}
@@ -504,8 +525,18 @@ func (h *InvitationHandler) getInvitationByToken(ctx *fasthttp.RequestCtx) {
 	if team, terr := h.store.GetTeam(ctx, inv.TeamID); terr == nil && team != nil {
 		teamName = team.Name
 	}
+	// Additive account hint visible only to the holder of the token: lets the
+	// accept page branch between setting a new password (new/pending account)
+	// and proving ownership of an already-active account. No email/status/id is
+	// exposed beyond these booleans.
+	existingAccount := false
+	requiresCurrentPassword := false
+	if user, uerr := h.store.GetUserByEmail(ctx, inv.Email); uerr == nil && user != nil {
+		existingAccount = true
+		requiresCurrentPassword = user.Status == tables.UserStatusActive
+	}
 	SendJSON(ctx, map[string]any{
-		"invitation": publicInvitationView(inv, teamName),
+		"invitation": publicInvitationView(inv, teamName, existingAccount, requiresCurrentPassword),
 		"usable":     inv.IsUsable(now),
 	})
 }
@@ -521,98 +552,149 @@ func (h *InvitationHandler) getInvitationByToken(ctx *fasthttp.RequestCtx) {
 // membership row on the next page load and presses the "issue VK"
 // button. That keeps the "admin owns VK lifecycle" guarantee intact.
 func (h *InvitationHandler) acceptInvitation(ctx *fasthttp.RequestCtx) {
+	if !allowPublicRequest(ctx, h.limiter(), "invitation.accept") {
+		return
+	}
 	token := ctx.UserValue("token").(string)
 	if token == "" {
 		SendError(ctx, fasthttp.StatusBadRequest, "token is required")
 		return
 	}
 	payload := struct {
-		Password    string `json:"password"`
-		DisplayName string `json:"display_name,omitempty"`
+		Password        string `json:"password"`
+		CurrentPassword string `json:"current_password"`
+		DisplayName     string `json:"display_name,omitempty"`
 	}{}
-	if err := json.Unmarshal(ctx.PostBody(), &payload); err != nil {
-		SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
-		return
-	}
-	if payload.Password == "" {
-		SendError(ctx, fasthttp.StatusBadRequest, "password is required")
-		return
+	if len(ctx.PostBody()) > 0 {
+		if err := json.Unmarshal(ctx.PostBody(), &payload); err != nil {
+			SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
+			return
+		}
 	}
 
-	inv, err := h.store.GetInvitationByToken(ctx, token)
-	if err != nil {
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load invitation: %v", err))
-		return
+	// Best-effort audit metadata (the service re-reads/re-validates under lock).
+	var invForAudit *tables.TableInvitation
+	if inv, ierr := h.store.GetInvitationByToken(ctx, token); ierr == nil {
+		invForAudit = inv
 	}
-	now := time.Now().UTC()
-	if inv == nil || !inv.IsUsable(now) {
-		SendError(ctx, fasthttp.StatusGone, "Invitation is no longer valid")
-		return
-	}
-
-	// Hash the password BEFORE opening the transaction. bcrypt is
-	// deliberately CPU-bound and slow; running it inside the tx would hold a
-	// write lock (SQLite) or a pooled connection (Postgres) for the whole
-	// KDF. The store re-validates the token under a row lock, so moving the
-	// hash out does not weaken the single-use guarantee.
-	if strings.TrimSpace(payload.Password) == "" {
-		SendError(ctx, fasthttp.StatusBadRequest, "password is required")
-		return
-	}
-	// Members share the exact admin password baseline (12+ chars with upper,
-	// lower, digit, special). Enforce it before bcrypt hashing so weak
-	// passwords never reach the store, regardless of what the UI allowed.
-	if failures := auth.GetPasswordPolicyFailures(payload.Password); len(failures) > 0 {
-		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("password must include %s", strings.Join(failures, ", ")))
-		return
-	}
-	passwordHash, err := encrypt.Hash(payload.Password)
-	if err != nil {
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to hash password: %v", err))
-		return
+	invID, teamID := "", ""
+	if invForAudit != nil {
+		invID, teamID = invForAudit.ID, invForAudit.TeamID
 	}
 
-	// Single atomic transaction so a mid-flight failure can't leave a
-	// half-accepted invite (C-3). The store re-reads and re-locks the
-	// invitation row, which also closes the double-accept race the pre-check
-	// above cannot: two concurrent requests both pass IsUsable here, but only
-	// the row-lock winner sees a pending invitation.
-	result, err := h.store.AcceptInvitationTx(ctx, configstore.AcceptInvitationInput{
-		Token:        token,
-		PasswordHash: passwordHash,
-		DisplayName:  payload.DisplayName,
-		Now:          now,
+	result, err := AcceptTeamInvitation(ctx, h.store, TeamInvitationAcceptRequest{
+		Token:           token,
+		Password:        payload.Password,
+		CurrentPassword: payload.CurrentPassword,
+		DisplayName:     payload.DisplayName,
+		SessionUserID:   memberSessionUserIDFromRequest(ctx, h.store),
 	})
 	if err != nil {
-		invID := ""
-		if inv != nil {
-			invID = inv.ID
-		}
+		var policyErr *PasswordPolicyError
 		switch {
-		case errors.Is(err, configstore.ErrInvitationNotFound),
-			errors.Is(err, configstore.ErrInvitationNotUsable):
+		case errors.Is(err, ErrTeamInvitationNotFound),
+			errors.Is(err, ErrTeamInvitationNotUsable):
 			logAudit("invitation.accept", auditActorMember, "", auditOutcomeFail,
 				"invitation_id", invID, "reason", "not_usable")
+			persistAuditEvent(ctx, h.store, auditEvent{
+				ActorType: auditActorMember, Action: "invitation.accept",
+				TargetType: "invitation", TargetID: invID, TeamID: teamID,
+				Summary: "invitation acceptance rejected: not usable",
+				After:   map[string]any{"invitation_id": invID, "team_id": teamID, "outcome": auditOutcomeFail, "reason": "not_usable"},
+			})
 			SendError(ctx, fasthttp.StatusGone, "Invitation is no longer valid")
-		case errors.Is(err, configstore.ErrUserDisabled):
+		case errors.Is(err, ErrTeamInvitationUserDisabled):
 			logAudit("invitation.accept", auditActorMember, "", auditOutcomeFail,
 				"invitation_id", invID, "reason", "user_disabled")
+			persistAuditEvent(ctx, h.store, auditEvent{
+				ActorType: auditActorMember, Action: "invitation.accept",
+				TargetType: "invitation", TargetID: invID, TeamID: teamID,
+				Summary: "invitation acceptance rejected: user disabled",
+				After:   map[string]any{"invitation_id": invID, "team_id": teamID, "outcome": auditOutcomeFail, "reason": "user_disabled"},
+			})
 			SendError(ctx, fasthttp.StatusConflict, "User account is disabled; ask an administrator to re-enable the account before accepting a password reset")
+		case errors.Is(err, ErrTeamInvitationPasswordRequired):
+			SendError(ctx, fasthttp.StatusBadRequest, "password is required")
+		case errors.As(err, &policyErr):
+			SendError(ctx, fasthttp.StatusBadRequest, policyErr.Error())
+		case errors.Is(err, ErrTeamInvitationPasswordNotAllowed):
+			logAudit("invitation.accept", auditActorMember, "", auditOutcomeFail,
+				"invitation_id", invID, "reason", "password_overwrite_blocked")
+			persistAuditEvent(ctx, h.store, auditEvent{
+				ActorType: auditActorMember, Action: "invitation.accept",
+				TargetType: "invitation", TargetID: invID, TeamID: teamID,
+				Summary: "invitation acceptance rejected: existing account cannot set a password",
+				After:   map[string]any{"invitation_id": invID, "team_id": teamID, "outcome": auditOutcomeFail, "reason": "password_overwrite_blocked"},
+			})
+			SendError(ctx, fasthttp.StatusBadRequest, "Existing account cannot set a new password via a team invitation; sign in or provide current_password")
+		case errors.Is(err, ErrTeamInvitationExistingAccountRequired):
+			logAudit("invitation.accept", auditActorMember, "", auditOutcomeFail,
+				"invitation_id", invID, "reason", "existing_account_verification_required")
+			persistAuditEvent(ctx, h.store, auditEvent{
+				ActorType: auditActorMember, Action: "invitation.accept",
+				TargetType: "invitation", TargetID: invID, TeamID: teamID,
+				Summary: "invitation acceptance rejected: existing account verification required",
+				After:   map[string]any{"invitation_id": invID, "team_id": teamID, "outcome": auditOutcomeFail, "reason": "existing_account_verification_required"},
+			})
+			SendError(ctx, fasthttp.StatusBadRequest, "Current password is required to accept this invitation for an existing account")
+		case errors.Is(err, ErrTeamInvitationCurrentPasswordIncorrect):
+			logAudit("invitation.accept", auditActorMember, "", auditOutcomeFail,
+				"invitation_id", invID, "reason", "current_password_incorrect")
+			persistAuditEvent(ctx, h.store, auditEvent{
+				ActorType: auditActorMember, Action: "invitation.accept",
+				TargetType: "invitation", TargetID: invID, TeamID: teamID,
+				Summary: "invitation acceptance rejected: current password incorrect",
+				After:   map[string]any{"invitation_id": invID, "team_id": teamID, "outcome": auditOutcomeFail, "reason": "current_password_incorrect"},
+			})
+			SendError(ctx, fasthttp.StatusBadRequest, "Current password is incorrect")
+		case errors.Is(err, configstore.ErrLastTeamOwner):
+			logAudit("invitation.accept", auditActorMember, "", auditOutcomeFail,
+				"invitation_id", invID, "reason", "last_team_owner")
+			persistAuditEvent(ctx, h.store, auditEvent{
+				ActorType: auditActorMember, Action: "invitation.accept",
+				TargetType: "invitation", TargetID: invID, TeamID: teamID,
+				Summary: "invitation acceptance rejected: last active team owner",
+				After:   map[string]any{"invitation_id": invID, "team_id": teamID, "outcome": auditOutcomeFail, "reason": "last_team_owner"},
+			})
+			SendError(ctx, fasthttp.StatusConflict, "Cannot demote the last active team owner; promote another member to owner first")
 		default:
 			logAudit("invitation.accept", auditActorMember, "", auditOutcomeFail,
 				"invitation_id", invID, "reason", "accept_failed")
+			persistAuditEvent(ctx, h.store, auditEvent{
+				ActorType: auditActorMember, Action: "invitation.accept",
+				TargetType: "invitation", TargetID: invID, TeamID: teamID,
+				Summary: "invitation acceptance failed",
+				After:   map[string]any{"invitation_id": invID, "team_id": teamID, "outcome": auditOutcomeFail, "reason": "accept_failed"},
+			})
 			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to accept invitation: %v", err))
 		}
 		return
 	}
 
+	cancelledIDs := make([]string, 0, len(result.CancelledKeyRequests))
+	for _, req := range result.CancelledKeyRequests {
+		if req != nil {
+			cancelledIDs = append(cancelledIDs, req.ID)
+			notifyJoinRequestAutoCancelledBestEffort(ctx, h.store, req)
+		}
+	}
 	logAudit("invitation.accept", auditActorMember, result.User.ID, auditOutcomeOK,
 		"invitation_id", result.Invitation.ID, "team_id", result.Invitation.TeamID, "role", result.Invitation.RoleInTeam)
 	persistAuditEvent(ctx, h.store, auditEvent{
 		ActorType: auditActorMember, ActorID: result.User.ID, Action: "invitation.accept",
 		TargetType: "invitation", TargetID: result.Invitation.ID, TeamID: result.Invitation.TeamID,
 		Summary: fmt.Sprintf("accepted invitation for team %s as %s", result.Invitation.TeamID, result.Invitation.RoleInTeam),
-		After:   map[string]any{"invitation_id": result.Invitation.ID, "team_id": result.Invitation.TeamID, "user_id": result.User.ID, "role_in_team": result.Invitation.RoleInTeam, "status": result.Invitation.Status},
+		After: map[string]any{
+			"invitation_id":             result.Invitation.ID,
+			"team_id":                   result.Invitation.TeamID,
+			"user_id":                   result.User.ID,
+			"role_in_team":              result.Invitation.RoleInTeam,
+			"status":                    result.Invitation.Status,
+			"purpose":                   result.Invitation.EffectivePurpose(),
+			"existing_account":          result.ExistingAccount,
+			"accepted_via":              result.AcceptedVia,
+			"cancelled_key_request_ids": cancelledIDs,
+		},
 	})
 	// A membership created/reactivated by accepting an invitation may have a
 	// retained team member quota (D5) from a prior tenure; refresh it now so it
@@ -620,10 +702,45 @@ func (h *InvitationHandler) acceptInvitation(ctx *fasthttp.RequestCtx) {
 	reloadTeamMemberQuota(ctx, h.governanceManager, result.Invitation.TeamID, result.User.ID, "accepting invitation")
 	notifyInvitationAcceptedBestEffort(ctx, h.store, result.Invitation.TeamID, result.Invitation.ID, result.User.ID)
 	SendJSONWithStatus(ctx, map[string]any{
-		"message": "Invitation accepted",
-		"user":    memberUserView(result.User),
-		"team_id": result.Invitation.TeamID,
+		"message":          "Invitation accepted",
+		"user":             memberUserView(result.User),
+		"team_id":          result.Invitation.TeamID,
+		"existing_account": result.ExistingAccount,
+		"accepted_via":     result.AcceptedVia,
 	}, fasthttp.StatusCreated)
+}
+
+// memberSessionUserIDFromRequest resolves the member session cookie/Bearer
+// token to its owning user id, rejecting wrong-kind/expired/mismatched rows.
+// It returns "" when there is no valid member session; callers treat that as
+// an unauthenticated request.
+func memberSessionUserIDFromRequest(ctx *fasthttp.RequestCtx, store configstore.ConfigStore) string {
+	if ctx == nil || store == nil {
+		return ""
+	}
+	token := extractMemberToken(ctx)
+	if token == "" {
+		return ""
+	}
+	random := memberRandomSessionToken(token)
+	userID, _ := decodeMemberTokenToUserID(token)
+	if random == "" || userID == "" {
+		return ""
+	}
+	session, err := store.GetSession(ctx, random)
+	if err != nil || session == nil || session.ExpiresAt.Before(time.Now()) {
+		return ""
+	}
+	if session.Kind != tables.SessionKindMember {
+		return ""
+	}
+	// Require the session row to be bound to the same user encoded in the
+	// token (legacy user_id=NULL sessions cannot authorize the existing-account
+	// shortcut).
+	if session.UserID == nil || *session.UserID != userID {
+		return ""
+	}
+	return userID
 }
 
 // declineInvitation handles POST /api/invitations/:token/decline. Public
@@ -632,6 +749,9 @@ func (h *InvitationHandler) acceptInvitation(ctx *fasthttp.RequestCtx) {
 // already-terminal tokens all map to 410 Gone so token validity is not an
 // oracle, and a repeat decline can never overwrite a terminal state.
 func (h *InvitationHandler) declineInvitation(ctx *fasthttp.RequestCtx) {
+	if !allowPublicRequest(ctx, h.limiter(), "invitation.decline") {
+		return
+	}
 	token := ctx.UserValue("token").(string)
 	if token == "" {
 		SendError(ctx, fasthttp.StatusBadRequest, "token is required")
@@ -673,13 +793,20 @@ func invitationView(i *tables.TableInvitation) map[string]any {
 	if i == nil {
 		return nil
 	}
+	rawStatus := i.OriginalStatus
+	if rawStatus == "" {
+		rawStatus = i.Status
+	}
+	resendable := rawStatus == tables.InvitationStatusPending
 	return map[string]any{
 		"id":                 i.ID,
 		"team_id":            i.TeamID,
 		"email":              i.Email,
 		"token":              i.Token,
+		"purpose":            i.EffectivePurpose(),
 		"role_in_team":       i.RoleInTeam,
-		"status":             i.Status,
+		"status":             i.EffectiveStatus(time.Now().UTC()),
+		"resendable":         resendable,
 		"created_by_user_id": i.CreatedByUserID,
 		"expires_at":         i.ExpiresAt.UTC().Format(time.RFC3339),
 		"accepted_at":        timeOrNil(i.AcceptedAt),
@@ -693,16 +820,18 @@ func invitationView(i *tables.TableInvitation) map[string]any {
 // already been shared cannot be re-fetched to learn who created it.
 // team_name is resolved by the caller from ConfigStore.GetTeam so the accept
 // page can render a human-readable team heading.
-func publicInvitationView(i *tables.TableInvitation, teamName string) map[string]any {
+func publicInvitationView(i *tables.TableInvitation, teamName string, existingAccount, requiresCurrentPassword bool) map[string]any {
 	if i == nil {
 		return nil
 	}
 	return map[string]any{
-		"team_id":      i.TeamID,
-		"team_name":    teamName,
-		"role_in_team": i.RoleInTeam,
-		"status":       i.Status,
-		"expires_at":   i.ExpiresAt.UTC().Format(time.RFC3339),
+		"team_id":                   i.TeamID,
+		"team_name":                 teamName,
+		"role_in_team":              i.RoleInTeam,
+		"status":                    i.EffectiveStatus(time.Now().UTC()),
+		"expires_at":                i.ExpiresAt.UTC().Format(time.RFC3339),
+		"existing_account":          existingAccount,
+		"requires_current_password": requiresCurrentPassword,
 	}
 }
 

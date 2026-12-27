@@ -30,6 +30,7 @@ func TestAuditActionCoverageChecklist(t *testing.T) {
 		{"membervirtualkeys.go", []string{"member_vk.rotate", "member_vk.disable"}},
 		{"memberselftest.go", []string{"virtual_key.self_test_token_issue", "virtual_key.self_test", "virtual_key.self_test_fail"}},
 		{"invitations.go", []string{"invitation.create", "invitation.resend", "invitation.revoke", "invitation.accept", "invitation.decline", "team_member.role_change", "team_member.remove"}},
+		{"passwordresets.go", []string{"user.password_reset_accept", "user.password_reset_decline"}},
 		{"keyrequests.go", []string{"key_request.approve", "key_request.reject"}},
 		{"usermanagement.go", []string{"user.role_change", "user.status_change", "user.disable", "user.disable_vks", "user.reset_password_token", "user.delete"}},
 		{"teamworkspace.go", []string{"team_member.role_change", "team_member.remove", "invitation.create", "invitation.resend", "invitation.revoke", "key_request.approve", "key_request.reject", "team_member_quota.upsert", "team_member_quota.delete"}},
@@ -57,7 +58,7 @@ func TestAuditActionCoverageChecklist(t *testing.T) {
 // accidentally admitting credential/payload keys.
 func TestAuditWhitelistExcludesSecretFields(t *testing.T) {
 	forbidden := []string{
-		"api_key", "apikey", "password", "password_hash", "token", "access_token", "refresh_token",
+		"api_key", "apikey", "password", "current_password", "new_password", "password_hash", "token", "access_token", "refresh_token",
 		"secret", "provider_key", "value", "virtual_key_value", "authorization", "cookie", "headers",
 		"payload", "raw_request", "raw_response", "input_history", "output_message", "totp_secret",
 		"backup_codes", "session_token",
@@ -67,7 +68,7 @@ func TestAuditWhitelistExcludesSecretFields(t *testing.T) {
 		assert.Falsef(t, exists, "audit whitelist must not allow sensitive field %q", key)
 	}
 	// Known safe fields stay allowed.
-	for _, key := range []string{"role", "role_in_team", "status", "reason", "reconciliation_id", "ratio", "provider"} {
+	for _, key := range []string{"role", "role_in_team", "status", "reason", "purpose", "existing_account", "reconciliation_id", "ratio", "provider"} {
 		_, exists := auditAllowedFields[key]
 		assert.Truef(t, exists, "audit whitelist missing safe field %q", key)
 	}

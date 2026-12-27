@@ -27,15 +27,19 @@
 |---|---|---|
 | `users` | 全局人员账号 | `status` = pending（受邀未设密码）/ active / disabled；`role` = admin / member |
 | `team_members` | 人 × 团队 | `role_in_team` = owner / admin / member；`status` = invited / active / **removed（软删，保留历史归因）** |
-| `invitations` | 邀请 / 重设密码令牌 | 7 天 TTL，token 唯一，状态留痕作审计 |
+| `invitations` | 团队邀请 / 独立密码重置令牌 | 7 天 TTL，token 唯一，`purpose`=team_invite（默认）/password_reset 严格隔离；团队邀请绑定团队，密码重置不依赖团队/成员关系 |
 | `sessions.kind` | 区分 admin 会话与 member 会话 | 成员登录独立于 dashboard admin |
 
 ### 业务流程
 
 ```
 管理员在团队下创建邀请 (/api/governance/teams/{id}/invitations)
-   ↓  生成一次性链接 /invite/<token>（7 天有效；列表可再次复制/重发/吊销，被邀请人可拒绝）
-被邀请人打开 /invite/<token>，提交密码 (/api/invitations/{token}/accept)   ← 事务：建 user + 建 team_members + 标记 accepted
+   ↓  校验团队存在/邮箱/非 active 成员；同团队同邮箱旧 pending 自动失效；生成一次性链接 /invite/<token>（7 天有效；列表可再次复制/重发/吊销，被邀请人可拒绝）
+被邀请人打开 /invite/<token>：新邮箱/历史 pending 用户设置密码 (/api/invitations/{token}/accept)；
+已有 active 账号必须使用匹配的 member 会话或提交当前密码（current_password）接受 ← 绝不覆盖密码/撤销会话；
+事务：建/激活 user + 建 team_members + 取消 pending join_team + 标记 accepted（最后 active owner 守卫 409）
+   ↓
+管理员「重置密码令牌」(/api/governance/users/{id}/reset-password-token) 生成独立 /reset-password/<token>（password_reset 用途；无团队用户也可用；不改 team_members；接受后撤销 member 会话）
    ↓
 成员独立登录 (/api/member/login，登录页 /member) → 进入成员门户 /member/*
    ├─ 首页 /member/home（账号信息、团队与角色、快捷入口；owner/admin 可见「管理团队」入口）
@@ -46,7 +50,7 @@
    ├─ 接入指南 /member/setup-guide
    └─ 账号设置 /member/settings（改资料 / 改密码 / 退出所有设备）
    ↓
-管理员侧：成员申请审批 /workspace/governance/key-requests / 编辑成员与改角色（owner / admin / member，最后一名 active owner 不可降级或移除）/ 重新启用 / 移除成员（软删）/ 停用账号（级联停用其全部 VK）/ 重置密码（复用 /invite/<token>）
+管理员侧：成员申请审批 /workspace/governance/key-requests / 编辑成员与改角色（owner / admin / member，最后一名 active owner 不可降级或移除）/ 重新启用 / 移除成员（软删）/ 停用账号（级联停用其全部 VK）/ 重置密码（独立 /reset-password/<token>，password_reset 用途）
 ```
 
 > 成员门户统一使用 `/member/*`（不保留旧路径重定向），管理员审批队列位于「治理 → 成员申请」`/workspace/governance/key-requests`。
@@ -94,6 +98,7 @@ LLM 预算通常按团队采购（一份套餐 / 一个团队 provider key 池�
 
 ```
 成员在 /member/requests（或首页快捷入口）提交 join_team / extend_quota / add_vk
+  ├─ 提交校验团队存在（未知 404）且同用户同团队只允许一个 pending join_team（重复 409）；接受邀请会取消 pending join_team
   ├─ join_team 用团队选择器（GET /api/member/teams 只列未加入/removed 团队，invited 已排除）
   ├─ extend_quota：展示当前额度与「申请后的新总额」（覆盖为新总额、非累加、跨所有团队生效），必带 reset_duration
   └─ pending 申请可自助撤回（POST /api/member/key-requests/{id}/cancel）
@@ -113,7 +118,7 @@ LLM 预算通常按团队采购（一份套餐 / 一个团队 provider key 池�
 ```
 团队 owner/admin 在 /member/teams/{team_id} 管理本团队
   ├─ 成员：列表、改角色（admin 仅 member↔admin，不可触碰/授予 owner；最后 active owner 守卫 409）、移除（软删 + 停用团队作用域 VK）
-  ├─ 邀请：创建（7 天一次性链接；admin 不可邀请 owner）/ 列表 / 重发 / 吊销；跨团队邀请 404
+  ├─ 邀请：创建（7 天一次性链接；admin 不可邀请 owner；校验团队/邮箱/非 active 成员；同团队同邮箱旧 pending 自动失效）/ 列表（有效过期状态与筛选）/ 重发 / 吊销；跨团队邀请 404
   ├─ 申请：审批/拒绝本团队 join_team、add_vk（复用 admin 共享状态机）；extend_quota 明确 403 留给平台管理员
   ├─ 模型策略：本团队 team_model_policies CRUD（复用校验/黑名单优先语义）
   ├─ 成员额度：本团队成员 team_member_quotas 列表/设置/删除（仅本团队 active 成员；写入热加载并审计）

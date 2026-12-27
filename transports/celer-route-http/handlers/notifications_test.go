@@ -742,7 +742,13 @@ func TestNotificationWriteFailureDoesNotBreakBusiness(t *testing.T) {
 	for _, panicMode := range []bool{false, true} {
 		store := &failingNotificationStore{ConfigStore: baseStore, fail: panicMode}
 		kr := &KeyRequestHandler{store: store}
-		body := `{"kind":"join_team","purpose":"still works","team_id":"team-a"}`
+		// Use a distinct team per iteration: duplicate pending join_team
+		// requests for the same user+team are now rejected with 409.
+		teamID := "team-a"
+		if panicMode {
+			teamID = "team-b"
+		}
+		body := `{"kind":"join_team","purpose":"still works","team_id":"` + teamID + `"}`
 		ctx := notificationTestCtx("u-new", fasthttp.MethodPost, "/api/member/key-requests", body)
 		kr.submit(ctx)
 		if ctx.Response.StatusCode() != fasthttp.StatusCreated {

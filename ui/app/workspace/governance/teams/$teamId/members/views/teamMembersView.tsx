@@ -286,7 +286,7 @@ export default function TeamMembersView() {
 										</TableCell>
 										<TableCell className="text-muted-foreground text-xs">{new Date(inv.expires_at).toLocaleString()}</TableCell>
 										<TableCell className="text-right">
-											{inv.status === "pending" && (
+											{(inv.resendable ?? inv.status === "pending") && (
 												<div className="flex items-center justify-end gap-1">
 													<Button
 														variant="ghost"

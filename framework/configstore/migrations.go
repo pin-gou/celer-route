@@ -497,6 +497,7 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"add_alert_event_operational_columns"}, run: migrationAddAlertEventOperationalColumns},
 	{IDs: []string{"add_external_notification_deliveries_table"}, run: migrationAddExternalNotificationDeliveriesTable},
 	{IDs: []string{"add_admin_users_table"}, run: migrationAddAdminUsersTable},
+	{IDs: []string{"add_invitation_purpose_column"}, run: migrationAddInvitationPurposeColumn},
 }
 
 // quoteSQLiteIdentifier quotes a SQLite identifier, escaping any double quotes.
@@ -13022,6 +13023,48 @@ func adminUsersTableMigration(ctx context.Context, logger schemas.Logger) *migra
 				}
 			}
 			return nil
+		},
+	}
+}
+
+// migrationAddInvitationPurposeColumn adds the additive purpose column to
+// invitations distinguishing team invitations from admin-issued password
+// resets. Existing rows (including historical pending reset tokens created
+// before the split) default to team_invite; the column is NOT NULL with a
+// default so legacy rows remain readable. Idempotent and rollback-safe on
+// SQLite and PostgreSQL.
+func migrationAddInvitationPurposeColumn(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_invitation_purpose_column"
+	logger.Info("[configstore] starting migration %s", migrationName)
+	defer logger.Info("[configstore] finished migration %s", migrationName)
+	m := migrator.New(db, migrator.DefaultOptions, []*migrator.Migration{invitationPurposeColumnMigration(ctx, logger)})
+	if err := m.Migrate(); err != nil {
+		return fmt.Errorf("error while running %s migration: %s", migrationName, err.Error())
+	}
+	return nil
+}
+
+func invitationPurposeColumnMigration(ctx context.Context, logger schemas.Logger) *migrator.Migration {
+	migrationName := "add_invitation_purpose_column"
+	return &migrator.Migration{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			if err := addColumnIfNotExists(tx, logger, &tables.TableInvitation{}, "purpose"); err != nil {
+				return fmt.Errorf("failed to add purpose column to invitations: %w", err)
+			}
+			// Defensive backfill for databases whose ADD COLUMN left NULL/empty
+			// values (legacy rows predate the purpose split).
+			if err := tx.Model(&tables.TableInvitation{}).
+				Where("purpose IS NULL OR purpose = ''").
+				UpdateColumn("purpose", tables.InvitationPurposeTeamInvite).Error; err != nil {
+				return fmt.Errorf("failed to backfill invitations.purpose: %w", err)
+			}
+			return nil
+		},
+		Rollback: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			return dropColumnIfExists(tx, logger, &tables.TableInvitation{}, "purpose")
 		},
 	}
 }

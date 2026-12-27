@@ -455,7 +455,7 @@ export default function UsersTable() {
 					{resetToken &&
 						(() => {
 							const origin = typeof window !== "undefined" ? window.location.origin : "";
-							const fullLink = `${origin}/invite/${resetToken}`;
+							const fullLink = `${origin}/reset-password/${resetToken}`;
 							return (
 								<div className="space-y-2">
 									<p className="text-muted-foreground text-xs">{t("users.resetFullLinkLabel")}</p>

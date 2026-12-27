@@ -63,6 +63,36 @@ func TestTableInvitationBeforeSaveRejectsMissingTeam(t *testing.T) {
 	require.True(t, errors.Is(inv.BeforeSave(nil), errEmptyInvitationTeam))
 }
 
+func TestTableInvitationPurposeRules(t *testing.T) {
+	inv := &TableInvitation{TeamID: "t", Email: "a@b.co", Token: "x"}
+	require.NoError(t, inv.BeforeSave(nil))
+	assert.Equal(t, InvitationPurposeTeamInvite, inv.Purpose, "purpose defaults to team_invite")
+	assert.Equal(t, TeamMemberRoleMember, inv.RoleInTeam)
+
+	reset := &TableInvitation{Email: "a@b.co", Token: "y", Purpose: InvitationPurposePasswordReset}
+	require.NoError(t, reset.BeforeSave(nil), "password reset rows need no team/role")
+	assert.Equal(t, "", reset.TeamID)
+	assert.Equal(t, "", reset.RoleInTeam)
+
+	badReset := &TableInvitation{Email: "a@b.co", Token: "z", Purpose: InvitationPurposePasswordReset, RoleInTeam: TeamMemberRoleMember}
+	require.ErrorIs(t, badReset.BeforeSave(nil), errInvalidInvitationRole)
+
+	bad := &TableInvitation{TeamID: "t", Email: "a@b.co", Token: "w", Purpose: "other"}
+	require.ErrorIs(t, bad.BeforeSave(nil), errInvalidInvitationPurpose)
+}
+
+func TestTableInvitationEffectivePurposeAndStatus(t *testing.T) {
+	now := time.Now().UTC()
+	assert.Equal(t, InvitationPurposeTeamInvite, (&TableInvitation{}).EffectivePurpose())
+	assert.Equal(t, InvitationPurposePasswordReset, (&TableInvitation{Purpose: InvitationPurposePasswordReset}).EffectivePurpose())
+
+	pastPending := &TableInvitation{Status: InvitationStatusPending, ExpiresAt: now.Add(-time.Minute)}
+	assert.Equal(t, InvitationStatusExpired, pastPending.EffectiveStatus(now))
+	futurePending := &TableInvitation{Status: InvitationStatusPending, ExpiresAt: now.Add(time.Minute)}
+	assert.Equal(t, InvitationStatusPending, futurePending.EffectiveStatus(now))
+	assert.Equal(t, InvitationStatusRevoked, (&TableInvitation{Status: InvitationStatusRevoked, ExpiresAt: now.Add(-time.Minute)}).EffectiveStatus(now))
+}
+
 // TestTableInvitationBeforeSaveRejectsEmptyToken covers the token
 // presence check. Without a token the row is useless — the accept
 // endpoint can never resolve it.

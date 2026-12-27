@@ -667,30 +667,42 @@ type ConfigStore interface {
 	GetInvitationByID(ctx context.Context, id string) (*tables.TableInvitation, error)
 	ListInvitations(ctx context.Context, teamID, status string, limit, offset int) ([]tables.TableInvitation, int64, error)
 	UpdateInvitation(ctx context.Context, inv *tables.TableInvitation) error
-	// AcceptInvitationTx applies one invitation acceptance atomically:
-	// resolve-or-create the user, upsert the team_members row, and burn the
-	// token in a single transaction. Any failure rolls all three back, so a
-	// mid-flight error can never leave an orphan active user with no team or
-	// a still-pending invitation that a retry would double-apply.
+	// AcceptInvitationTx applies one TEAM invitation acceptance atomically:
+	// resolve-or-create the user, upsert the team_members row, cancel any
+	// pending join_team requests for the same user/team, and burn the token in
+	// a single transaction. Password-reset tokens are rejected with
+	// ErrInvitationNotUsable. Existing active users are never overwritten:
+	// the caller must prove ownership (ExistingAccountConfirmed) and the
+	// password hash/sessions are preserved. Pending/new users follow the
+	// password-setting path and revoke stale member sessions.
 	//
 	// Returns ErrInvitationNotFound / ErrInvitationNotUsable (both map to 410
-	// Gone at the handler layer) when the token is unknown or already spent,
-	// and ErrUserDisabled (409 Conflict) when the email belongs to a disabled
-	// account. Existing member sessions for the user are revoked inside the
-	// same transaction.
+	// Gone at the handler layer), ErrUserDisabled (409), and
+	// ErrExistingAccountVerificationRequired (400) when an active account is
+	// not verified. If an active membership's role would change, the
+	// last-active-owner guard runs inside the same transaction (ErrLastTeamOwner).
 	AcceptInvitationTx(ctx context.Context, in AcceptInvitationInput) (*AcceptInvitationOutput, error)
-	// RotateInvitationToken re-issues a pending invitation link atomically:
+	// AcceptPasswordResetTx applies one password_reset token atomically:
+	// update the target user's password hash, keep role/status semantics
+	// (disabled rejected; pending/active become active), revoke that user's
+	// member sessions, and burn the token. Team invitations can never be
+	// accepted through this path and team_members is never touched.
+	AcceptPasswordResetTx(ctx context.Context, in AcceptPasswordResetInput) (*AcceptPasswordResetOutput, error)
+	// RotateInvitationToken re-issues a pending team invitation link atomically:
 	// rotates the token, resets expires_at to now+DefaultInvitationTTL, keeps
-	// status pending, and bumps updated_at. The row is locked and re-validated
-	// inside the transaction so a concurrent accept/revoke cannot race. Returns
-	// ErrInvitationNotFound (404) when the row doesn't match teamID+invID, and
-	// ErrInvitationNotUsable (409) when the invitation is no longer pending.
+	// status pending, supersedes any other pending team invite for the same
+	// team+email, and bumps updated_at. Password-reset tokens are rejected.
+	// Returns ErrInvitationNotFound (404) when the row doesn't match teamID+invID,
+	// and ErrInvitationNotUsable (409) when the invitation is no longer pending.
 	RotateInvitationToken(ctx context.Context, teamID, invID string, now time.Time) (*tables.TableInvitation, error)
-	// DeclineInvitation marks a usable pending invitation as declined inside a
-	// transaction, under a row lock. Returns ErrInvitationNotFound or
-	// ErrInvitationNotUsable (both map to 410 Gone at the handler layer) when the
-	// token is unknown or already terminal/expired.
+	// DeclineInvitation marks a usable pending TEAM invitation as declined
+	// inside a transaction, under a row lock. Password-reset tokens are rejected
+	// with ErrInvitationNotUsable. Returns ErrInvitationNotFound or
+	// ErrInvitationNotUsable (both map to 410 Gone at the handler layer).
 	DeclineInvitation(ctx context.Context, token string, now time.Time) (*tables.TableInvitation, error)
+	// DeclinePasswordReset marks a usable pending password_reset token as
+	// declined. Team invitation tokens are rejected with ErrInvitationNotUsable.
+	DeclinePasswordReset(ctx context.Context, token string, now time.Time) (*tables.TableInvitation, error)
 
 	// KeyRequest CRUD (Phase 2). Approval happens at the handler layer
 	// where admin manually creates the VK; the row here is just the audit

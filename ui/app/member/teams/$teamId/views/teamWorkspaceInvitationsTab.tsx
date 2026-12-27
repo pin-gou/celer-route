@@ -192,7 +192,7 @@ export default function TeamWorkspaceInvitationsTab({ teamID, myRole }: Props) {
 							</TableHeader>
 							<TableBody>
 								{invitations.map((invitation) => {
-									const pending = invitation.status === "pending";
+									const pending = invitation.resendable ?? invitation.status === "pending";
 									return (
 										<TableRow key={invitation.id} data-testid={`member-team-invitation-row-${invitation.id}`}>
 											<TableCell className="font-medium">{invitation.email}</TableCell>

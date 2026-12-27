@@ -157,7 +157,7 @@ func TestResetPasswordTokenAuditLogsActorAndNeverLogsToken(t *testing.T) {
 		`actor_id="admin"`,
 		"outcome=success",
 		`user_id="user-1"`,
-		`team_id="team-1"`,
+		`purpose="password_reset"`,
 		"invitation_id=",
 	} {
 		if !strings.Contains(joined, want) {

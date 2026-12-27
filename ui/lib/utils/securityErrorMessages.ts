@@ -13,14 +13,22 @@ export function localizeSecurityErrorMessage(rawMessage: string | null | undefin
 	if (text.includes("password must include") || text.includes("new_password must include")) {
 		return t("securityErrors.passwordPolicy");
 	}
-	if (text.includes("current_password is required")) return t("securityErrors.currentPasswordRequired");
+	if (text.includes("current_password is required") || text.includes("current password is required")) {
+		return t("securityErrors.currentPasswordRequired");
+	}
 	if (text.includes("new_password is required")) return t("securityErrors.newPasswordRequired");
 	if (text.includes("password is required")) return t("securityErrors.passwordRequired");
 	if (text.includes("current password is incorrect")) return t("securityErrors.currentPasswordIncorrect");
+	if (text.includes("existing account cannot set a new password")) {
+		return t("securityErrors.existingAccountPasswordBlocked");
+	}
 
 	// Invitations / password-reset tokens.
 	if (text.includes("invitation is no longer valid")) return t("securityErrors.invitationInvalid");
 	if (text.includes("invitation not found")) return t("securityErrors.invitationNotFound");
+	if (text.includes("password reset is no longer valid")) return t("securityErrors.passwordResetInvalid");
+	if (text.includes("password reset not found")) return t("securityErrors.passwordResetNotFound");
+	if (text.includes("too many requests")) return t("securityErrors.tooManyRequests");
 	if (text.includes("user account is disabled; ask an administrator to re-enable")) {
 		return t("securityErrors.userDisabledAcceptReset");
 	}

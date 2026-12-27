@@ -359,10 +359,12 @@ func (h *UserManagementHandler) disableVks(ctx *fasthttp.RequestCtx) {
 }
 
 // resetPasswordToken handles POST /api/governance/users/:user_id/reset-password-token.
-// Because OSS has no email service we can't email the link, so we return
-// the freshly minted invitation token in the response body and rely on
-// admin to copy it manually (Readme D8 says password reset goes admin
-// → token → member through the same /invite/{token} accept surface).
+// Password resets are account-scoped and independent of team membership: an
+// orphan user (no teams) can still receive a reset link, and the row is stored
+// with purpose=password_reset (no team_id / role_in_team). The link points to
+// the dedicated /reset-password/{token} accept page. Because there is no email
+// service wired in this stage, the freshly minted token is returned in the
+// response body for the admin to hand to the user.
 func (h *UserManagementHandler) resetPasswordToken(ctx *fasthttp.RequestCtx) {
 	userID := ctx.UserValue("user_id").(string)
 	if userID == "" {
@@ -385,36 +387,15 @@ func (h *UserManagementHandler) resetPasswordToken(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusConflict, "User account is disabled; re-enable the user before issuing a password reset token")
 		return
 	}
-	payload := struct {
-		TeamID string `json:"team_id"`
-	}{}
-	if len(ctx.PostBody()) > 0 {
-		if err := json.Unmarshal(ctx.PostBody(), &payload); err != nil {
-			SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
-			return
-		}
-	}
-	// Pick any existing team membership as the team_id default — admin
-	// can override if the user is in multiple teams. Falls back to the
-	// first membership in the user's list.
-	if payload.TeamID == "" {
-		memberships, err := h.store.GetUserTeamMemberships(ctx, userID)
-		if err == nil && len(memberships) > 0 {
-			payload.TeamID = memberships[0].TeamID
-		}
-	}
-	if payload.TeamID == "" {
-		SendError(ctx, fasthttp.StatusBadRequest, "team_id is required (user has no team memberships)")
-		return
-	}
 	now := time.Now().UTC()
 	creator := actor
 	inv := &tables.TableInvitation{
 		ID:              uuid.New().String(),
-		TeamID:          payload.TeamID,
+		TeamID:          "",
 		Email:           user.Email,
 		Token:           uuid.New().String(),
-		RoleInTeam:      tables.TeamMemberRoleMember,
+		Purpose:         tables.InvitationPurposePasswordReset,
+		RoleInTeam:      "",
 		Status:          tables.InvitationStatusPending,
 		CreatedByUserID: creator,
 		ExpiresAt:       now.Add(tables.DefaultInvitationTTL),
@@ -428,21 +409,21 @@ func (h *UserManagementHandler) resetPasswordToken(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	logAudit("user.reset_password_token", auditActorAdmin, actor, auditOutcomeOK,
-		"user_id", userID, "invitation_id", inv.ID, "team_id", inv.TeamID, "role", inv.RoleInTeam)
+		"user_id", userID, "invitation_id", inv.ID, "purpose", inv.Purpose)
 	persistAuditEvent(ctx, h.store, auditEvent{
 		ActorType:  auditActorAdmin,
 		ActorID:    actor,
 		Action:     "user.reset_password_token",
 		TargetType: "user",
 		TargetID:   userID,
-		TeamID:     inv.TeamID,
 		Summary:    fmt.Sprintf("issued password reset token for %s", user.Email),
-		After:      map[string]any{"user_id": userID, "team_id": inv.TeamID, "invitation_id": inv.ID, "role_in_team": inv.RoleInTeam},
+		After:      map[string]any{"user_id": userID, "invitation_id": inv.ID, "purpose": inv.Purpose, "status": inv.Status},
 	})
 	SendJSONWithStatus(ctx, map[string]any{
 		"token":      inv.Token,
-		"link":       "/invite/" + inv.Token,
+		"link":       "/reset-password/" + inv.Token,
 		"expires_at": inv.ExpiresAt.UTC().Format(time.RFC3339),
+		"purpose":    inv.Purpose,
 		"message":    "Password reset token issued; share the link with the user",
 	}, fasthttp.StatusCreated)
 }

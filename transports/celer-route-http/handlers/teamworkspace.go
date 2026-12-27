@@ -586,8 +586,8 @@ func (h *TeamWorkspaceHandler) createInvitation(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
 		return
 	}
-	email := strings.ToLower(strings.TrimSpace(payload.Email))
-	if email == "" || !strings.Contains(email, "@") {
+	email, emailErr := normalizeInvitationEmail(payload.Email)
+	if emailErr != nil {
 		SendError(ctx, fasthttp.StatusBadRequest, "Valid email is required")
 		return
 	}
@@ -614,9 +614,10 @@ func (h *TeamWorkspaceHandler) createInvitation(ctx *fasthttp.RequestCtx) {
 	}
 	inv, err := createInvitationRecord(ctx, h.store, access.teamID, email, role, access.userID, ttl)
 	if err != nil {
+		status, msg := invitationCreateErrorResponse(err)
 		logAudit("invitation.create", auditActorMember, access.userID, auditOutcomeFail,
 			"team_id", access.teamID, "reason", "create_failed")
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to create invitation: %v", err))
+		SendError(ctx, status, msg)
 		return
 	}
 	logAudit("invitation.create", auditActorMember, access.userID, auditOutcomeOK,
@@ -629,7 +630,7 @@ func (h *TeamWorkspaceHandler) createInvitation(ctx *fasthttp.RequestCtx) {
 		TargetID:   inv.ID,
 		TeamID:     access.teamID,
 		Summary:    fmt.Sprintf("created invitation for %s as %s", inv.Email, inv.RoleInTeam),
-		After:      map[string]any{"team_id": access.teamID, "invitation_id": inv.ID, "email": inv.Email, "role_in_team": inv.RoleInTeam, "status": inv.Status},
+		After:      map[string]any{"team_id": access.teamID, "invitation_id": inv.ID, "email": inv.Email, "role_in_team": inv.RoleInTeam, "status": inv.Status, "purpose": inv.Purpose},
 	})
 	SendJSONWithStatus(ctx, map[string]any{
 		"invitation": invitationView(inv),
@@ -673,7 +674,7 @@ func (h *TeamWorkspaceHandler) resendInvitation(ctx *fasthttp.RequestCtx) {
 		TargetID:   inv.ID,
 		TeamID:     access.teamID,
 		Summary:    fmt.Sprintf("resent invitation for %s", inv.Email),
-		After:      map[string]any{"team_id": access.teamID, "invitation_id": inv.ID, "role_in_team": inv.RoleInTeam, "status": inv.Status},
+		After:      map[string]any{"team_id": access.teamID, "invitation_id": inv.ID, "role_in_team": inv.RoleInTeam, "status": inv.Status, "purpose": inv.Purpose},
 	})
 	SendJSON(ctx, map[string]any{
 		"token":      inv.Token,
@@ -718,7 +719,7 @@ func (h *TeamWorkspaceHandler) revokeInvitation(ctx *fasthttp.RequestCtx) {
 		TeamID:     access.teamID,
 		Summary:    fmt.Sprintf("revoked invitation for %s", inv.Email),
 		Before:     map[string]any{"status": tables.InvitationStatusPending},
-		After:      map[string]any{"status": inv.Status, "role_in_team": inv.RoleInTeam, "invitation_id": inv.ID, "team_id": access.teamID},
+		After:      map[string]any{"status": inv.Status, "role_in_team": inv.RoleInTeam, "invitation_id": inv.ID, "team_id": access.teamID, "purpose": inv.Purpose},
 	})
 	SendJSON(ctx, map[string]any{"invitation": invitationView(inv)})
 }

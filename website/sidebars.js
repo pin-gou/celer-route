@@ -37,6 +37,7 @@ export default {
         'features/encryption',
         'features/provider-key-rotation',
         'features/member-security',
+        'features/invitation-password-reset',
         'features/unsafe-team-keys',
         'features/mcp-ssrf',
         'features/audit-logs',

@@ -475,6 +475,16 @@ func notifyKeyRequestCancelledBestEffort(ctx context.Context, store configstore.
 		teamWorkspaceNotificationLink(req.TeamID), req.ID)
 }
 
+func notifyJoinRequestAutoCancelledBestEffort(ctx context.Context, store configstore.ConfigStore, req *tables.TableKeyRequest) {
+	if req == nil || store == nil {
+		return
+	}
+	notifyTeamManagersBestEffort(ctx, store, req.TeamID, req.UserID, notificationKindKeyRequestCancelled,
+		"Join request closed",
+		"A pending join request was closed because the invitation was accepted.",
+		teamWorkspaceNotificationLink(req.TeamID), req.ID)
+}
+
 func notifyInvitationAcceptedBestEffort(ctx context.Context, store configstore.ConfigStore, teamID, invitationID, acceptedUserID string) {
 	notifyTeamManagersBestEffort(ctx, store, teamID, acceptedUserID, notificationKindInvitationAccepted,
 		"Invitation accepted",

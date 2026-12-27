@@ -127,6 +127,20 @@ func (h *KeyRequestHandler) submit(ctx *fasthttp.RequestCtx) {
 		}
 	}
 
+	// Validate the target team exists before creating any request so a
+	// request can never point at a non-existent/deleted team.
+	if team, terr := h.store.GetTeam(ctx, payload.TeamID); terr != nil {
+		if errors.Is(terr, configstore.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusNotFound, "Team not found")
+			return
+		}
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team: %v", terr))
+		return
+	} else if team == nil {
+		SendError(ctx, fasthttp.StatusNotFound, "Team not found")
+		return
+	}
+
 	// Authorization gate: confirm the caller's membership state matches
 	// the kind's expectation. We deliberately check via
 	// GetTeamMembership (single-row lookup keyed by the unique index)
@@ -147,6 +161,15 @@ func (h *KeyRequestHandler) submit(ctx *fasthttp.RequestCtx) {
 		// path from invite to active membership is accept-invitation.
 		if membership != nil && membership.Status != tables.TeamMemberStatusRemoved {
 			SendError(ctx, fasthttp.StatusConflict, fmt.Sprintf("already a member of this team (status=%s); accept your invitation or contact admin instead of filing a duplicate request", membership.Status))
+			return
+		}
+		// Only one pending join_team request per user+team; keep the approval
+		// queue free of duplicates that would race/conflict on approval.
+		if _, pendingTotal, perr := h.store.ListKeyRequests(ctx, tables.KeyRequestStatusPending, tables.KeyRequestKindJoinTeam, userID, payload.TeamID, 1, 0); perr != nil {
+			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to check existing join requests: %v", perr))
+			return
+		} else if pendingTotal > 0 {
+			SendError(ctx, fasthttp.StatusConflict, "You already have a pending join request for this team")
 			return
 		}
 	case tables.KeyRequestKindExtendQuota, tables.KeyRequestKindAddVK:
@@ -184,6 +207,10 @@ func (h *KeyRequestHandler) submit(ctx *fasthttp.RequestCtx) {
 		req.ResetDuration = &resetDuration
 	}
 	if err := h.store.CreateKeyRequest(ctx, req); err != nil {
+		if errors.Is(err, configstore.ErrPendingJoinRequestExists) {
+			SendError(ctx, fasthttp.StatusConflict, "You already have a pending join request for this team")
+			return
+		}
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to create key request: %v", err))
 		return
 	}

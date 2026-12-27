@@ -35,6 +35,7 @@ export * from "./auditLogsApi";
 export * from "./notificationsApi";
 export * from "./notificationChannelsApi";
 export * from "./invitationsApi";
+export * from "./passwordResetApi";
 export * from "./teamsApi";
 export * from "./teamModelPoliciesApi";
 export * from "./usersApi";

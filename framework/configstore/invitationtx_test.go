@@ -371,27 +371,41 @@ func TestAcceptInvitationTxRejectsDisabledUser(t *testing.T) {
 	assert.Nil(t, inv.AcceptedAt)
 }
 
-// TestAcceptInvitationTxRevokesTargetMemberSessions pins the reset-password
-// session revocation boundary: accepting an invitation (first accept or an
-// admin-issued reset token) removes only the target user's member sessions
-// inside the same transaction; admin sessions, other users' member sessions,
-// and legacy user_id=NULL member rows survive.
-func TestAcceptInvitationTxRevokesTargetMemberSessions(t *testing.T) {
+// TestAcceptPasswordResetTxRevokesTargetMemberSessions pins the reset-password
+// session revocation boundary: accepting a password_reset token removes only
+// the target user's member sessions inside the same transaction; admin
+// sessions, other users' member sessions, and legacy user_id=NULL member rows
+// survive. Team memberships/roles are never touched.
+func TestAcceptPasswordResetTxRevokesTargetMemberSessions(t *testing.T) {
 	store := newPhase2TestStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
 
+	oldHash := "$2a$10$oldoldoldoldoldoldoldoldold"
 	target := &tables.TableUser{
-		ID:          uuid.New().String(),
-		Email:       "target@example.com",
-		DisplayName: "Target",
-		Status:      tables.UserStatusActive,
-		Role:        tables.UserRoleMember,
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		ID:           uuid.New().String(),
+		Email:        "target@example.com",
+		DisplayName:  "Target",
+		PasswordHash: &oldHash,
+		Status:       tables.UserStatusActive,
+		Role:         tables.UserRoleAdmin,
+		CreatedAt:    now,
+		UpdatedAt:    now,
 	}
 	require.NoError(t, store.CreateUser(ctx, target))
-	seedInvitationTxTest(t, store, "tok-tx-reset", "team-1", "target@example.com")
+	require.NoError(t, store.CreateTeamMember(ctx, &tables.TableTeamMember{
+		ID: uuid.New().String(), TeamID: "team-1", UserID: target.ID,
+		RoleInTeam: tables.TeamMemberRoleOwner, Status: tables.TeamMemberStatusActive,
+		JoinedAt: now, CreatedAt: now, UpdatedAt: now,
+	}))
+	inv := &tables.TableInvitation{
+		ID: uuid.New().String(), TeamID: "", Email: target.Email,
+		Token: "tok-tx-reset", Purpose: tables.InvitationPurposePasswordReset,
+		RoleInTeam: "", Status: tables.InvitationStatusPending,
+		CreatedByUserID: "admin", ExpiresAt: now.Add(tables.DefaultInvitationTTL),
+		CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, store.CreateInvitation(ctx, inv))
 
 	u1 := target.ID
 	u2 := "user-2"
@@ -401,12 +415,24 @@ func TestAcceptInvitationTxRevokesTargetMemberSessions(t *testing.T) {
 	seedSession(t, store, "target-admin", tables.SessionKindAdmin, sessionStrPtr(u1))
 	seedSession(t, store, "legacy-member", tables.SessionKindMember, nil)
 
-	_, err := store.AcceptInvitationTx(ctx, AcceptInvitationInput{
+	out, err := store.AcceptPasswordResetTx(ctx, AcceptPasswordResetInput{
 		Token:        "tok-tx-reset",
 		PasswordHash: "$2a$10$newnewnewnewnewnewnewnewnew",
 		Now:          time.Now().UTC(),
 	})
 	require.NoError(t, err)
+	require.NotNil(t, out)
+	require.NotNil(t, out.User.PasswordHash)
+	assert.Equal(t, "$2a$10$newnewnewnewnewnewnewnewnew", *out.User.PasswordHash)
+	assert.Equal(t, tables.UserRoleAdmin, out.User.Role, "role must be preserved")
+	assert.Equal(t, tables.UserStatusActive, out.User.Status)
+	assert.Equal(t, tables.InvitationStatusAccepted, out.Invitation.Status)
+
+	gotMember, err := store.GetTeamMembership(ctx, "team-1", target.ID)
+	require.NoError(t, err)
+	require.NotNil(t, gotMember)
+	assert.Equal(t, tables.TeamMemberRoleOwner, gotMember.RoleInTeam, "password reset must not touch team_members")
+	assert.Equal(t, tables.TeamMemberStatusActive, gotMember.Status)
 
 	assertSessionNil := func(token string) {
 		t.Helper()
@@ -425,6 +451,137 @@ func TestAcceptInvitationTxRevokesTargetMemberSessions(t *testing.T) {
 	assertSessionPresent("other-member")
 	assertSessionPresent("target-admin")
 	assertSessionPresent("legacy-member")
+}
+
+func TestAcceptInvitationTxExistingActivePreservesPasswordAndSessions(t *testing.T) {
+	store := newPhase2TestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	oldHash := "$2a$10$oldoldoldoldoldoldoldoldold"
+	target := &tables.TableUser{
+		ID: uuid.New().String(), Email: "active@example.com", DisplayName: "Active",
+		PasswordHash: &oldHash, Status: tables.UserStatusActive, Role: tables.UserRoleMember,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, store.CreateUser(ctx, target))
+	seedSession(t, store, "active-member", tables.SessionKindMember, sessionStrPtr(target.ID))
+	seedInvitationTxTest(t, store, "tok-active", "team-1", "active@example.com")
+
+	// Unconfirmed attempt or an attempt to set a new password is rejected.
+	_, err := store.AcceptInvitationTx(ctx, AcceptInvitationInput{
+		Token: "tok-active", PasswordHash: "$2a$10$evilnewnewnewnewnewnewnew",
+		Now: now,
+	})
+	require.ErrorIs(t, err, ErrExistingAccountVerificationRequired)
+	_, err = store.AcceptInvitationTx(ctx, AcceptInvitationInput{
+		Token: "tok-active", PasswordHash: "", ExistingAccountConfirmed: true, Now: now,
+	})
+	require.NoError(t, err)
+
+	gotUser, err := store.GetUserByID(ctx, target.ID)
+	require.NoError(t, err)
+	require.NotNil(t, gotUser)
+	require.NotNil(t, gotUser.PasswordHash)
+	assert.Equal(t, oldHash, *gotUser.PasswordHash, "active account password must not be overwritten")
+	assert.Equal(t, tables.UserStatusActive, gotUser.Status)
+	sess, err := store.GetSession(ctx, "active-member")
+	require.NoError(t, err)
+	assert.NotNil(t, sess, "existing active account session must remain valid")
+
+	gotMember, err := store.GetTeamMembership(ctx, "team-1", target.ID)
+	require.NoError(t, err)
+	require.NotNil(t, gotMember)
+	assert.Equal(t, tables.TeamMemberStatusActive, gotMember.Status)
+}
+
+func TestAcceptInvitationTxCancelsPendingJoinRequestAndGuardsLastOwner(t *testing.T) {
+	store := newPhase2TestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// Owner user invited to team-1 with role member would demote the sole
+	// active owner: the same-transaction guard must reject with ErrLastTeamOwner.
+	owner := &tables.TableUser{
+		ID: uuid.New().String(), Email: "owner@example.com", DisplayName: "Owner",
+		Status: tables.UserStatusActive, Role: tables.UserRoleMember,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, store.CreateUser(ctx, owner))
+	require.NoError(t, store.CreateTeamMember(ctx, &tables.TableTeamMember{
+		ID: uuid.New().String(), TeamID: "team-1", UserID: owner.ID,
+		RoleInTeam: tables.TeamMemberRoleOwner, Status: tables.TeamMemberStatusActive,
+		JoinedAt: now, CreatedAt: now, UpdatedAt: now,
+	}))
+	inv := seedInvitationTxTest(t, store, "tok-demote-owner", "team-1", owner.Email)
+	inv.RoleInTeam = tables.TeamMemberRoleMember
+	require.NoError(t, store.UpdateInvitation(ctx, inv))
+	pendingReq := &tables.TableKeyRequest{
+		ID: uuid.New().String(), UserID: owner.ID, TeamID: "team-1",
+		Kind: tables.KeyRequestKindJoinTeam, Purpose: "please", Status: tables.KeyRequestStatusPending,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, store.CreateKeyRequest(ctx, pendingReq))
+
+	_, err := store.AcceptInvitationTx(ctx, AcceptInvitationInput{
+		Token: "tok-demote-owner", ExistingAccountConfirmed: true, Now: now,
+	})
+	require.ErrorIs(t, err, ErrLastTeamOwner)
+	// Rollback: membership stays owner, invitation stays pending, join request stays pending.
+	gotOwner, _ := store.GetTeamMembership(ctx, "team-1", owner.ID)
+	require.NotNil(t, gotOwner)
+	assert.Equal(t, tables.TeamMemberRoleOwner, gotOwner.RoleInTeam)
+	gotInv, _ := store.GetInvitationByToken(ctx, "tok-demote-owner")
+	require.NotNil(t, gotInv)
+	assert.Equal(t, tables.InvitationStatusPending, gotInv.Status)
+	gotReq, _ := store.GetKeyRequestByID(ctx, pendingReq.ID)
+	require.NotNil(t, gotReq)
+	assert.Equal(t, tables.KeyRequestStatusPending, gotReq.Status)
+
+	// Now invite a fresh non-member; pending join_team request is cancelled
+	// in the same transaction.
+	inv2 := seedInvitationTxTest(t, store, "tok-fresh", "team-2", "fresh@example.com")
+	_ = inv2
+	// Seed a user+join request for team-2? Use an existing pending user so no
+	// password hash is needed? Use new email with hash path and pre-create
+	// user by email requires knowing generated ID; instead invite existing
+	// active user and create pending join request.
+	fresh := &tables.TableUser{
+		ID: uuid.New().String(), Email: "joiner@example.com", DisplayName: "Joiner",
+		Status: tables.UserStatusActive, Role: tables.UserRoleMember,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, store.CreateUser(ctx, fresh))
+	inv3 := seedInvitationTxTest(t, store, "tok-joiner", "team-2", fresh.Email)
+	_ = inv3
+	joinReq := &tables.TableKeyRequest{
+		ID: uuid.New().String(), UserID: fresh.ID, TeamID: "team-2",
+		Kind: tables.KeyRequestKindJoinTeam, Purpose: "join", Status: tables.KeyRequestStatusPending,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, store.CreateKeyRequest(ctx, joinReq))
+	otherKind := &tables.TableKeyRequest{
+		ID: uuid.New().String(), UserID: fresh.ID, TeamID: "team-2",
+		Kind: tables.KeyRequestKindAddVK, Purpose: "vk", Status: tables.KeyRequestStatusPending,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, store.CreateKeyRequest(ctx, otherKind))
+
+	out, err := store.AcceptInvitationTx(ctx, AcceptInvitationInput{
+		Token: "tok-joiner", ExistingAccountConfirmed: true, Now: now,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, out)
+	require.Len(t, out.CancelledKeyRequests, 1)
+	assert.Equal(t, joinReq.ID, out.CancelledKeyRequests[0].ID)
+	cancelled, err := store.GetKeyRequestByID(ctx, joinReq.ID)
+	require.NoError(t, err)
+	require.NotNil(t, cancelled)
+	assert.Equal(t, tables.KeyRequestStatusCancelled, cancelled.Status)
+	untouched, err := store.GetKeyRequestByID(ctx, otherKind.ID)
+	require.NoError(t, err)
+	require.NotNil(t, untouched)
+	assert.Equal(t, tables.KeyRequestStatusPending, untouched.Status)
 }
 
 // TestDisableUserAndRevokeSessions pins the atomic offboarding operation:

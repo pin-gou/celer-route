@@ -43,8 +43,10 @@ func newFakeKeyRequestStore() *fakeKeyRequestStore {
 		usersByMail:  map[string]*tables.TableUser{},
 		modelConfigs: map[string]*tables.TableModelConfig{},
 		budgets:      map[string]*tables.TableBudget{},
-		teams:        map[string]*tables.TableTeam{},
-		virtualKeys:  map[string]*tables.TableVirtualKey{},
+		teams: map[string]*tables.TableTeam{
+			"team-7": {ID: "team-7", Name: "Team 7"},
+		},
+		virtualKeys: map[string]*tables.TableVirtualKey{},
 	}
 }
 
@@ -481,6 +483,48 @@ func TestKeyRequestSubmitJoinTeamRefusesPendingMembership(t *testing.T) {
 
 	if ctx.Response.StatusCode() != fasthttp.StatusConflict {
 		t.Fatalf("want 409, got %d", ctx.Response.StatusCode())
+	}
+}
+
+func TestKeyRequestSubmitValidatesTeamExistsAndDuplicatePendingJoin(t *testing.T) {
+	store := newFakeKeyRequestStore()
+	u := &tables.TableUser{ID: "u-1", Email: "a@x.com", Role: tables.UserRoleMember, Status: tables.UserStatusActive}
+	store.seedUser(u)
+	h := &KeyRequestHandler{store: store}
+
+	// Unknown team -> 404.
+	ctx := submitCtx(map[string]any{
+		"kind":    tables.KeyRequestKindJoinTeam,
+		"purpose": "want to join",
+		"team_id": "team-does-not-exist",
+	}, "u-1")
+	h.submit(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusNotFound {
+		t.Fatalf("unknown team: want 404, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+
+	// First pending join_team request succeeds; second for same user+team is 409.
+	body := map[string]any{
+		"kind":    tables.KeyRequestKindJoinTeam,
+		"purpose": "want to join team-7",
+		"team_id": "team-7",
+	}
+	ctx = submitCtx(body, "u-1")
+	h.submit(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusCreated {
+		t.Fatalf("first join request: want 201, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	ctx = submitCtx(body, "u-1")
+	h.submit(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusConflict {
+		t.Fatalf("duplicate pending join request: want 409, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	// Another user can still request the same team.
+	store.seedUser(&tables.TableUser{ID: "u-2", Email: "b@x.com", Role: tables.UserRoleMember, Status: tables.UserStatusActive})
+	ctx = submitCtx(body, "u-2")
+	h.submit(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusCreated {
+		t.Fatalf("other user join request: want 201, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
 	}
 }
 

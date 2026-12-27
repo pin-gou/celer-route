@@ -9,6 +9,14 @@ describe("localizeSecurityErrorMessage", () => {
 		["new_password must include at least one special character", "securityErrors.passwordPolicy"],
 		["Current password is incorrect", "securityErrors.currentPasswordIncorrect"],
 		["Invitation is no longer valid", "securityErrors.invitationInvalid"],
+		["Current password is required to accept this invitation for an existing account", "securityErrors.currentPasswordRequired"],
+		[
+			"Existing account cannot set a new password via a team invitation; sign in or provide current_password",
+			"securityErrors.existingAccountPasswordBlocked",
+		],
+		["Password reset is no longer valid", "securityErrors.passwordResetInvalid"],
+		["Password reset not found", "securityErrors.passwordResetNotFound"],
+		["Too many requests. Please try again later.", "securityErrors.tooManyRequests"],
 		[
 			"User account is disabled; ask an administrator to re-enable the account before accepting a password reset",
 			"securityErrors.userDisabledAcceptReset",

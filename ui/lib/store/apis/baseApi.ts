@@ -90,9 +90,10 @@ const baseQueryWithErrorHandling: typeof baseQueryWithRefresh = async (args: any
 			if (typeof window !== "undefined") {
 				const pathname = window.location.pathname;
 
-				// The invitation acceptance page owns its own 401/410 states, and
-				// /member/login (if ever mounted) is also inline-error only.
-				if (pathname.startsWith("/invite/") || pathname.startsWith("/member/login")) {
+				// The invitation/password-reset acceptance pages own their own
+				// 401/410/429 states, and /member/login (if ever mounted) is also
+				// inline-error only.
+				if (pathname.startsWith("/invite/") || pathname.startsWith("/reset-password/") || pathname.startsWith("/member/login")) {
 					return result;
 				}
 

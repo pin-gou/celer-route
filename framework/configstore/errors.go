@@ -32,6 +32,17 @@ var ErrInvitationNotUsable = errors.New("invitation is no longer valid")
 // through a token. Handlers map it to 409 Conflict.
 var ErrUserDisabled = errors.New("user account is disabled")
 
+// ErrExistingAccountVerificationRequired is returned by AcceptInvitationTx
+// when a team invitation targets an already-active user and the caller did
+// not prove ownership of that account (matching member session or verified
+// current password) or attempted to overwrite its password. Team invitations
+// must never be used to take over an existing account.
+var ErrExistingAccountVerificationRequired = errors.New("existing account verification required")
+
+// ErrPendingJoinRequestExists is returned by CreateKeyRequest when the same
+// user already has a pending join_team request for the same team.
+var ErrPendingJoinRequestExists = errors.New("pending join request already exists")
+
 // ErrLastTeamOwner is returned when a role update or membership removal would
 // leave a team with no active owner. The handler maps it to 409 Conflict so
 // the admin promotes another owner before demoting or removing the last one.

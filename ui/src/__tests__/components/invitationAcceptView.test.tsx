@@ -219,6 +219,51 @@ describe("InvitationAcceptView", () => {
 		expect(screen.getByTestId("invite-accept-success").textContent).toContain("inviteAccept.successDescWithEmail");
 		expect(screen.getByTestId("invite-accept-go-member")).toBeTruthy();
 	});
+	it("renders the existing-account flow with current password and session accept (never a new-password form)", async () => {
+		mocks.queryState.data = {
+			invitation: {
+				...pendingInvitation.invitation,
+				existing_account: true,
+				requires_current_password: true,
+			},
+			usable: true,
+		};
+		mocks.accept.mockReturnValue({
+			unwrap: () => Promise.resolve({ message: "ok", team_id: "team-1", existing_account: true }),
+		});
+		render(<InvitationAcceptView token="tok-existing" />);
+		expect(screen.getByTestId("invite-accept-existing-notice")).toBeTruthy();
+		expect(screen.getByTestId("invite-accept-current-password-form")).toBeTruthy();
+		expect(screen.queryByTestId("invite-accept-password")).toBeNull();
+		fireEvent.change(screen.getByTestId("invite-accept-current-password"), { target: { value: "OldPassword1!" } });
+		fireEvent.click(screen.getByTestId("invite-accept-current-password-submit"));
+		await waitFor(() => {
+			expect(mocks.accept).toHaveBeenCalledWith({
+				token: "tok-existing",
+				body: { current_password: "OldPassword1!" },
+			});
+		});
+	});
+
+	it("accepts an existing account with the signed-in session button", async () => {
+		mocks.queryState.data = {
+			invitation: {
+				...pendingInvitation.invitation,
+				existing_account: true,
+				requires_current_password: true,
+			},
+			usable: true,
+		};
+		mocks.accept.mockReturnValue({
+			unwrap: () => Promise.resolve({ message: "ok", team_id: "team-1", existing_account: true }),
+		});
+		render(<InvitationAcceptView token="tok-session" />);
+		fireEvent.click(screen.getByTestId("invite-accept-session-submit"));
+		await waitFor(() => {
+			expect(mocks.accept).toHaveBeenCalledWith({ token: "tok-session", body: {} });
+		});
+	});
+
 	it("shows an inline policy error for an 8-character mixed password and does not submit", async () => {
 		mocks.queryState.data = pendingInvitation;
 		render(<InvitationAcceptView token="tok-1" />);

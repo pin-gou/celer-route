@@ -29,6 +29,8 @@ export interface TeamInvitation {
 	email: string;
 	role_in_team: string;
 	status: "pending" | "accepted" | "declined" | "revoked" | "expired";
+	/** True when the underlying row is still pending (e.g. past-expiry pending can be resent). */
+	resendable?: boolean;
 	token?: string;
 	expires_at: string;
 	created_at: string;

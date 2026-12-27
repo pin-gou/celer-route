@@ -35,6 +35,9 @@ type fakeInvitationStore struct {
 	usersByMail  map[string]*tables.TableUser
 	memberships  map[string]*tables.TableTeamMember
 	invitations  map[string]*tables.TableInvitation // by token
+	sessions     map[string]*tables.SessionsTable
+	keyReqs      map[string]*tables.TableKeyRequest
+	auditLogs    []*tables.TableAuditLog
 	teams        map[string]*tables.TableTeam
 	virtualKeys  map[string]*tables.TableVirtualKey
 	modelConfigs map[string]*tables.TableModelConfig
@@ -52,7 +55,45 @@ func newFakeInvitationStore() *fakeInvitationStore {
 		usersByMail: map[string]*tables.TableUser{},
 		memberships: map[string]*tables.TableTeamMember{},
 		invitations: map[string]*tables.TableInvitation{},
+		sessions:    map[string]*tables.SessionsTable{},
+		keyReqs:     map[string]*tables.TableKeyRequest{},
 	}
+}
+
+func (f *fakeInvitationStore) seedSession(s *tables.SessionsTable) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cp := *s
+	f.sessions[s.Token] = &cp
+}
+
+func (f *fakeInvitationStore) sessionByToken(token string) *tables.SessionsTable {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.sessions[token]
+	if !ok {
+		return nil
+	}
+	cp := *s
+	return &cp
+}
+
+func (f *fakeInvitationStore) seedKeyRequest(req *tables.TableKeyRequest) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cp := *req
+	f.keyReqs[req.ID] = &cp
+}
+
+func (f *fakeInvitationStore) keyRequestByID(id string) *tables.TableKeyRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	req, ok := f.keyReqs[id]
+	if !ok {
+		return nil
+	}
+	cp := *req
+	return &cp
 }
 
 func (f *fakeInvitationStore) record(name string) {
@@ -128,6 +169,19 @@ func (f *fakeInvitationStore) CreateInvitation(_ context.Context, inv *tables.Ta
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record("CreateInvitation")
+	if inv.EffectivePurpose() == tables.InvitationPurposeTeamInvite {
+		for _, old := range f.invitations {
+			if old.ID == inv.ID {
+				continue
+			}
+			if old.TeamID == inv.TeamID && strings.EqualFold(old.Email, inv.Email) &&
+				old.EffectivePurpose() == tables.InvitationPurposeTeamInvite &&
+				old.Status == tables.InvitationStatusPending {
+				old.Status = tables.InvitationStatusRevoked
+				old.UpdatedAt = inv.CreatedAt
+			}
+		}
+	}
 	cp := *inv
 	f.invitations[inv.Token] = &cp
 	return nil
@@ -153,8 +207,15 @@ func (f *fakeInvitationStore) RotateInvitationToken(_ context.Context, teamID, i
 		if inv.ID != invID || inv.TeamID != teamID {
 			continue
 		}
-		if inv.Status != tables.InvitationStatusPending {
+		if inv.EffectivePurpose() != tables.InvitationPurposeTeamInvite || inv.Status != tables.InvitationStatusPending {
 			return nil, configstore.ErrInvitationNotUsable
+		}
+		for _, other := range f.invitations {
+			if other.ID != inv.ID && other.TeamID == inv.TeamID && strings.EqualFold(other.Email, inv.Email) &&
+				other.EffectivePurpose() == tables.InvitationPurposeTeamInvite && other.Status == tables.InvitationStatusPending {
+				other.Status = tables.InvitationStatusRevoked
+				other.UpdatedAt = now
+			}
 		}
 		delete(f.invitations, token)
 		inv.Token = "tok-rotated-" + invID
@@ -177,7 +238,24 @@ func (f *fakeInvitationStore) DeclineInvitation(_ context.Context, token string,
 	if !ok {
 		return nil, configstore.ErrInvitationNotFound
 	}
-	if !inv.IsUsable(now) {
+	if inv.EffectivePurpose() != tables.InvitationPurposeTeamInvite || !inv.IsUsable(now) {
+		return nil, configstore.ErrInvitationNotUsable
+	}
+	inv.MarkDeclined()
+	inv.UpdatedAt = now
+	cp := *inv
+	return &cp, nil
+}
+
+func (f *fakeInvitationStore) DeclinePasswordReset(_ context.Context, token string, now time.Time) (*tables.TableInvitation, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("DeclinePasswordReset")
+	inv, ok := f.invitations[token]
+	if !ok {
+		return nil, configstore.ErrInvitationNotFound
+	}
+	if inv.EffectivePurpose() != tables.InvitationPurposePasswordReset || !inv.IsUsable(now) {
 		return nil, configstore.ErrInvitationNotUsable
 	}
 	inv.MarkDeclined()
@@ -198,6 +276,51 @@ func (f *fakeInvitationStore) GetUserByEmail(_ context.Context, email string) (*
 	return &cp, nil
 }
 
+func (f *fakeInvitationStore) GetUserByID(_ context.Context, id string) (*tables.TableUser, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("GetUserByID")
+	u, ok := f.users[id]
+	if !ok {
+		return nil, nil
+	}
+	cp := *u
+	return &cp, nil
+}
+
+func (f *fakeInvitationStore) GetSession(_ context.Context, token string) (*tables.SessionsTable, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("GetSession")
+	s, ok := f.sessions[token]
+	if !ok {
+		return nil, nil
+	}
+	cp := *s
+	return &cp, nil
+}
+
+func (f *fakeInvitationStore) CreateAuditLog(_ context.Context, entry *tables.TableAuditLog) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cp := *entry
+	f.auditLogs = append(f.auditLogs, &cp)
+	return nil
+}
+
+func (f *fakeInvitationStore) auditLogsForAction(action string) []*tables.TableAuditLog {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*tables.TableAuditLog
+	for _, row := range f.auditLogs {
+		if row.Action == action {
+			cp := *row
+			out = append(out, &cp)
+		}
+	}
+	return out
+}
+
 func (f *fakeInvitationStore) GetTeamMembership(_ context.Context, teamID, userID string) (*tables.TableTeamMember, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -210,9 +333,10 @@ func (f *fakeInvitationStore) GetTeamMembership(_ context.Context, teamID, userI
 	return &cp, nil
 }
 
-// AcceptInvitationTx applies all three mutations atomically. Any injected
-// failure discards the whole batch, which is exactly the guarantee the
-// handler previously lacked.
+// AcceptInvitationTx mirrors the store's security semantics: team_invite only,
+// existing active accounts require confirmation and keep their password and
+// sessions, pending/new accounts set a password, and pending join_team
+// requests are cancelled in the same logical transaction.
 func (f *fakeInvitationStore) AcceptInvitationTx(ctx context.Context, in configstore.AcceptInvitationInput) (*configstore.AcceptInvitationOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -222,7 +346,7 @@ func (f *fakeInvitationStore) AcceptInvitationTx(ctx context.Context, in configs
 	if !ok {
 		return nil, configstore.ErrInvitationNotFound
 	}
-	if !inv.IsUsable(in.Now) {
+	if inv.EffectivePurpose() != tables.InvitationPurposeTeamInvite || !inv.IsUsable(in.Now) {
 		return nil, configstore.ErrInvitationNotUsable
 	}
 
@@ -230,21 +354,31 @@ func (f *fakeInvitationStore) AcceptInvitationTx(ctx context.Context, in configs
 	if exists && user.Status == tables.UserStatusDisabled {
 		return nil, configstore.ErrUserDisabled
 	}
-	if !exists {
-		user = &tables.TableUser{
-			ID:          "u-new-" + in.Token[:4],
-			Email:       strings.ToLower(inv.Email),
-			DisplayName: in.DisplayName,
-			CreatedAt:   in.Now,
+	existingActive := exists && user.Status == tables.UserStatusActive
+	if existingActive {
+		if !in.ExistingAccountConfirmed || in.PasswordHash != "" {
+			return nil, configstore.ErrExistingAccountVerificationRequired
 		}
-		if user.DisplayName == "" {
-			user.DisplayName = user.Email
+	} else {
+		if in.PasswordHash == "" {
+			return nil, errors.New("accept invitation: password hash is required")
 		}
+		if !exists {
+			user = &tables.TableUser{
+				ID:          "u-new-" + in.Token[:4],
+				Email:       strings.ToLower(inv.Email),
+				DisplayName: in.DisplayName,
+				CreatedAt:   in.Now,
+			}
+			if user.DisplayName == "" {
+				user.DisplayName = user.Email
+			}
+		}
+		hash := in.PasswordHash
+		user.PasswordHash = &hash
+		user.Status = tables.UserStatusActive
+		user.UpdatedAt = in.Now
 	}
-	hash := in.PasswordHash
-	user.PasswordHash = &hash
-	user.Status = tables.UserStatusActive
-	user.UpdatedAt = in.Now
 
 	member := f.memberships[inv.TeamID+"|"+user.ID]
 	if member == nil {
@@ -255,6 +389,17 @@ func (f *fakeInvitationStore) AcceptInvitationTx(ctx context.Context, in configs
 			RoleInTeam: inv.RoleInTeam,
 			JoinedAt:   in.Now,
 			CreatedAt:  in.Now,
+		}
+	}
+	if member.Status == tables.TeamMemberStatusActive && member.RoleInTeam == tables.TeamMemberRoleOwner && inv.RoleInTeam != tables.TeamMemberRoleOwner {
+		var owners int64
+		for _, m := range f.memberships {
+			if m.TeamID == inv.TeamID && m.RoleInTeam == tables.TeamMemberRoleOwner && m.Status == tables.TeamMemberStatusActive {
+				owners++
+			}
+		}
+		if owners <= 1 {
+			return nil, configstore.ErrLastTeamOwner
 		}
 	}
 	member.Status = tables.TeamMemberStatusActive
@@ -275,14 +420,72 @@ func (f *fakeInvitationStore) AcceptInvitationTx(ctx context.Context, in configs
 	f.usersByMail[strings.ToLower(user.Email)] = user
 	f.memberships[inv.TeamID+"|"+user.ID] = member
 
+	if !existingActive {
+		for token, sess := range f.sessions {
+			if sess.Kind == tables.SessionKindMember && sess.UserID != nil && *sess.UserID == user.ID {
+				delete(f.sessions, token)
+			}
+		}
+	}
+
+	var cancelled []*tables.TableKeyRequest
+	for _, req := range f.keyReqs {
+		if req.UserID == user.ID && req.TeamID == inv.TeamID &&
+			req.Kind == tables.KeyRequestKindJoinTeam && req.Status == tables.KeyRequestStatusPending {
+			req.Status = tables.KeyRequestStatusCancelled
+			req.UpdatedAt = in.Now
+			cp := *req
+			cancelled = append(cancelled, &cp)
+		}
+	}
+
 	userOut := *user
 	memberOut := *member
 	invOut := *inv
 	return &configstore.AcceptInvitationOutput{
-		User:       &userOut,
-		TeamMember: &memberOut,
-		Invitation: &invOut,
+		User:                 &userOut,
+		TeamMember:           &memberOut,
+		Invitation:           &invOut,
+		ExistingAccount:      exists,
+		CancelledKeyRequests: cancelled,
 	}, nil
+}
+
+func (f *fakeInvitationStore) AcceptPasswordResetTx(_ context.Context, in configstore.AcceptPasswordResetInput) (*configstore.AcceptPasswordResetOutput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("AcceptPasswordResetTx")
+	if in.PasswordHash == "" {
+		return nil, errors.New("accept password reset: password hash is required")
+	}
+	inv, ok := f.invitations[in.Token]
+	if !ok {
+		return nil, configstore.ErrInvitationNotFound
+	}
+	if inv.EffectivePurpose() != tables.InvitationPurposePasswordReset || !inv.IsUsable(in.Now) {
+		return nil, configstore.ErrInvitationNotUsable
+	}
+	user, exists := f.usersByMail[strings.ToLower(inv.Email)]
+	if !exists {
+		return nil, configstore.ErrInvitationNotUsable
+	}
+	if user.Status == tables.UserStatusDisabled {
+		return nil, configstore.ErrUserDisabled
+	}
+	hash := in.PasswordHash
+	user.PasswordHash = &hash
+	user.Status = tables.UserStatusActive
+	user.UpdatedAt = in.Now
+	inv.MarkAccepted(in.Now)
+	inv.UpdatedAt = in.Now
+	for token, sess := range f.sessions {
+		if sess.Kind == tables.SessionKindMember && sess.UserID != nil && *sess.UserID == user.ID {
+			delete(f.sessions, token)
+		}
+	}
+	userOut := *user
+	invOut := *inv
+	return &configstore.AcceptPasswordResetOutput{User: &userOut, Invitation: &invOut}, nil
 }
 
 // acceptCtx builds a public (unauthenticated) request context for
@@ -300,7 +503,7 @@ func acceptCtx(token string, body any) *fasthttp.RequestCtx {
 func usableInvitation(token, teamID, email string) *tables.TableInvitation {
 	now := time.Now().UTC()
 	return &tables.TableInvitation{
-		ID:         "inv-" + token,
+		ID:         "inv-id-" + strings.TrimPrefix(token, "tok-"),
 		TeamID:     teamID,
 		Email:      email,
 		Token:      token,
@@ -604,71 +807,238 @@ func TestGetInvitationByTokenUnknownReturns404(t *testing.T) {
 	}
 }
 
-// TestAcceptInvitationExistingActiveUserResetsPassword pins the password-reset
-// path: an invitation issued for an already-active user must update that same
-// user's password hash (not create a duplicate row) and update the membership
-// role while preserving the existing display name.
-func TestAcceptInvitationExistingActiveUserResetsPassword(t *testing.T) {
-	store := newFakeInvitationStore()
-	oldHash, err := encrypt.Hash("old-password")
+func seedFakeMemberSession(store *fakeInvitationStore, random, userID string, expires time.Time) string {
+	uid := userID
+	now := time.Now().UTC()
+	store.seedSession(&tables.SessionsTable{
+		Token:     random,
+		ExpiresAt: expires,
+		CreatedAt: now,
+		UpdatedAt: now,
+		Kind:      tables.SessionKindMember,
+		UserID:    &uid,
+	})
+	return encodeMemberToken(userID, random)
+}
+
+func acceptCtxWithCookie(token string, body any, cookieValue string) *fasthttp.RequestCtx {
+	ctx := acceptCtx(token, body)
+	if cookieValue != "" {
+		ctx.Request.Header.SetCookie(MemberSessionCookieName, cookieValue)
+	}
+	return ctx
+}
+
+func seedExistingActiveUserWithOldPassword(t *testing.T, store *fakeInvitationStore) (*tables.TableUser, string) {
+	t.Helper()
+	oldHash, err := encrypt.Hash("Old-Password-1!")
 	if err != nil {
 		t.Fatalf("hash old password: %v", err)
 	}
-	store.seedUser(&tables.TableUser{
+	u := &tables.TableUser{
 		ID:           "user-existing",
 		Email:        "existing@example.com",
 		DisplayName:  "Existing Name",
 		Role:         tables.UserRoleMember,
 		Status:       tables.UserStatusActive,
 		PasswordHash: &oldHash,
-	})
-	store.seedMembership(activeMember("team-7", "user-existing", tables.TeamMemberRoleMember))
+	}
+	store.seedUser(u)
+	return u, oldHash
+}
 
-	inv := usableInvitation("tok-reset", "team-7", "existing@example.com")
+// TestAcceptInvitationExistingActiveUserRequiresCurrentPasswordAndPreservesPassword
+// pins the account-takeover fix: an invitation for an already-active user must
+// never overwrite the password. Acceptance requires the verified current
+// password (when no matching session is present), preserves the old hash and
+// sessions, and updates the membership role.
+func TestAcceptInvitationExistingActiveUserRequiresCurrentPasswordAndPreservesPassword(t *testing.T) {
+	store := newFakeInvitationStore()
+	user, oldHash := seedExistingActiveUserWithOldPassword(t, store)
+	store.seedMembership(activeMember("team-7", user.ID, tables.TeamMemberRoleMember))
+	seedFakeMemberSession(store, "existing-session", user.ID, time.Now().UTC().Add(time.Hour))
+
+	inv := usableInvitation("tok-existing", "team-7", "existing@example.com")
 	inv.RoleInTeam = tables.TeamMemberRoleAdmin
 	store.seedInvitation(inv)
 
 	h := &InvitationHandler{store: store}
-	ctx := acceptCtx("tok-reset", map[string]any{
+
+	// Attempting to set a new password via the team invitation is rejected.
+	ctx := acceptCtx("tok-existing", map[string]any{
 		"password":     "StrongPassword1!",
 		"display_name": "Ignored Name",
 	})
 	h.acceptInvitation(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
+		t.Fatalf("password overwrite: want 400, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	// Missing current_password / session is rejected.
+	ctx = acceptCtx("tok-existing", map[string]any{})
+	h.acceptInvitation(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
+		t.Fatalf("missing verification: want 400, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	// Wrong current_password is rejected.
+	ctx = acceptCtx("tok-existing", map[string]any{"current_password": "Wrong-Password-1!"})
+	h.acceptInvitation(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
+		t.Fatalf("wrong current password: want 400, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if inv := store.invitationByToken("tok-existing"); inv == nil || inv.Status != tables.InvitationStatusPending {
+		t.Fatalf("rejected attempts must keep invitation pending, got %+v", inv)
+	}
 
+	// Correct current_password accepts without touching password or sessions.
+	ctx = acceptCtx("tok-existing", map[string]any{
+		"current_password": "Old-Password-1!",
+		"display_name":     "Ignored Name",
+	})
+	h.acceptInvitation(ctx)
 	if ctx.Response.StatusCode() != fasthttp.StatusCreated {
-		t.Fatalf("want 201, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+		t.Fatalf("current password accept: want 201, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
 	}
-	if store.membershipCount() != 1 {
-		t.Fatalf("existing user must keep a single membership row, got %d", store.membershipCount())
-	}
-	u := store.userByID("user-existing")
-	if u == nil {
-		t.Fatalf("existing user must not be replaced")
-	}
-	if u.PasswordHash == nil {
-		t.Fatalf("password hash was not updated")
-	}
-	if ok, err := encrypt.CompareHash(*u.PasswordHash, "StrongPassword1!"); err != nil || !ok {
-		t.Fatalf("new password hash does not match new password (ok=%v err=%v)", ok, err)
-	}
-	if ok, _ := encrypt.CompareHash(*u.PasswordHash, "old-password"); ok {
-		t.Fatalf("old password still matches after reset")
+	u := store.userByID(user.ID)
+	if u == nil || u.PasswordHash == nil || *u.PasswordHash != oldHash {
+		t.Fatalf("existing password hash must be unchanged, got %+v", u)
 	}
 	if u.DisplayName != "Existing Name" {
 		t.Fatalf("existing display name must be preserved, got %q", u.DisplayName)
 	}
-	if u.Status != tables.UserStatusActive {
-		t.Fatalf("user must stay active, got %q", u.Status)
+	if store.sessionByToken("existing-session") == nil {
+		t.Fatalf("existing member session must remain valid")
 	}
-	member := store.membership("team-7", "user-existing")
-	if member == nil || member.Status != tables.TeamMemberStatusActive {
-		t.Fatalf("membership must be active, got %+v", member)
+	member := store.membership("team-7", user.ID)
+	if member == nil || member.Status != tables.TeamMemberStatusActive || member.RoleInTeam != tables.TeamMemberRoleAdmin {
+		t.Fatalf("membership = %+v, want active admin", member)
 	}
-	if member.RoleInTeam != tables.TeamMemberRoleAdmin {
-		t.Fatalf("membership role got %q, want admin", member.RoleInTeam)
+	if inv := store.invitationByToken("tok-existing"); inv == nil || inv.Status != tables.InvitationStatusAccepted {
+		t.Fatalf("invitation must be accepted, got %+v", inv)
 	}
-	if got := store.invitationByToken("tok-reset").Status; got != tables.InvitationStatusAccepted {
-		t.Fatalf("invitation must be burned, got %q", got)
+	var resp map[string]any
+	if err := json.Unmarshal(ctx.Response.Body(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp["existing_account"] != true {
+		t.Fatalf("response must include existing_account=true, got %v", resp["existing_account"])
+	}
+	// Audit success row must not contain token/current_password/password.
+	rows := store.auditLogsForAction("invitation.accept")
+	if len(rows) == 0 {
+		t.Fatalf("expected invitation.accept audit row")
+	}
+	last := rows[len(rows)-1]
+	joinedAudit := last.Summary
+	if last.AfterJSON != nil {
+		joinedAudit += " " + *last.AfterJSON
+	}
+	for _, sentinel := range []string{"tok-existing", "Old-Password-1!", "StrongPassword1!"} {
+		if strings.Contains(joinedAudit, sentinel) {
+			t.Fatalf("audit leaked sentinel %q: %s", sentinel, joinedAudit)
+		}
+	}
+}
+
+func TestAcceptInvitationExistingActiveUserMatchingSessionAccepted(t *testing.T) {
+	store := newFakeInvitationStore()
+	user, oldHash := seedExistingActiveUserWithOldPassword(t, store)
+	store.seedMembership(activeMember("team-7", user.ID, tables.TeamMemberRoleMember))
+	cookie := seedFakeMemberSession(store, "matching-random", user.ID, time.Now().UTC().Add(time.Hour))
+	inv := usableInvitation("tok-session", "team-7", "existing@example.com")
+	store.seedInvitation(inv)
+
+	h := &InvitationHandler{store: store}
+	ctx := acceptCtxWithCookie("tok-session", map[string]any{}, cookie)
+	h.acceptInvitation(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusCreated {
+		t.Fatalf("matching session accept: want 201, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	u := store.userByID(user.ID)
+	if u.PasswordHash == nil || *u.PasswordHash != oldHash {
+		t.Fatalf("password hash must be unchanged")
+	}
+	if store.sessionByToken("matching-random") == nil {
+		t.Fatalf("matching session must stay valid")
+	}
+}
+
+func TestAcceptInvitationExistingActiveUserRejectsCrossEmailOrExpiredSession(t *testing.T) {
+	cases := []struct {
+		name       string
+		makeCookie func(store *fakeInvitationStore) string
+	}{
+		{
+			name: "cross-email session",
+			makeCookie: func(store *fakeInvitationStore) string {
+				otherHash, _ := encrypt.Hash("Other-Password-1!")
+				store.seedUser(&tables.TableUser{
+					ID: "user-other", Email: "other@example.com", DisplayName: "Other",
+					Role: tables.UserRoleMember, Status: tables.UserStatusActive, PasswordHash: &otherHash,
+				})
+				return seedFakeMemberSession(store, "other-random", "user-other", time.Now().UTC().Add(time.Hour))
+			},
+		},
+		{
+			name: "expired session",
+			makeCookie: func(store *fakeInvitationStore) string {
+				return seedFakeMemberSession(store, "expired-random", "user-existing", time.Now().UTC().Add(-time.Hour))
+			},
+		},
+		{
+			name: "session user disabled",
+			makeCookie: func(store *fakeInvitationStore) string {
+				u := store.userByID("user-existing")
+				u.Status = tables.UserStatusDisabled
+				return seedFakeMemberSession(store, "disabled-random", "user-existing", time.Now().UTC().Add(time.Hour))
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newFakeInvitationStore()
+			user, oldHash := seedExistingActiveUserWithOldPassword(t, store)
+			cookie := tc.makeCookie(store)
+			inv := usableInvitation("tok-reject-session", "team-7", "existing@example.com")
+			store.seedInvitation(inv)
+			h := &InvitationHandler{store: store}
+			ctx := acceptCtxWithCookie("tok-reject-session", map[string]any{}, cookie)
+			h.acceptInvitation(ctx)
+			if ctx.Response.StatusCode() != fasthttp.StatusBadRequest &&
+				ctx.Response.StatusCode() != fasthttp.StatusConflict {
+				t.Fatalf("want 400/409, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+			}
+			if inv := store.invitationByToken("tok-reject-session"); inv == nil || inv.Status != tables.InvitationStatusPending {
+				t.Fatalf("invitation must stay pending")
+			}
+			if u := store.userByID(user.ID); u == nil || u.PasswordHash == nil || *u.PasswordHash != oldHash {
+				t.Fatalf("password hash must be unchanged")
+			}
+		})
+	}
+}
+
+func TestAcceptInvitationWrongPurposeTokenRejected(t *testing.T) {
+	store := newFakeInvitationStore()
+	resetInv := usableInvitation("tok-reset-purpose", "", "existing@example.com")
+	resetInv.Purpose = tables.InvitationPurposePasswordReset
+	resetInv.RoleInTeam = ""
+	store.seedInvitation(resetInv)
+
+	h := &InvitationHandler{store: store}
+	ctx := acceptCtx("tok-reset-purpose", map[string]any{"password": "StrongPassword1!"})
+	h.acceptInvitation(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusGone {
+		t.Fatalf("reset token on team accept: want 410, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	lookup := invitationLookupCtx("tok-reset-purpose")
+	h.getInvitationByToken(lookup)
+	if lookup.Response.StatusCode() != fasthttp.StatusNotFound {
+		t.Fatalf("reset token on invite lookup: want 404, got %d (body=%s)", lookup.Response.StatusCode(), lookup.Response.Body())
+	}
+	decl := invitationLookupCtx("tok-reset-purpose")
+	h.declineInvitation(decl)
+	if decl.Response.StatusCode() != fasthttp.StatusGone {
+		t.Fatalf("reset token on invite decline: want 410, got %d (body=%s)", decl.Response.StatusCode(), decl.Response.Body())
 	}
 }
 
@@ -1516,5 +1886,134 @@ func TestAcceptInvitationRejectsDisabledUserWith409(t *testing.T) {
 	}
 	if inv := store.invitationByToken("tok-disabled"); inv == nil || inv.Status != tables.InvitationStatusPending {
 		t.Fatalf("invitation must stay pending, got %+v", inv)
+	}
+}
+
+func TestCreateInvitationValidatesTeamEmailAndActiveMember(t *testing.T) {
+	store := memberLifecycleStore(t)
+	h := &InvitationHandler{store: store}
+
+	// Unknown team -> 404, no invitation created.
+	ctx := newTestRequestCtx(`{"email":"new@example.com","role":"member"}`)
+	ctx.SetUserValue("team_id", "team-missing")
+	h.createInvitation(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusNotFound {
+		t.Fatalf("unknown team: want 404, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+
+	// Obviously malformed emails -> 400.
+	for _, bad := range []string{"bad email@example.com", "a@@b.co", "@example.com", "local@", "too-long-" + strings.Repeat("a", 320) + "@example.com"} {
+		ctx = newTestRequestCtx(`{"email":"` + bad + `","role":"member"}`)
+		ctx.SetUserValue("team_id", "team-1")
+		h.createInvitation(ctx)
+		if ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
+			t.Fatalf("email %q: want 400, got %d (body=%s)", bad, ctx.Response.StatusCode(), ctx.Response.Body())
+		}
+	}
+
+	// Existing active member -> 409 (use role change path instead).
+	activeHash, _ := encrypt.Hash("OldPassword123!")
+	store.seedUser(&tables.TableUser{
+		ID: "u-active-member", Email: "active.member@example.com", DisplayName: "Active",
+		Role: tables.UserRoleMember, Status: tables.UserStatusActive, PasswordHash: &activeHash,
+	})
+	store.seedMembership(activeMember("team-1", "u-active-member", tables.TeamMemberRoleMember))
+	ctx = newTestRequestCtx(`{"email":"active.member@example.com","role":"admin"}`)
+	ctx.SetUserValue("team_id", "team-1")
+	h.createInvitation(ctx)
+	if ctx.Response.StatusCode() != fasthttp.StatusConflict {
+		t.Fatalf("active member invite: want 409, got %d (body=%s)", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	if body := string(ctx.Response.Body()); !strings.Contains(strings.ToLower(body), "already an active member") {
+		t.Fatalf("active member error should guide to role change, got %s", body)
+	}
+}
+
+func TestCreateInvitationSupersedesOlderPendingForSameTeamEmail(t *testing.T) {
+	store := memberLifecycleStore(t)
+	h := &InvitationHandler{store: store}
+
+	create := func(role string) (string, string) {
+		ctx := newTestRequestCtx(`{"email":"dup@example.com","role":"` + role + `"}`)
+		ctx.SetUserValue("team_id", "team-1")
+		h.createInvitation(ctx)
+		if ctx.Response.StatusCode() != fasthttp.StatusCreated {
+			t.Fatalf("create %s: want 201, got %d (body=%s)", role, ctx.Response.StatusCode(), ctx.Response.Body())
+		}
+		var resp struct {
+			Token string `json:"token"`
+		}
+		if err := json.Unmarshal(ctx.Response.Body(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return resp.Token, string(ctx.Response.Body())
+	}
+	firstToken, _ := create("member")
+	secondToken, _ := create("admin")
+	if firstToken == secondToken {
+		t.Fatalf("tokens must differ")
+	}
+	if old := store.invitationByToken(firstToken); old == nil || old.Status != tables.InvitationStatusRevoked {
+		t.Fatalf("older pending invite must be revoked, got %+v", old)
+	}
+	if cur := store.invitationByToken(secondToken); cur == nil || cur.Status != tables.InvitationStatusPending || cur.RoleInTeam != tables.TeamMemberRoleAdmin {
+		t.Fatalf("new invite must be pending admin, got %+v", cur)
+	}
+
+	// Old link can no longer be accepted (410) and cannot overwrite the role.
+	acceptOld := acceptCtx(firstToken, map[string]any{"password": "StrongPassword1!"})
+	h.acceptInvitation(acceptOld)
+	if acceptOld.Response.StatusCode() != fasthttp.StatusGone {
+		t.Fatalf("old link accept: want 410, got %d (body=%s)", acceptOld.Response.StatusCode(), acceptOld.Response.Body())
+	}
+}
+
+func TestGetInvitationByTokenExistingAccountHints(t *testing.T) {
+	store := newFakeInvitationStore()
+	store.seedTeam(&tables.TableTeam{ID: "team-7", Name: "Platform Engineering"})
+	oldHash, _ := encrypt.Hash("OldPassword123!")
+	store.seedUser(&tables.TableUser{
+		ID: "u-existing", Email: "existing@example.com", DisplayName: "Existing",
+		Role: tables.UserRoleMember, Status: tables.UserStatusActive, PasswordHash: &oldHash,
+	})
+	store.seedUser(&tables.TableUser{
+		ID: "u-pending", Email: "pending@example.com", DisplayName: "Pending",
+		Role: tables.UserRoleMember, Status: tables.UserStatusPending,
+	})
+	store.seedInvitation(usableInvitation("tok-new", "team-7", "brandnew@example.com"))
+	store.seedInvitation(usableInvitation("tok-pending", "team-7", "pending@example.com"))
+	store.seedInvitation(usableInvitation("tok-existing", "team-7", "existing@example.com"))
+
+	h := &InvitationHandler{store: store}
+	cases := []struct {
+		token    string
+		existing bool
+		requires bool
+	}{
+		{"tok-new", false, false},
+		{"tok-pending", true, false},
+		{"tok-existing", true, true},
+	}
+	for _, tc := range cases {
+		ctx := invitationLookupCtx(tc.token)
+		h.getInvitationByToken(ctx)
+		if ctx.Response.StatusCode() != fasthttp.StatusOK {
+			t.Fatalf("%s: want 200, got %d", tc.token, ctx.Response.StatusCode())
+		}
+		var resp struct {
+			Invitation map[string]any `json:"invitation"`
+		}
+		if err := json.Unmarshal(ctx.Response.Body(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if resp.Invitation["existing_account"] != tc.existing || resp.Invitation["requires_current_password"] != tc.requires {
+			t.Fatalf("%s: hints got existing=%v requires=%v want %v/%v", tc.token,
+				resp.Invitation["existing_account"], resp.Invitation["requires_current_password"], tc.existing, tc.requires)
+		}
+		for _, private := range []string{"email", "token", "created_by_user_id", "user_id"} {
+			if _, ok := resp.Invitation[private]; ok {
+				t.Fatalf("%s: public view must not expose %q", tc.token, private)
+			}
+		}
 	}
 }

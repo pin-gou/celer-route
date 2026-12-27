@@ -12,6 +12,9 @@ export interface PublicInvitation {
 	role_in_team: string;
 	status: InvitationStatus;
 	expires_at: string;
+	/** Additive account hint (only visible to token holders). */
+	existing_account?: boolean;
+	requires_current_password?: boolean;
 }
 
 export interface InvitationByTokenResponse {
@@ -20,7 +23,8 @@ export interface InvitationByTokenResponse {
 }
 
 export interface AcceptInvitationRequest {
-	password: string;
+	password?: string;
+	current_password?: string;
 	display_name?: string;
 }
 
@@ -36,6 +40,8 @@ export interface AcceptInvitationResponse {
 	message: string;
 	user?: AcceptedInvitationUser;
 	team_id: string;
+	existing_account?: boolean;
+	accepted_via?: string;
 }
 
 export interface DeclineInvitationResponse {

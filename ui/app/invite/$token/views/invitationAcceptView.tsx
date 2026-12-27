@@ -10,7 +10,7 @@ import { localizeSecurityErrorMessage } from "@/lib/utils/securityErrorMessages"
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Eye, EyeOff } from "lucide-react";
 import { useTheme } from "next-themes";
-import { useEffect, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 
@@ -82,6 +82,9 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 	const { resolvedTheme } = useTheme();
 	const [mounted, setMounted] = useState(false);
 	const [showPassword, setShowPassword] = useState(false);
+	const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+	const [currentPassword, setCurrentPassword] = useState("");
+	const [currentPasswordError, setCurrentPasswordError] = useState("");
 	const [submitError, setSubmitError] = useState("");
 	const [declineError, setDeclineError] = useState("");
 	const [acceptedEmail, setAcceptedEmail] = useState<string | null>(null);
@@ -125,6 +128,37 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 		}
 	};
 
+	const onAcceptWithSession = async () => {
+		setSubmitError("");
+		setCurrentPasswordError("");
+		try {
+			const result = await acceptInvitation({ token, body: {} }).unwrap();
+			setAcceptedEmail(result.user?.email ?? null);
+			setHasAccepted(true);
+		} catch (err) {
+			setSubmitError(localizeSecurityErrorMessage(getErrorMessage(err), t));
+		}
+	};
+
+	const onAcceptExistingWithPassword = async (event: FormEvent) => {
+		event.preventDefault();
+		setSubmitError("");
+		setCurrentPasswordError("");
+		if (!currentPassword.trim()) {
+			setCurrentPasswordError(t("inviteAccept.currentPasswordRequired"));
+			return;
+		}
+		try {
+			const result = await acceptInvitation({ token, body: { current_password: currentPassword } }).unwrap();
+			setAcceptedEmail(result.user?.email ?? null);
+			setCurrentPasswordError("");
+			setCurrentPassword("");
+			setHasAccepted(true);
+		} catch (err) {
+			setSubmitError(localizeSecurityErrorMessage(getErrorMessage(err), t));
+		}
+	};
+
 	const onDecline = async () => {
 		setDeclineError("");
 		try {
@@ -144,6 +178,8 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 	};
 
 	const invitation = data?.invitation;
+	const existingAccount = invitation?.existing_account === true;
+	const requiresCurrentPassword = invitation?.requires_current_password === true;
 	const failureReason = failureReasonFor(invitation?.status);
 	const showFailure = !hasAccepted && !hasDeclined && !!data && (!data.usable || invitation?.status !== "pending");
 	const showNetworkError = !hasAccepted && !hasDeclined && isError && isNetworkError(error);
@@ -174,7 +210,13 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 							<div className="space-y-2">
 								<h1 className="text-foreground text-lg font-semibold">{t("inviteAccept.successTitle")}</h1>
 								<p className="text-muted-foreground text-sm">
-									{acceptedEmail ? t("inviteAccept.successDescWithEmail", { email: acceptedEmail }) : t("inviteAccept.successDesc")}
+									{existingAccount && requiresCurrentPassword
+										? acceptedEmail
+											? t("inviteAccept.successDescExistingAccountWithEmail", { email: acceptedEmail })
+											: t("inviteAccept.successDescExistingAccount")
+										: acceptedEmail
+											? t("inviteAccept.successDescWithEmail", { email: acceptedEmail })
+											: t("inviteAccept.successDesc")}
 								</p>
 							</div>
 							<Button
@@ -287,115 +329,221 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 								</div>
 							</div>
 
-							<form onSubmit={handleSubmit(onSubmit)} className="space-y-5" data-testid="invite-accept-form" noValidate>
-								{submitError && (
-									<div className="bg-destructive/10 text-destructive rounded-sm p-3 text-sm" data-testid="invite-accept-submit-error">
-										{submitError}
-									</div>
-								)}
-								{declineError && (
-									<div className="bg-destructive/10 text-destructive rounded-sm p-3 text-sm" data-testid="invite-accept-decline-error">
-										{declineError}
-									</div>
-								)}
-
-								<div className="space-y-2">
-									<Label htmlFor="invite-display-name" className="text-sm font-medium">
-										{t("inviteAccept.displayName")}
-									</Label>
-									<Input
-										id="invite-display-name"
-										type="text"
-										placeholder={t("inviteAccept.displayNamePlaceholder")}
-										className="text-sm"
-										autoComplete="name"
-										aria-invalid={!!errors.display_name}
-										{...register("display_name")}
-										data-testid="invite-accept-display-name"
-									/>
-									{errors.display_name && (
-										<p className="text-destructive text-sm" data-testid="invite-accept-display-name-error">
-											{errors.display_name.message}
-										</p>
-									)}
+							{existingAccount && !requiresCurrentPassword && (
+								<div className="bg-muted/40 rounded-sm border p-3 text-sm" data-testid="invite-accept-existing-pending-notice">
+									<p className="font-medium">{t("inviteAccept.existingPendingTitle")}</p>
+									<p className="text-muted-foreground mt-1 text-xs">{t("inviteAccept.existingPendingDesc")}</p>
 								</div>
+							)}
 
-								<div className="space-y-2">
-									<Label htmlFor="invite-password" className="text-sm font-medium">
-										{t("inviteAccept.password")}
-									</Label>
-									<div className="relative">
-										<Input
-											id="invite-password"
-											type={showPassword ? "text" : "password"}
-											placeholder={t("inviteAccept.passwordPlaceholder")}
-											className="pr-10 text-sm"
-											autoComplete="new-password"
-											aria-invalid={!!errors.password}
-											{...register("password")}
-											data-testid="invite-accept-password"
-										/>
-										<button
-											type="button"
-											onClick={() => setShowPassword(!showPassword)}
-											className="text-muted-foreground hover:text-foreground absolute top-1/2 right-3 -translate-y-1/2 transition-colors"
-											aria-label={showPassword ? t("inviteAccept.hidePassword") : t("inviteAccept.showPassword")}
-											data-testid="invite-accept-password-toggle"
+							{requiresCurrentPassword ? (
+								<>
+									<div className="bg-muted/40 space-y-1 rounded-sm border p-3 text-sm" data-testid="invite-accept-existing-notice">
+										<p className="font-medium">{t("inviteAccept.existingAccountTitle")}</p>
+										<p className="text-muted-foreground text-xs">{t("inviteAccept.existingAccountDesc")}</p>
+									</div>
+									<form
+										onSubmit={onAcceptExistingWithPassword}
+										className="space-y-4"
+										data-testid="invite-accept-current-password-form"
+										noValidate
+									>
+										{submitError && (
+											<div className="bg-destructive/10 text-destructive rounded-sm p-3 text-sm" data-testid="invite-accept-submit-error">
+												{submitError}
+											</div>
+										)}
+										{declineError && (
+											<div className="bg-destructive/10 text-destructive rounded-sm p-3 text-sm" data-testid="invite-accept-decline-error">
+												{declineError}
+											</div>
+										)}
+										<div className="space-y-2">
+											<Label htmlFor="invite-current-password" className="text-sm font-medium">
+												{t("inviteAccept.currentPassword")}
+											</Label>
+											<div className="relative">
+												<Input
+													id="invite-current-password"
+													type={showCurrentPassword ? "text" : "password"}
+													placeholder={t("inviteAccept.currentPasswordPlaceholder")}
+													className="pr-10 text-sm"
+													autoComplete="current-password"
+													aria-invalid={!!currentPasswordError}
+													value={currentPassword}
+													onChange={(e) => setCurrentPassword(e.target.value)}
+													data-testid="invite-accept-current-password"
+												/>
+												<button
+													type="button"
+													onClick={() => setShowCurrentPassword(!showCurrentPassword)}
+													className="text-muted-foreground hover:text-foreground absolute top-1/2 right-3 -translate-y-1/2 transition-colors"
+													aria-label={showCurrentPassword ? t("inviteAccept.hidePassword") : t("inviteAccept.showPassword")}
+													data-testid="invite-accept-current-password-toggle"
+												>
+													{showCurrentPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+												</button>
+											</div>
+											{currentPasswordError && (
+												<p className="text-destructive text-sm" data-testid="invite-accept-current-password-error">
+													{currentPasswordError}
+												</p>
+											)}
+										</div>
+										<Button
+											type="submit"
+											className="h-9 w-full text-sm"
+											isLoading={isAccepting}
+											disabled={isAccepting || isDeclining}
+											data-testid="invite-accept-current-password-submit"
 										>
-											{showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-										</button>
+											{isAccepting ? t("inviteAccept.submitting") : t("inviteAccept.acceptWithCurrentPassword")}
+										</Button>
+									</form>
+									<Button
+										type="button"
+										variant="outline"
+										className="h-9 w-full text-sm"
+										onClick={onAcceptWithSession}
+										disabled={isAccepting || isDeclining}
+										data-testid="invite-accept-session-submit"
+									>
+										{t("inviteAccept.acceptWithSession")}
+									</Button>
+									<Button
+										type="button"
+										variant="ghost"
+										className="h-9 w-full text-sm"
+										onClick={() => {
+											window.location.href = "/member";
+										}}
+										data-testid="invite-accept-sign-in-member"
+									>
+										{t("inviteAccept.goToMemberSignIn")}
+									</Button>
+									<Button
+										type="button"
+										variant="outline"
+										className="h-9 w-full text-sm"
+										isLoading={isDeclining}
+										disabled={isAccepting || isDeclining}
+										onClick={onDecline}
+										data-testid="invite-accept-decline"
+									>
+										{isDeclining ? t("inviteAccept.declining") : t("inviteAccept.decline")}
+									</Button>
+								</>
+							) : (
+								<form onSubmit={handleSubmit(onSubmit)} className="space-y-5" data-testid="invite-accept-form" noValidate>
+									{submitError && (
+										<div className="bg-destructive/10 text-destructive rounded-sm p-3 text-sm" data-testid="invite-accept-submit-error">
+											{submitError}
+										</div>
+									)}
+									{declineError && (
+										<div className="bg-destructive/10 text-destructive rounded-sm p-3 text-sm" data-testid="invite-accept-decline-error">
+											{declineError}
+										</div>
+									)}
+
+									<div className="space-y-2">
+										<Label htmlFor="invite-display-name" className="text-sm font-medium">
+											{t("inviteAccept.displayName")}
+										</Label>
+										<Input
+											id="invite-display-name"
+											type="text"
+											placeholder={t("inviteAccept.displayNamePlaceholder")}
+											className="text-sm"
+											autoComplete="name"
+											aria-invalid={!!errors.display_name}
+											{...register("display_name")}
+											data-testid="invite-accept-display-name"
+										/>
+										{errors.display_name && (
+											<p className="text-destructive text-sm" data-testid="invite-accept-display-name-error">
+												{errors.display_name.message}
+											</p>
+										)}
 									</div>
-									{errors.password ? (
-										<p className="text-destructive text-sm" data-testid="invite-accept-password-error">
-											{errors.password.message}
-										</p>
-									) : (
-										<p className="text-muted-foreground text-xs">{t("inviteAccept.passwordHint")}</p>
-									)}
-								</div>
 
-								<div className="space-y-2">
-									<Label htmlFor="invite-confirm-password" className="text-sm font-medium">
-										{t("inviteAccept.confirmPassword")}
-									</Label>
-									<Input
-										id="invite-confirm-password"
-										type={showPassword ? "text" : "password"}
-										placeholder={t("inviteAccept.confirmPasswordPlaceholder")}
-										className="text-sm"
-										autoComplete="new-password"
-										aria-invalid={!!errors.confirm_password}
-										{...register("confirm_password")}
-										data-testid="invite-accept-confirm-password"
-									/>
-									{errors.confirm_password && (
-										<p className="text-destructive text-sm" data-testid="invite-accept-confirm-password-error">
-											{errors.confirm_password.message}
-										</p>
-									)}
-								</div>
+									<div className="space-y-2">
+										<Label htmlFor="invite-password" className="text-sm font-medium">
+											{t("inviteAccept.password")}
+										</Label>
+										<div className="relative">
+											<Input
+												id="invite-password"
+												type={showPassword ? "text" : "password"}
+												placeholder={t("inviteAccept.passwordPlaceholder")}
+												className="pr-10 text-sm"
+												autoComplete="new-password"
+												aria-invalid={!!errors.password}
+												{...register("password")}
+												data-testid="invite-accept-password"
+											/>
+											<button
+												type="button"
+												onClick={() => setShowPassword(!showPassword)}
+												className="text-muted-foreground hover:text-foreground absolute top-1/2 right-3 -translate-y-1/2 transition-colors"
+												aria-label={showPassword ? t("inviteAccept.hidePassword") : t("inviteAccept.showPassword")}
+												data-testid="invite-accept-password-toggle"
+											>
+												{showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+											</button>
+										</div>
+										{errors.password ? (
+											<p className="text-destructive text-sm" data-testid="invite-accept-password-error">
+												{errors.password.message}
+											</p>
+										) : (
+											<p className="text-muted-foreground text-xs">{t("inviteAccept.passwordHint")}</p>
+										)}
+									</div>
 
-								<Button
-									type="submit"
-									className="h-9 w-full text-sm"
-									isLoading={isAccepting}
-									disabled={isAccepting || isDeclining}
-									data-testid="invite-accept-submit"
-								>
-									{isAccepting ? t("inviteAccept.submitting") : t("inviteAccept.submit")}
-								</Button>
-								<Button
-									type="button"
-									variant="outline"
-									className="h-9 w-full text-sm"
-									isLoading={isDeclining}
-									disabled={isAccepting || isDeclining}
-									onClick={onDecline}
-									data-testid="invite-accept-decline"
-								>
-									{isDeclining ? t("inviteAccept.declining") : t("inviteAccept.decline")}
-								</Button>
-							</form>
+									<div className="space-y-2">
+										<Label htmlFor="invite-confirm-password" className="text-sm font-medium">
+											{t("inviteAccept.confirmPassword")}
+										</Label>
+										<Input
+											id="invite-confirm-password"
+											type={showPassword ? "text" : "password"}
+											placeholder={t("inviteAccept.confirmPasswordPlaceholder")}
+											className="text-sm"
+											autoComplete="new-password"
+											aria-invalid={!!errors.confirm_password}
+											{...register("confirm_password")}
+											data-testid="invite-accept-confirm-password"
+										/>
+										{errors.confirm_password && (
+											<p className="text-destructive text-sm" data-testid="invite-accept-confirm-password-error">
+												{errors.confirm_password.message}
+											</p>
+										)}
+									</div>
+
+									<Button
+										type="submit"
+										className="h-9 w-full text-sm"
+										isLoading={isAccepting}
+										disabled={isAccepting || isDeclining}
+										data-testid="invite-accept-submit"
+									>
+										{isAccepting ? t("inviteAccept.submitting") : t("inviteAccept.submit")}
+									</Button>
+									<Button
+										type="button"
+										variant="outline"
+										className="h-9 w-full text-sm"
+										isLoading={isDeclining}
+										disabled={isAccepting || isDeclining}
+										onClick={onDecline}
+										data-testid="invite-accept-decline"
+									>
+										{isDeclining ? t("inviteAccept.declining") : t("inviteAccept.decline")}
+									</Button>
+								</form>
+							)}
 						</>
 					)}
 

@@ -1422,6 +1422,14 @@ func (m *MockConfigStore) DeclineInvitation(ctx context.Context, token string, n
 	return nil, configstore.ErrInvitationNotFound
 }
 
+func (m *MockConfigStore) AcceptPasswordResetTx(ctx context.Context, in configstore.AcceptPasswordResetInput) (*configstore.AcceptPasswordResetOutput, error) {
+	return nil, configstore.ErrInvitationNotFound
+}
+
+func (m *MockConfigStore) DeclinePasswordReset(ctx context.Context, token string, now time.Time) (*tables.TableInvitation, error) {
+	return nil, configstore.ErrInvitationNotFound
+}
+
 func (m *MockConfigStore) ApplyReconciliationTx(ctx context.Context, row *tables.TableBillingReconciliation, correctedRows []tables.TableModelPricing) error {
 	return nil
 }

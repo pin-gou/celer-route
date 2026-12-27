@@ -2746,6 +2746,11 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 		invitationHandler := handlers.NewInvitationHandler(s.Config.ConfigStore, memberGovernanceManager)
 		invitationHandler.RegisterRoutes(s.Router, middlewares...)
 
+		// Public password-reset token surface (/api/password-resets/{token}),
+		// disjoint from team invitations via the invitations.purpose column.
+		passwordResetHandler := handlers.NewPasswordResetHandler(s.Config.ConfigStore)
+		passwordResetHandler.RegisterRoutes(s.Router)
+
 		// The same manager lets an approved quota grant be reloaded into the
 		// in-memory store instead of waiting for the next boot.
 		var keyRequestGovernanceManager handlers.GovernanceManager

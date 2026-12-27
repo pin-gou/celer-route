@@ -1710,10 +1710,10 @@ const PASSWORD_POLICY_FAILURE_SUFFIX: Record<PasswordPolicyFailureKey, string> =
 	special: "RequiresSpecial",
 };
 
-function passwordPolicyIssueMessage(password: string, namespace: "inviteAccept" | "memberSettings"): string {
+function passwordPolicyIssueMessage(password: string, namespace: "inviteAccept" | "memberSettings" | "passwordReset"): string {
 	const firstFailure = getPasswordPolicyFailureKeys(password, false)[0];
 	if (!firstFailure) return "";
-	const prefix = namespace === "inviteAccept" ? "password" : "newPassword";
+	const prefix = namespace === "memberSettings" ? "newPassword" : "password";
 	return t(`governance-ui:${namespace}.errors.${prefix}${PASSWORD_POLICY_FAILURE_SUFFIX[firstFailure]}`);
 }
 
@@ -1740,6 +1740,30 @@ export const inviteAcceptFormSchema = z
 	});
 
 export type InviteAcceptFormSchema = z.infer<typeof inviteAcceptFormSchema>;
+
+// Dedicated password-reset form (/reset-password/$token). Reuses the same
+// password policy rules/messages as the invitation flow via passwordReset.*
+// locale keys so reset links never show the "join a team" copy.
+export const passwordResetFormSchema = z
+	.object({
+		password: z
+			.string()
+			.min(1, t("governance-ui:passwordReset.errors.passwordRequired"))
+			.superRefine((value, ctx) => {
+				if (value === "") return;
+				const message = passwordPolicyIssueMessage(value, "passwordReset");
+				if (message) {
+					ctx.addIssue({ code: "custom", message });
+				}
+			}),
+		confirm_password: z.string().min(1, t("governance-ui:passwordReset.errors.confirmPasswordRequired")),
+	})
+	.refine((data) => data.password === data.confirm_password, {
+		message: t("governance-ui:passwordReset.errors.passwordMismatch"),
+		path: ["confirm_password"],
+	});
+
+export type PasswordResetFormSchema = z.infer<typeof passwordResetFormSchema>;
 
 // ── Member self-service account settings (Phase 6) ────────────────────────
 

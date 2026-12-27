@@ -6883,7 +6883,55 @@ func (s *RDBConfigStore) DeleteAuditLogsBefore(ctx context.Context, before time.
 }
 
 func (s *RDBConfigStore) CreateInvitation(ctx context.Context, inv *tables.TableInvitation) error {
-	return s.DB().WithContext(ctx).Create(inv).Error
+	if inv == nil {
+		return errors.New("invitation is required")
+	}
+	if inv.Purpose == "" {
+		inv.Purpose = tables.InvitationPurposeTeamInvite
+	}
+	if inv.Purpose != tables.InvitationPurposeTeamInvite {
+		return s.DB().WithContext(ctx).Create(inv).Error
+	}
+	email := strings.ToLower(strings.TrimSpace(inv.Email))
+	now := inv.CreatedAt
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	return s.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Serialize concurrent invitation creation for the same team on
+		// Postgres (SELECT ... FOR UPDATE; no-op when no team row exists in
+		// isolated store tests, and SQLite serializes writes anyway).
+		var lockedTeamIDs []string
+		if err := dbForUpdate(tx).Model(&tables.TableTeam{}).
+			Where("id = ?", inv.TeamID).Pluck("id", &lockedTeamIDs).Error; err != nil {
+			return err
+		}
+		// At most one usable pending team invitation per (team, email). Revoke
+		// older pending rows in the same transaction so an older link cannot
+		// be used later to overwrite the role granted by the newer invite.
+		var superseded []tables.TableInvitation
+		if err := dbForUpdate(tx).
+			Where("team_id = ? AND LOWER(email) = ? AND (purpose = ? OR purpose = '') AND status = ?",
+				inv.TeamID, email, tables.InvitationPurposeTeamInvite, tables.InvitationStatusPending).
+			Find(&superseded).Error; err != nil {
+			return err
+		}
+		if len(superseded) > 0 {
+			ids := make([]string, 0, len(superseded))
+			for i := range superseded {
+				ids = append(ids, superseded[i].ID)
+			}
+			if err := tx.Model(&tables.TableInvitation{}).
+				Where("id IN ?", ids).
+				UpdateColumns(map[string]any{
+					"status":     tables.InvitationStatusRevoked,
+					"updated_at": now,
+				}).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Create(inv).Error
+	})
 }
 
 // GetInvitationByToken fetches the unique row matching the supplied
@@ -6921,11 +6969,23 @@ func (s *RDBConfigStore) GetInvitationByID(ctx context.Context, id string) (*tab
 // empty to mean "any"; the limit/offset are clamp-guarded at the handler
 // layer so this method is a thin passthrough.
 func (s *RDBConfigStore) ListInvitations(ctx context.Context, teamID, status string, limit, offset int) ([]tables.TableInvitation, int64, error) {
+	now := time.Now().UTC()
 	q := s.DB().WithContext(ctx).Model(&tables.TableInvitation{})
 	if teamID != "" {
 		q = q.Where("team_id = ?", teamID)
 	}
-	if status != "" {
+	switch status {
+	case "":
+		// No filter.
+	case tables.InvitationStatusPending:
+		// Effective pending excludes past-expiry rows still stored as pending.
+		q = q.Where("status = ? AND expires_at > ?", tables.InvitationStatusPending, now)
+	case tables.InvitationStatusExpired:
+		// Effective expired includes both persisted expired rows and
+		// pending rows whose expiry has passed.
+		q = q.Where("(status = ? OR (status = ? AND expires_at <= ?))",
+			tables.InvitationStatusExpired, tables.InvitationStatusPending, now)
+	default:
 		q = q.Where("status = ?", status)
 	}
 	var total int64
@@ -6935,6 +6995,10 @@ func (s *RDBConfigStore) ListInvitations(ctx context.Context, teamID, status str
 	var rows []tables.TableInvitation
 	if err := q.Order("created_at DESC").Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
 		return nil, 0, err
+	}
+	for i := range rows {
+		rows[i].OriginalStatus = rows[i].Status
+		rows[i].Status = rows[i].EffectiveStatus(now)
 	}
 	return rows, total, nil
 }
@@ -6963,6 +7027,12 @@ type AcceptInvitationInput struct {
 	PasswordHash string
 	DisplayName  string
 	Now          time.Time
+	// ExistingAccountConfirmed must be true when the invited email belongs to
+	// an already-active user: the handler proved ownership via a matching
+	// member session or a verified current password. PasswordHash must be
+	// empty in that mode (the active account's password is never overwritten
+	// and its sessions are never revoked by a team invitation).
+	ExistingAccountConfirmed bool
 }
 
 // AcceptInvitationOutput is the post-commit state the handler renders. All
@@ -6971,6 +7041,27 @@ type AcceptInvitationInput struct {
 type AcceptInvitationOutput struct {
 	User       *tables.TableUser
 	TeamMember *tables.TableTeamMember
+	Invitation *tables.TableInvitation
+	// ExistingAccount is true when the invited email already had a user row
+	// (active or pending) before acceptance.
+	ExistingAccount bool
+	// CancelledKeyRequests lists pending join_team requests that were closed
+	// in the same transaction because the user accepted an invitation.
+	CancelledKeyRequests []*tables.TableKeyRequest
+}
+
+// AcceptPasswordResetInput carries the pre-hashed password for one reset
+// token acceptance. PasswordHash is computed outside the transaction (bcrypt
+// is deliberately not run while holding a row lock / pooled connection).
+type AcceptPasswordResetInput struct {
+	Token        string
+	PasswordHash string
+	Now          time.Time
+}
+
+// AcceptPasswordResetOutput is the post-commit state for a password reset.
+type AcceptPasswordResetOutput struct {
+	User       *tables.TableUser
 	Invitation *tables.TableInvitation
 }
 
@@ -7004,9 +7095,6 @@ func (s *RDBConfigStore) AcceptInvitationTx(ctx context.Context, in AcceptInvita
 	if strings.TrimSpace(in.Token) == "" {
 		return nil, ErrInvitationNotFound
 	}
-	if in.PasswordHash == "" {
-		return nil, errors.New("accept invitation: password hash is required")
-	}
 	if in.Now.IsZero() {
 		in.Now = time.Now().UTC()
 	}
@@ -7024,13 +7112,18 @@ func (s *RDBConfigStore) AcceptInvitationTx(ctx context.Context, in AcceptInvita
 			}
 			return err
 		}
+		if inv.EffectivePurpose() != tables.InvitationPurposeTeamInvite {
+			// Password-reset tokens are never acceptable as team invitations.
+			return ErrInvitationNotUsable
+		}
 		if !inv.IsUsable(in.Now) {
 			return ErrInvitationNotUsable
 		}
 
-		// 2. Resolve or create the user. Looking up by email first lets an
-		//    existing account re-accept (e.g. after a password reset)
-		//    without producing a duplicate row.
+		// 2. Resolve or create the user. Existing active accounts are never
+		//    taken over by a team invitation: they must prove ownership and
+		//    keep their password hash + sessions intact. Pending/new accounts
+		//    set a password and become active.
 		email := strings.ToLower(strings.TrimSpace(inv.Email))
 		var user tables.TableUser
 		userExists := true
@@ -7040,43 +7133,55 @@ func (s *RDBConfigStore) AcceptInvitationTx(ctx context.Context, in AcceptInvita
 				return err
 			}
 			userExists = false
-			displayName := strings.TrimSpace(in.DisplayName)
-			if displayName == "" {
-				displayName = email
-			}
-			user = tables.TableUser{
-				ID:          uuid.New().String(),
-				Email:       email,
-				DisplayName: displayName,
-				Status:      tables.UserStatusPending,
-				Role:        tables.UserRoleMember,
-				CreatedAt:   in.Now,
-				UpdatedAt:   in.Now,
-			}
 		}
-		// A disabled account must be explicitly re-enabled by an admin before
-		// any invite / reset token can be accepted. Refuse before touching the
-		// row so a reset link can never silently reactivate a frozen account.
 		if userExists && user.Status == tables.UserStatusDisabled {
 			return ErrUserDisabled
 		}
-		hash := in.PasswordHash
-		user.PasswordHash = &hash
-		user.Status = tables.UserStatusActive
-		user.UpdatedAt = in.Now
-		if userExists {
-			if err := tx.Save(&user).Error; err != nil {
-				return err
+		existingActive := userExists && user.Status == tables.UserStatusActive
+		if existingActive {
+			if !in.ExistingAccountConfirmed || in.PasswordHash != "" {
+				return ErrExistingAccountVerificationRequired
 			}
+			// Preserve password hash, status, role, display name and sessions.
 		} else {
-			if err := tx.Create(&user).Error; err != nil {
-				return err
+			if in.PasswordHash == "" {
+				return errors.New("accept invitation: password hash is required")
+			}
+			if !userExists {
+				displayName := strings.TrimSpace(in.DisplayName)
+				if displayName == "" {
+					displayName = email
+				}
+				user = tables.TableUser{
+					ID:          uuid.New().String(),
+					Email:       email,
+					DisplayName: displayName,
+					Status:      tables.UserStatusPending,
+					Role:        tables.UserRoleMember,
+					CreatedAt:   in.Now,
+					UpdatedAt:   in.Now,
+				}
+			}
+			hash := in.PasswordHash
+			user.PasswordHash = &hash
+			user.Status = tables.UserStatusActive
+			user.UpdatedAt = in.Now
+			if userExists {
+				if err := tx.Save(&user).Error; err != nil {
+					return err
+				}
+			} else {
+				if err := tx.Create(&user).Error; err != nil {
+					return err
+				}
 			}
 		}
 
 		// 3. Upsert the membership. A previously-removed member is promoted
 		//    back to active rather than duplicated; the (team_id, user_id)
-		//    unique index is the backstop.
+		//    unique index is the backstop. If an already-active membership's
+		//    role would change, enforce the last-active-owner guard in this
+		//    same transaction so an invitation can never demote the last owner.
 		var member tables.TableTeamMember
 		memberExists := true
 		err = tx.Where("team_id = ? AND user_id = ?", inv.TeamID, user.ID).First(&member).Error
@@ -7091,6 +7196,17 @@ func (s *RDBConfigStore) AcceptInvitationTx(ctx context.Context, in AcceptInvita
 				UserID:    user.ID,
 				JoinedAt:  in.Now,
 				CreatedAt: in.Now,
+			}
+		}
+		if memberExists && member.Status == tables.TeamMemberStatusActive &&
+			member.RoleInTeam == tables.TeamMemberRoleOwner &&
+			inv.RoleInTeam != tables.TeamMemberRoleOwner {
+			owners, cerr := s.CountActiveTeamOwners(ctx, inv.TeamID, tx)
+			if cerr != nil {
+				return cerr
+			}
+			if owners <= 1 {
+				return ErrLastTeamOwner
 			}
 		}
 		member.RoleInTeam = inv.RoleInTeam
@@ -7113,14 +7229,45 @@ func (s *RDBConfigStore) AcceptInvitationTx(ctx context.Context, in AcceptInvita
 			return err
 		}
 
-		// 5. Revoke the user's existing member sessions in the same
-		//    transaction. This covers both first-time acceptance and an
-		//    admin-issued password reset token: stolen cookies must stop
-		//    working the moment the password is replaced. Admin sessions and
-		//    other users' sessions are untouched; legacy user_id NULL rows are
-		//    left to expire naturally.
-		if err := deleteMemberSessionsByUserIDTx(tx, user.ID); err != nil {
+		// 5. Accepting an invitation supersedes any pending join_team request
+		//    for the same user/team in the same transaction, so the approval
+		//    queue cannot retain a stale request that would conflict with the
+		//    now-active membership.
+		var pendingJoinRequests []tables.TableKeyRequest
+		if err := tx.Where("user_id = ? AND team_id = ? AND kind = ? AND status = ?",
+			user.ID, inv.TeamID, tables.KeyRequestKindJoinTeam, tables.KeyRequestStatusPending).
+			Find(&pendingJoinRequests).Error; err != nil {
 			return err
+		}
+		if len(pendingJoinRequests) > 0 {
+			ids := make([]string, 0, len(pendingJoinRequests))
+			cancelled := make([]*tables.TableKeyRequest, 0, len(pendingJoinRequests))
+			for i := range pendingJoinRequests {
+				row := pendingJoinRequests[i]
+				ids = append(ids, row.ID)
+				row.Status = tables.KeyRequestStatusCancelled
+				row.UpdatedAt = in.Now
+				rowCopy := row
+				cancelled = append(cancelled, &rowCopy)
+			}
+			if err := tx.Model(&tables.TableKeyRequest{}).
+				Where("id IN ?", ids).
+				UpdateColumns(map[string]any{
+					"status":     tables.KeyRequestStatusCancelled,
+					"updated_at": in.Now,
+				}).Error; err != nil {
+				return err
+			}
+			out.CancelledKeyRequests = cancelled
+		}
+
+		// 6. Only password-setting acceptances (new/pending accounts) revoke
+		//    existing member sessions. An already-active account accepting a
+		//    team invitation keeps its existing sessions valid.
+		if !existingActive {
+			if err := deleteMemberSessionsByUserIDTx(tx, user.ID); err != nil {
+				return err
+			}
 		}
 
 		userOut := user
@@ -7129,6 +7276,7 @@ func (s *RDBConfigStore) AcceptInvitationTx(ctx context.Context, in AcceptInvita
 		out.User = &userOut
 		out.TeamMember = &memberOut
 		out.Invitation = &invOut
+		out.ExistingAccount = userExists
 		return nil
 	})
 	if err != nil {
@@ -7159,8 +7307,23 @@ func (s *RDBConfigStore) RotateInvitationToken(ctx context.Context, teamID, invI
 			}
 			return err
 		}
+		if inv.EffectivePurpose() != tables.InvitationPurposeTeamInvite {
+			return ErrInvitationNotUsable
+		}
 		if inv.Status != tables.InvitationStatusPending {
 			return ErrInvitationNotUsable
+		}
+		// Re-issuing a link supersedes any other pending team invitation for
+		// the same team+email so at most one link stays usable.
+		if err := tx.Model(&tables.TableInvitation{}).
+			Where("team_id = ? AND LOWER(email) = ? AND (purpose = ? OR purpose = '') AND status = ? AND id <> ?",
+				inv.TeamID, strings.ToLower(strings.TrimSpace(inv.Email)),
+				tables.InvitationPurposeTeamInvite, tables.InvitationStatusPending, inv.ID).
+			UpdateColumns(map[string]any{
+				"status":     tables.InvitationStatusRevoked,
+				"updated_at": now,
+			}).Error; err != nil {
+			return err
 		}
 		inv.Token = uuid.New().String()
 		inv.Status = tables.InvitationStatusPending
@@ -7178,9 +7341,10 @@ func (s *RDBConfigStore) RotateInvitationToken(ctx context.Context, teamID, invI
 	return &out, nil
 }
 
-// DeclineInvitation moves a usable pending invitation to declined atomically.
-// Unknown tokens and already-terminal/expired rows both return sentinel errors
-// the handler maps to 410 Gone so token validity is not an oracle.
+// DeclineInvitation moves a usable pending TEAM invitation to declined
+// atomically. Unknown tokens, wrong-purpose tokens, and already-terminal/expired
+// rows all return sentinel errors the handler maps to 410 Gone so token
+// validity is not an oracle.
 func (s *RDBConfigStore) DeclineInvitation(ctx context.Context, token string, now time.Time) (*tables.TableInvitation, error) {
 	if strings.TrimSpace(token) == "" {
 		return nil, ErrInvitationNotFound
@@ -7198,7 +7362,112 @@ func (s *RDBConfigStore) DeclineInvitation(ctx context.Context, token string, no
 			}
 			return err
 		}
-		if !inv.IsUsable(now) {
+		if inv.EffectivePurpose() != tables.InvitationPurposeTeamInvite || !inv.IsUsable(now) {
+			return ErrInvitationNotUsable
+		}
+		inv.MarkDeclined()
+		inv.UpdatedAt = now
+		if err := tx.Save(&inv).Error; err != nil {
+			return err
+		}
+		out = inv
+		return nil
+	})
+	if err != nil {
+		return nil, s.parseGormError(err)
+	}
+	return &out, nil
+}
+
+// AcceptPasswordResetTx applies one password_reset token atomically. It never
+// touches team_members and never accepts a team_invite token. Disabled users
+// are rejected (ErrUserDisabled) rather than activated; pending/active users
+// get the new bcrypt hash, become/stay active with role preserved, and lose
+// every existing member session (stolen cookies stop working immediately).
+func (s *RDBConfigStore) AcceptPasswordResetTx(ctx context.Context, in AcceptPasswordResetInput) (*AcceptPasswordResetOutput, error) {
+	if strings.TrimSpace(in.Token) == "" {
+		return nil, ErrInvitationNotFound
+	}
+	if in.PasswordHash == "" {
+		return nil, errors.New("accept password reset: password hash is required")
+	}
+	if in.Now.IsZero() {
+		in.Now = time.Now().UTC()
+	}
+	var out AcceptPasswordResetOutput
+	err := s.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var inv tables.TableInvitation
+		err := dbForUpdate(tx).First(&inv, "token = ?", in.Token).Error
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrInvitationNotFound
+			}
+			return err
+		}
+		if inv.EffectivePurpose() != tables.InvitationPurposePasswordReset || !inv.IsUsable(in.Now) {
+			return ErrInvitationNotUsable
+		}
+		email := strings.ToLower(strings.TrimSpace(inv.Email))
+		var user tables.TableUser
+		err = dbForUpdate(tx).Where("email = ?", email).First(&user).Error
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				// The target account no longer exists: treat like an unusable
+				// token so it cannot be used to probe user existence.
+				return ErrInvitationNotUsable
+			}
+			return err
+		}
+		if user.Status == tables.UserStatusDisabled {
+			return ErrUserDisabled
+		}
+		hash := in.PasswordHash
+		user.PasswordHash = &hash
+		user.Status = tables.UserStatusActive
+		user.UpdatedAt = in.Now
+		if err := tx.Save(&user).Error; err != nil {
+			return err
+		}
+		inv.MarkAccepted(in.Now)
+		inv.UpdatedAt = in.Now
+		if err := tx.Save(&inv).Error; err != nil {
+			return err
+		}
+		if err := deleteMemberSessionsByUserIDTx(tx, user.ID); err != nil {
+			return err
+		}
+		userOut := user
+		invOut := inv
+		out.User = &userOut
+		out.Invitation = &invOut
+		return nil
+	})
+	if err != nil {
+		return nil, s.parseGormError(err)
+	}
+	return &out, nil
+}
+
+// DeclinePasswordReset marks a usable pending password_reset token declined.
+// Team invitation tokens are rejected with ErrInvitationNotUsable.
+func (s *RDBConfigStore) DeclinePasswordReset(ctx context.Context, token string, now time.Time) (*tables.TableInvitation, error) {
+	if strings.TrimSpace(token) == "" {
+		return nil, ErrInvitationNotFound
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var out tables.TableInvitation
+	err := s.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var inv tables.TableInvitation
+		err := dbForUpdate(tx).First(&inv, "token = ?", token).Error
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrInvitationNotFound
+			}
+			return err
+		}
+		if inv.EffectivePurpose() != tables.InvitationPurposePasswordReset || !inv.IsUsable(now) {
 			return ErrInvitationNotUsable
 		}
 		inv.MarkDeclined()
@@ -7218,6 +7487,30 @@ func (s *RDBConfigStore) DeclineInvitation(ctx context.Context, token string, no
 // CreateKeyRequest inserts a new key_requests row. Status defaults to
 // 'pending' on insert; the BeforeSave hook enforces the kind enum.
 func (s *RDBConfigStore) CreateKeyRequest(ctx context.Context, req *tables.TableKeyRequest) error {
+	if req == nil {
+		return errors.New("key request is required")
+	}
+	if req.Kind == tables.KeyRequestKindJoinTeam && (req.Status == "" || req.Status == tables.KeyRequestStatusPending) {
+		return s.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			// Serialize concurrent join requests for the same user on Postgres.
+			var lockedUserIDs []string
+			if err := dbForUpdate(tx).Model(&tables.TableUser{}).
+				Where("id = ?", req.UserID).Pluck("id", &lockedUserIDs).Error; err != nil {
+				return err
+			}
+			var existing int64
+			if err := tx.Model(&tables.TableKeyRequest{}).
+				Where("user_id = ? AND team_id = ? AND kind = ? AND status = ?",
+					req.UserID, req.TeamID, tables.KeyRequestKindJoinTeam, tables.KeyRequestStatusPending).
+				Count(&existing).Error; err != nil {
+				return err
+			}
+			if existing > 0 {
+				return ErrPendingJoinRequestExists
+			}
+			return tx.Create(req).Error
+		})
+	}
 	return s.DB().WithContext(ctx).Create(req).Error
 }
 

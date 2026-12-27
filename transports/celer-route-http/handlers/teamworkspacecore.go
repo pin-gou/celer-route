@@ -21,25 +21,74 @@ import (
 // join_team approval side effects, quota application semantics).
 
 var (
-	errTeamManagementTeamNotFound       = errors.New("Team not found")
-	errTeamManagementMemberNotFound     = errors.New("Team member not found")
-	errTeamManagementInvitationNotFound = errors.New("Invitation not found")
-	errTeamManagementInvitationNotReady = errors.New("Only pending invitations can be revoked")
+	errTeamManagementTeamNotFound        = errors.New("Team not found")
+	errTeamManagementMemberNotFound      = errors.New("Team member not found")
+	errTeamManagementInvitationNotFound  = errors.New("Invitation not found")
+	errTeamManagementInvitationNotReady  = errors.New("Only pending invitations can be revoked")
+	errTeamManagementMemberAlreadyActive = errors.New("User is already an active member of this team; change their role in the members list instead")
+	errInvalidInvitationEmailAddress     = errors.New("Valid email is required")
 )
 
-// createInvitationRecord is the shared invitation row factory. Inputs are
-// expected to be validated/normalized by the caller (email lower-case, role in
-// owner/admin/member, ttl capped at 30d).
+const invitationEmailMaxLen = 320
+
+// normalizeInvitationEmail trims/lowercases an email and rejects obviously
+// malformed values while staying tolerant of simple domains (e.g. user@acme)
+// that existing data/tests use.
+func normalizeInvitationEmail(raw string) (string, error) {
+	email := strings.ToLower(strings.TrimSpace(raw))
+	if email == "" || len(email) > invitationEmailMaxLen {
+		return "", errInvalidInvitationEmailAddress
+	}
+	if strings.ContainsAny(email, " \t\r\n\x00") || strings.Count(email, "@") != 1 {
+		return "", errInvalidInvitationEmailAddress
+	}
+	local, domain, _ := strings.Cut(email, "@")
+	if local == "" || domain == "" || len(local) > 64 {
+		return "", errInvalidInvitationEmailAddress
+	}
+	if strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") || strings.Contains(domain, "..") {
+		return "", errInvalidInvitationEmailAddress
+	}
+	return email, nil
+}
+
+// createInvitationRecord is the shared TEAM invitation row factory. It
+// validates/normalizes the email, verifies the team exists (so an invitation
+// can never be orphaned), refuses inviting an already-active member (role
+// changes belong to the shared member-role state machine), and lets the store
+// supersede any older pending invitation for the same team+email.
 func createInvitationRecord(ctx context.Context, store configstore.ConfigStore, teamID, email, role, creatorID string, ttl time.Duration) (*tables.TableInvitation, error) {
+	email, err := normalizeInvitationEmail(email)
+	if err != nil {
+		return nil, err
+	}
 	if ttl <= 0 {
 		ttl = tables.DefaultInvitationTTL
+	}
+	if _, err := store.GetTeam(ctx, teamID); err != nil {
+		if errors.Is(err, configstore.ErrNotFound) {
+			return nil, errTeamManagementTeamNotFound
+		}
+		return nil, err
+	}
+	if user, uerr := store.GetUserByEmail(ctx, email); uerr != nil {
+		return nil, uerr
+	} else if user != nil {
+		member, merr := store.GetTeamMembership(ctx, teamID, user.ID)
+		if merr != nil {
+			return nil, merr
+		}
+		if member != nil && member.Status == tables.TeamMemberStatusActive {
+			return nil, errTeamManagementMemberAlreadyActive
+		}
 	}
 	now := time.Now().UTC()
 	inv := &tables.TableInvitation{
 		ID:              uuid.New().String(),
 		TeamID:          teamID,
-		Email:           strings.ToLower(strings.TrimSpace(email)),
+		Email:           email,
 		Token:           uuid.New().String(),
+		Purpose:         tables.InvitationPurposeTeamInvite,
 		RoleInTeam:      role,
 		Status:          tables.InvitationStatusPending,
 		CreatedByUserID: creatorID,
@@ -53,6 +102,22 @@ func createInvitationRecord(ctx context.Context, store configstore.ConfigStore, 
 	return inv, nil
 }
 
+// invitationCreateErrorResponse maps createInvitationRecord sentinels to the
+// shared HTTP status/message pair used by both admin and team-workspace
+// invitation creation handlers.
+func invitationCreateErrorResponse(err error) (int, string) {
+	switch {
+	case errors.Is(err, errTeamManagementTeamNotFound):
+		return fasthttp.StatusNotFound, "Team not found"
+	case errors.Is(err, errTeamManagementMemberAlreadyActive):
+		return fasthttp.StatusConflict, err.Error()
+	case errors.Is(err, errInvalidInvitationEmailAddress):
+		return fasthttp.StatusBadRequest, err.Error()
+	default:
+		return fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to create invitation: %v", err)
+	}
+}
+
 // revokeInvitationRecord marks a pending invitation revoked. When
 // requireTeamMatch is true a row belonging to another team collapses to
 // not-found so team-scoped callers cannot probe/act on foreign invitations.
@@ -61,7 +126,8 @@ func revokeInvitationRecord(ctx context.Context, store configstore.ConfigStore, 
 	if err != nil {
 		return nil, err
 	}
-	if inv == nil || (requireTeamMatch && inv.TeamID != teamID) {
+	if inv == nil || (requireTeamMatch && inv.TeamID != teamID) ||
+		inv.EffectivePurpose() != tables.InvitationPurposeTeamInvite {
 		return nil, errTeamManagementInvitationNotFound
 	}
 	if inv.Status != tables.InvitationStatusPending {
