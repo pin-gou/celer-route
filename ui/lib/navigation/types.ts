@@ -138,26 +138,159 @@ export const getSidebarItemHref = (item: Pick<SidebarItem, "url" | "queryParam">
 };
 
 /**
+ * Redirect-only workspace paths that should highlight their canonical nav
+ * entry while the router is resolving (or if a redirect is temporarily
+ * bypassed). Keeping this list beside the active matcher means the sidebar,
+ * command palette and tests agree on alias behavior.
+ */
+export const NAV_PATH_ALIASES: Record<string, string> = {
+	"/workspace": "/workspace/home",
+	"/workspace/config": "/workspace/config/client-settings",
+	"/workspace/config/large-payload": "/workspace/config/client-settings",
+	"/workspace/config/pricing-config": "/workspace/custom-pricing",
+	"/workspace/config/mcp-gateway": "/workspace/mcp-settings",
+	"/workspace/governance": "/workspace/config/api-keys",
+	"/workspace/governance/virtual-keys": "/workspace/config/api-keys",
+	"/workspace/virtual-keys": "/workspace/config/api-keys",
+	"/workspace/logs/mcp-logs": "/workspace/mcp-logs",
+	"/workspace/logs/connectors": "/workspace/observability",
+	"/workspace/providers/model-limits": "/workspace/model-limits",
+	"/workspace/providers/routing-rules": "/workspace/routing-rules",
+	"/workspace/prompt-repo/prompts": "/workspace/prompt-repo",
+};
+
+const SETTINGS_SUBPATHS = [
+	"/workspace/config/security",
+	"/workspace/config/notifications",
+	"/workspace/config/logging",
+	"/workspace/config/performance-tuning",
+	"/workspace/config/caching",
+	"/workspace/config/observability",
+	"/workspace/config/feature-flags",
+	"/workspace/config/client-settings",
+	"/workspace/config/compatibility",
+];
+
+const normalizePathname = (pathname: string): string => {
+	if (pathname.length > 1 && pathname.endsWith("/")) return pathname.replace(/\/+$/, "");
+	return pathname || "/";
+};
+
+/** Resolve a known redirect alias to the canonical nav route. */
+export const canonicalNavPathname = (pathname: string): string => {
+	const normalized = normalizePathname(pathname);
+	return NAV_PATH_ALIASES[normalized] ?? normalized;
+};
+
+const matchesPathPrefix = (url: string, pathname: string): boolean => {
+	if (pathname === url) return true;
+	return pathname.startsWith(url.endsWith("/") ? url : `${url}/`);
+};
+
+const isSystemConfigPath = (pathname: string): boolean => {
+	if (pathname === "/workspace/config") return true;
+	return SETTINGS_SUBPATHS.some((subPath) => matchesPathPrefix(subPath, pathname));
+};
+
+/**
  * Whether `pathname` is the active route for a navigation `url`.
  *
  * Centralised here so the sidebar highlighting, auto-expand and search/flyout
- * logic all agree. Special cases avoid double-highlighting sibling routes that
- * share a prefix (timeline under logs, library under MCP registry, pricing
- * overrides under custom pricing).
+ * logic all agree. Rules:
+ * - compare whole path segments (so `/workspace/log` never matches `/workspace/logs`);
+ * - resolve known redirect aliases first (`/workspace/providers/model-limits`
+ *   belongs to Model Limits, not Model Providers);
+ * - exclude sibling routes that share a prefix (reports children, alerting
+ *   events, MCP library, logs timeline, `config/api-keys` under System Settings,
+ *   pricing overrides under Custom Pricing).
  */
 export const isNavRouteActive = (url: string, pathname: string): boolean => {
-	if (url === "/") return pathname === "/";
-	if (url === "/workspace/custom-pricing" || url === "/workspace/adaptive-routing") {
-		return pathname === url;
+	const path = canonicalNavPathname(pathname);
+	const normalizedUrl = normalizePathname(url);
+	if (normalizedUrl === "/") return path === "/";
+
+	if (normalizedUrl === "/workspace/custom-pricing" || normalizedUrl === "/workspace/adaptive-routing") {
+		return path === normalizedUrl;
 	}
-	if (url === "/workspace/mcp-registry") {
-		return !pathname.startsWith("/workspace/mcp-registry/library") && pathname.startsWith(url);
+	if (normalizedUrl === "/workspace/reports") {
+		// Reports' own landing page only; the 7 report pages are children.
+		return path === normalizedUrl;
 	}
-	if (url === "/workspace/logs") {
-		return !pathname.startsWith("/workspace/logs/timeline") && pathname.startsWith(url);
+	if (normalizedUrl === "/workspace/alerting") {
+		// Parent landing and Alert rules share this URL; Event center lives under
+		// `/workspace/alerting/events` and must not highlight Alert rules too.
+		return matchesPathPrefix(normalizedUrl, path) && !matchesPathPrefix("/workspace/alerting/events", path);
 	}
-	if (url === "/workspace/config" && pathname.startsWith("/workspace/config/logging")) {
-		return false;
+	if (normalizedUrl === "/workspace/mcp-registry") {
+		return matchesPathPrefix(normalizedUrl, path) && !matchesPathPrefix("/workspace/mcp-registry/library", path);
 	}
-	return url !== "/" && pathname.startsWith(url);
+	if (normalizedUrl === "/workspace/logs") {
+		return (
+			matchesPathPrefix(normalizedUrl, path) &&
+			!matchesPathPrefix("/workspace/logs/timeline", path) &&
+			!matchesPathPrefix("/workspace/logs/mcp-logs", path) &&
+			!matchesPathPrefix("/workspace/logs/connectors", path)
+		);
+	}
+	if (normalizedUrl === "/workspace/providers") {
+		// Redirect aliases are canonicalized above; this guard also covers
+		// sub-paths with the same prefix if they are ever visited directly.
+		return (
+			matchesPathPrefix(normalizedUrl, path) &&
+			!matchesPathPrefix("/workspace/providers/model-limits", path) &&
+			!matchesPathPrefix("/workspace/providers/routing-rules", path)
+		);
+	}
+	if (normalizedUrl === "/workspace/config") {
+		return isSystemConfigPath(path);
+	}
+	return matchesPathPrefix(normalizedUrl, path);
+};
+
+interface ActiveNavCandidate {
+	id: string;
+	url: string;
+	depth: number;
+}
+
+/**
+ * Resolve the single most-specific active navigation entry for `pathname`.
+ *
+ * Parents never shadow an active child (Alerting → Alert rules, Reports →
+ * Cost allocation, System Settings → Client Settings, etc.). If two leaf
+ * entries still match by prefix, the longest URL wins, then the deepest item;
+ * callers can rely on the returned set having at most one id so a route never
+ * highlights two rows.
+ */
+export const resolveActiveNavItemIds = (items: SidebarItem[], pathname: string): Set<string> => {
+	const candidates: ActiveNavCandidate[] = [];
+
+	const collect = (list: SidebarItem[], depth: number): ActiveNavCandidate[] => {
+		const found: ActiveNavCandidate[] = [];
+		for (const item of list) {
+			const childCandidates = item.subItems?.length ? collect(item.subItems, depth + 1) : [];
+			if (childCandidates.length > 0) {
+				found.push(...childCandidates);
+				continue;
+			}
+			if (isNavRouteActive(item.url, pathname)) {
+				found.push({ id: item.id, url: item.url, depth });
+			}
+		}
+		return found;
+	};
+
+	candidates.push(...collect(items, 0));
+	if (candidates.length === 0) return new Set();
+
+	candidates.sort((a, b) => {
+		if (b.url.length !== a.url.length) return b.url.length - a.url.length;
+		return b.depth - a.depth;
+	});
+	return new Set([candidates[0].id]);
+};
+
+/** Whether any nested entry under `item` is the resolved active id. */
+export const hasActiveNavDescendant = (item: SidebarItem, activeIds: Set<string>): boolean => {
+	return !!item.subItems?.some((sub) => activeIds.has(sub.id) || hasActiveNavDescendant(sub, activeIds));
 };

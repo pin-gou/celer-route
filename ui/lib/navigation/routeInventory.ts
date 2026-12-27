@@ -1,4 +1,4 @@
-import { NAV_SECTIONS } from "./registry";
+import { NAV_SECTIONS, PERSONAL_NAV_ITEMS } from "./registry";
 import type { NavItemDef } from "./types";
 
 /**
@@ -143,7 +143,9 @@ export const NAV_HIDDEN_SURFACES = [
 ];
 
 /** Recursively collect registered internal URLs (excluding hidden/external items). */
-export function collectRegisteredNavUrls(defs: NavItemDef[] = NAV_SECTIONS.flatMap((section) => section.items)): string[] {
+export function collectRegisteredNavUrls(
+	defs: NavItemDef[] = [...NAV_SECTIONS.flatMap((section) => section.items), ...PERSONAL_NAV_ITEMS],
+): string[] {
 	const urls = new Set<string>();
 	const walk = (items: NavItemDef[]) => {
 		for (const item of items) {

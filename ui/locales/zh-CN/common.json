@@ -547,6 +547,12 @@
 	"sidebar": {
 		"collapse": "收起侧边栏",
 		"expand": "展开侧边栏",
+		"navigation": "主导航",
+		"openNavigationMenu": "打开导航菜单",
+		"clearSearch": "清除搜索",
+		"helpAbout": "帮助与关于",
+		"accountMenu": "账户",
+		"aboutVersion": "版本",
 		"searchNav": "搜索侧边栏导航",
 		"searchPlaceholder": "搜索...",
 		"logout": "退出登录",

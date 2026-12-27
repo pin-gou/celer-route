@@ -85,6 +85,8 @@ test.describe("i18n Language Switching", () => {
     // Clear the persisted sidebar expansion state so this test does not leak it
     // into the rest of the suite, then switch back to en.
     await sidebarPage.page.evaluate(() => {
+      localStorage.removeItem("celer-route.sidebar.expanded.v3");
+      localStorage.removeItem("bifrost.sidebar.expanded.v2");
       localStorage.removeItem("bifrost.sidebar.expanded");
     });
     await languageTrigger.click();

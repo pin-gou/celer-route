@@ -18,8 +18,24 @@ test.describe("Sidebar navigation", () => {
   /** Any navigable page link in a section (leaf, parent landing, or sub-item). */
   const navLink = (url: string) => `a[data-nav-url="${url}"]`;
 
+  test("opens only the current active path by default", async ({ page }) => {
+    await page.goto("/workspace/reports/cost");
+    await waitForNetworkIdle(page);
+
+    const reportsToggle = page.locator('button[data-nav-url="/workspace/reports"]');
+    const alertingToggle = page.locator('button[data-nav-url="/workspace/alerting"]');
+    const pricingToggle = page.locator('button[data-nav-url="/workspace/custom-pricing"]');
+
+    await expect(reportsToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(alertingToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(pricingToggle).toHaveAttribute("aria-expanded", "false");
+
+    // The active leaf is highlighted exactly once (no parent+child double active).
+    await expect(page.locator('[data-nav-active="true"]')).toHaveCount(1);
+  });
+
   test("lists the settings pages that still have an entry", async ({ page }) => {
-    await page.goto("/workspace/providers");
+    await page.goto("/workspace/config/performance-tuning");
     await waitForNetworkIdle(page);
 
     await expect(page.locator(navLink("/workspace/config/performance-tuning"))).toBeVisible();
@@ -28,6 +44,10 @@ test.describe("Sidebar navigation", () => {
   test("exposes implemented pages and keeps only canonical entries", async ({ page }) => {
     await page.goto("/workspace/providers");
     await waitForNetworkIdle(page);
+
+    // N2 defaults to "active path only", so expand all before auditing every
+    // nested entry (this also exercises the bulk expand action).
+    await page.getByTestId("sidebar-toggle-all-sections").click();
 
     // N1 exposes every implemented page (previously hidden or dropped) with a
     // stable navigation entry: model limits, caching, custom pricing/overrides,
@@ -64,7 +84,9 @@ test.describe("Sidebar navigation", () => {
   });
 
   test("bands the settings sub-items under labelled headings", async ({ page }) => {
-    await page.goto("/workspace/providers");
+    // Navigating to a System Settings child auto-expands that parent by default;
+    // nested items are not force-expanded on an unrelated route anymore.
+    await page.goto("/workspace/config/client-settings");
     await waitForNetworkIdle(page);
 
     // The "model" band is gone with its two entries, so only three bands left.
@@ -92,19 +114,25 @@ test.describe("Sidebar navigation", () => {
     await search.fill("");
   });
 
-  test("persists collapsed sections across a reload", async ({ page }) => {
+  test("persists manual expand/collapse across a reload", async ({ page }) => {
     await page.goto("/workspace/providers");
     await waitForNetworkIdle(page);
 
-    // Collapse an expandable item that is *not* the current route: the active
-    // item is re-expanded on purpose, so it cannot prove persistence.
+    // Expand a non-active parent manually; this must survive a reload.
     const toggle = page.locator('button[data-nav-url="/workspace/reports"]');
     await expect(toggle).toBeVisible();
-    if ((await toggle.getAttribute("aria-expanded")) === "true") {
-      await toggle.click();
-    }
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
 
+    await page.reload();
+    await waitForNetworkIdle(page);
+    const reloaded = page.locator('button[data-nav-url="/workspace/reports"]');
+    await expect(reloaded).toHaveAttribute("aria-expanded", "true");
+
+    // Manual collapse likewise persists.
+    await reloaded.click();
+    await expect(reloaded).toHaveAttribute("aria-expanded", "false");
     await page.reload();
     await waitForNetworkIdle(page);
     await expect(page.locator('button[data-nav-url="/workspace/reports"]')).toHaveAttribute("aria-expanded", "false");

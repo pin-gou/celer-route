@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
 import { useGetCoreConfigQuery } from "@/lib/store";
-import { buildNavAccessContext, NAV_SECTIONS, resolveNavRegistry } from "@/lib/navigation/registry";
+import { buildNavAccessContext, NAV_SECTIONS, resolveNavRegistry, resolvePersonalNavItems } from "@/lib/navigation/registry";
 import type { SidebarItem, SidebarSection } from "@/lib/navigation/types";
 
 /**
@@ -20,6 +20,8 @@ export interface UseNavItemsResult {
 	sections: SidebarSection[];
 	/** Navigable sections (empty sections and hidden/role-hidden items removed). */
 	accessibleSections: SidebarSection[];
+	/** Personal-account entries surfaced in the sidebar account menu. */
+	personalItems: SidebarItem[];
 }
 
 /**
@@ -93,11 +95,13 @@ export function useNavItems(): UseNavItemsResult {
 	);
 
 	const resolved = useMemo(() => resolveNavRegistry(NAV_SECTIONS, accessContext, t), [accessContext, t]);
+	const personalItems = useMemo(() => resolvePersonalNavItems(accessContext, t), [accessContext, t]);
 
 	return {
 		items: resolved.items,
 		accessibleItems: resolved.accessibleItems,
 		sections: resolved.sections,
 		accessibleSections: resolved.accessibleSections,
+		personalItems,
 	};
 }

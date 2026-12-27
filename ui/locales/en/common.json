@@ -547,6 +547,12 @@
 	"sidebar": {
 		"collapse": "Collapse sidebar",
 		"expand": "Expand sidebar",
+		"navigation": "Primary navigation",
+		"openNavigationMenu": "Open navigation menu",
+		"clearSearch": "Clear search",
+		"helpAbout": "Help & about",
+		"accountMenu": "Account",
+		"aboutVersion": "Version",
 		"searchNav": "Search sidebar navigation",
 		"searchPlaceholder": "Search...",
 		"logout": "Logout",

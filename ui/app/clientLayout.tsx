@@ -4,11 +4,10 @@ import OnboardingWidget from "@/components/onboardingWidget";
 import ProgressProvider from "@/components/progressBar";
 import Sidebar from "@/components/sidebar";
 import CommandPalette from "@/components/commandPalette";
-import { Button } from "@/components/ui/button";
-import { SidebarProvider, useSidebar } from "@/components/ui/sidebar";
+import { MobileSidebarTrigger } from "@/components/mobileSidebarTrigger";
+import { SidebarProvider } from "@/components/ui/sidebar";
 import { ThemeProvider } from "@/components/themeProvider";
 import TrialExpiryBanner from "@/components/trialExpiryBanner";
-import { useIsMobile } from "@/hooks/use-mobile";
 import { I18nProvider } from "@/lib/i18n/I18nProvider";
 import { useStoreSync } from "@/hooks/useStoreSync";
 import { WebSocketProvider } from "@/hooks/useWebSocket";
@@ -16,7 +15,6 @@ import { getErrorMessage, ReduxProvider, useGetCoreConfigQuery, useIsAuthEnabled
 import { BifrostConfig } from "@/lib/types/config";
 import { RbacProvider, useRbacContext } from "@/lib/rbac";
 import { useLocation, useMatches } from "@tanstack/react-router";
-import { Menu } from "lucide-react";
 import { NuqsAdapter } from "nuqs/adapters/tanstack-router";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { CookiesProvider } from "react-cookie";
@@ -37,29 +35,6 @@ const DevProfiler = () => (
 function StoreSyncInitializer() {
 	useStoreSync();
 	return null;
-}
-
-// Mobile-only hamburger trigger — sits at the top of the workspace content
-// on phones so the user can open the Sheet-mode sidebar (which is hidden by
-// design on narrow viewports, see ui/components/ui/sidebar.tsx). Uses
-// useSidebar() so it shares state with the sidebar's Sheet drawer.
-function MobileSidebarTrigger() {
-	const isMobile = useIsMobile();
-	const { toggleSidebar } = useSidebar();
-	if (!isMobile) return null;
-	return (
-		<Button
-			type="button"
-			variant="ghost"
-			size="icon"
-			className="text-muted-foreground hover:text-foreground hover:bg-sidebar-accent -ml-1 size-8"
-			onClick={toggleSidebar}
-			data-testid="mobile-sidebar-trigger"
-			aria-label="Open navigation menu"
-		>
-			<Menu className="size-5" />
-		</Button>
-	);
 }
 
 function AppContent({ children }: { children: React.ReactNode }) {

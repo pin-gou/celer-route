@@ -151,6 +151,17 @@ describe("Navigation registry (N1)", () => {
 		expect(byUrl.get("/workspace/webhooks")?.hasAccess).toBe(true);
 	});
 
+	it("moves personal Security & sessions into the account menu while keeping deep links registered", () => {
+		const { result } = renderHook(() => useNavItems());
+		const allMainUrls = flatten(result.current.accessibleSections.flatMap((section) => section.items)).map((item) => item.url);
+		expect(allMainUrls).not.toContain("/workspace/sessions");
+		expect(result.current.personalItems.map((item) => item.id)).toEqual(["account-security"]);
+		expect(result.current.personalItems[0].url).toBe("/workspace/sessions");
+
+		const registered = new Set(collectRegisteredNavUrls());
+		expect(registered.has("/workspace/sessions")).toBe(true);
+	});
+
 	it("uses admin_access.permissions to role-hide surfaces from the accessible tree", () => {
 		mockUseGetCoreConfigQuery.mockReturnValue({
 			data: { is_db_connected: true, admin_access: { permissions: ["observability:read"] } },

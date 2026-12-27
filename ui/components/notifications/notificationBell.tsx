@@ -1,5 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { cn } from "@/lib/utils";
 import {
 	getErrorMessage,
 	useAdminNotificationUnreadCountQuery,
@@ -26,6 +27,8 @@ interface NotificationBellProps {
 	audience: "user" | "admin";
 	testIdPrefix: string;
 	className?: string;
+	contentSide?: "top" | "right" | "bottom" | "left";
+	contentAlign?: "start" | "center" | "end";
 }
 
 function formatNotificationTime(raw: string): string {
@@ -34,7 +37,7 @@ function formatNotificationTime(raw: string): string {
 	return date.toLocaleString();
 }
 
-export function NotificationBell({ audience, testIdPrefix, className }: NotificationBellProps) {
+export function NotificationBell({ audience, testIdPrefix, className, contentSide, contentAlign = "end" }: NotificationBellProps) {
 	const { t } = useTranslation("governance-ui");
 	const navigate = useNavigate();
 	const isMember = audience === "user";
@@ -129,7 +132,7 @@ export function NotificationBell({ audience, testIdPrefix, className }: Notifica
 					type="button"
 					variant="ghost"
 					size="icon"
-					className={`relative h-8 w-8 ${className ?? ""}`}
+					className={cn("relative h-8 w-8", className)}
 					data-testid={`${testIdPrefix}-bell`}
 					aria-label={t("notifications.bellLabel")}
 					title={t("notifications.bellLabel")}
@@ -145,7 +148,7 @@ export function NotificationBell({ audience, testIdPrefix, className }: Notifica
 					)}
 				</Button>
 			</PopoverTrigger>
-			<PopoverContent align="end" className="w-[360px] p-0" data-testid={`${testIdPrefix}-panel`}>
+			<PopoverContent side={contentSide} align={contentAlign} className="w-[360px] p-0" data-testid={`${testIdPrefix}-panel`}>
 				<div className="border-border flex items-center justify-between gap-2 border-b px-3 py-2">
 					<div>
 						<p className="text-sm font-semibold" data-testid={`${testIdPrefix}-title`}>

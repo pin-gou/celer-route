@@ -506,14 +506,6 @@ export const NAV_SECTIONS: NavSectionDef[] = [
 				access: (ctx) => ctx.isDbConnected && ctx.canAdminUsers,
 				roleHidden: (ctx) => !ctx.canAdminUsers,
 			},
-			{
-				id: "account-security",
-				url: "/workspace/sessions",
-				titleKey: "nav.accountSecurity",
-				descriptionKey: "nav.descriptions.accountSecurity",
-				icon: KeyRound,
-				aliases: ["security", "2fa", "totp", "session", "安全", "会话", "两步验证", "安全与会话"],
-			},
 		],
 	},
 	{
@@ -637,6 +629,23 @@ export const NAV_SECTIONS: NavSectionDef[] = [
 	},
 ];
 
+/**
+ * Personal-account destinations surfaced from the sidebar's account menu
+ * rather than a primary navigation section. `/workspace/sessions` lives here
+ * so personal security isn't mixed into Organization & Access while keeping a
+ * single navigation entry and deep link.
+ */
+export const PERSONAL_NAV_ITEMS: NavItemDef[] = [
+	{
+		id: "account-security",
+		url: "/workspace/sessions",
+		titleKey: "nav.accountSecurity",
+		descriptionKey: "nav.descriptions.accountSecurity",
+		icon: KeyRound,
+		aliases: ["security", "2fa", "totp", "session", "安全", "会话", "两步验证", "安全与会话"],
+	},
+];
+
 export interface ResolvedNavigation {
 	/** All resolved top-level items across sections (including hidden/role-hidden). */
 	items: SidebarItem[];
@@ -677,6 +686,11 @@ function accessibleItem(item: SidebarItem): SidebarItem | null {
 		return { ...item, subItems, hasAccess: item.hasAccess !== false };
 	}
 	return item;
+}
+
+/** Resolve the personal-menu entries with the same access/i18n rules as nav. */
+export function resolvePersonalNavItems(ctx: NavAccessContext, translate: (key: string) => string): SidebarItem[] {
+	return PERSONAL_NAV_ITEMS.map((def) => resolveItem(def, ctx, translate, "personal"));
 }
 
 /**

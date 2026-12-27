@@ -1,6 +1,7 @@
 import { cn } from "@/lib/utils";
-import { X } from "lucide-react";
+import { ChevronDown, ChevronUp, X } from "lucide-react";
 import React, { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Card, CardContent, CardHeader } from "./card";
 
 interface PromoCardItem {
@@ -18,7 +19,17 @@ interface PromoCardStackProps {
 	onDismiss?: (cardId: string) => void;
 }
 
+/**
+ * Compact, collapsible notice card for the sidebar footer.
+ *
+ * The old absolute-positioned 190px stack ate a large fixed slice of the
+ * navigation column even when empty. This keeps the same behavior (non-
+ * dismissible warnings first, dismiss animation/onCardsEmpty/onDismiss) while
+ * rendering only the top notice in normal flow and letting the user collapse
+ * the body.
+ */
 export function PromoCardStack({ cards, className = "", onCardsEmpty, onDismiss }: PromoCardStackProps) {
+	const { t } = useTranslation("common");
 	const [items, setItems] = useState(() => {
 		// Sort so non-dismissible cards appear at the top
 		return [...cards].sort((a, b) => {
@@ -28,6 +39,7 @@ export function PromoCardStack({ cards, className = "", onCardsEmpty, onDismiss 
 			return aDismissible ? 1 : -1; // Non-dismissible first
 		});
 	});
+	const [collapsed, setCollapsed] = useState(false);
 	const [removingId, setRemovingId] = useState<string | null>(null);
 	const [isAnimating, setIsAnimating] = useState(false);
 	const prevLenRef = React.useRef(items.length);
@@ -56,7 +68,7 @@ export function PromoCardStack({ cards, className = "", onCardsEmpty, onDismiss 
 			onCardsEmpty?.();
 		}
 		prevLenRef.current = items.length;
-	}, [items.length]);
+	}, [items.length, onCardsEmpty]);
 
 	const handleDismiss = (cardId: string) => {
 		if (isAnimating) return;
@@ -75,69 +87,77 @@ export function PromoCardStack({ cards, className = "", onCardsEmpty, onDismiss 
 
 	const MAX_VISIBLE_CARDS = 10;
 	const visibleCards = items.slice(0, MAX_VISIBLE_CARDS);
+	const topCard = visibleCards[0];
 
-	if (!cards || cards.length === 0 || visibleCards.length === 0) {
+	if (!cards || cards.length === 0 || !topCard) {
 		return null;
 	}
 
-	return (
-		<div className={`relative ${className}`} style={{ marginBottom: "60px", height: "130px" }}>
-			{visibleCards.map((card, index) => {
-				const isTopCard = index === 0;
-				const isRemoving = removingId === card.id;
-				const scale = 1 - index * 0.05;
-				const yOffset = index * 10;
-				const opacity = 1 - index * 0.2;
+	const isRemoving = removingId === topCard.id;
+	const remainingCount = visibleCards.length - 1;
 
-				return (
-					<div
-						key={card.id}
-						className="absolute right-0 left-0 transition-all duration-400 ease-out"
-						style={{
-							top: isRemoving ? 0 : `${yOffset}px`,
-							transform: isRemoving ? "translateX(-120%) rotate(-8deg)" : `scale(${scale})`,
-							opacity: isRemoving ? 0 : opacity,
-							zIndex: visibleCards.length - index,
-							transformOrigin: "center center",
-							pointerEvents: isTopCard && !isAnimating ? "auto" : "none",
-							height: "190px",
-						}}
-					>
-						<Card
+	return (
+		<div className={cn("relative", className)} data-testid="promo-card-stack">
+			<Card
+				data-testid={`promo-card-${topCard.id}`}
+				className={cn(
+					"flex w-full flex-col gap-0 rounded-md px-2 py-1.5 transition-all duration-300",
+					"shadow-none",
+					topCard.variant === "warning" && "border-amber-500/50 bg-amber-50 dark:border-amber-500/70 dark:bg-amber-950/20",
+					isRemoving ? "translate-x-[-120%] rotate-[-4deg] opacity-0" : "opacity-100",
+				)}
+			>
+				<CardHeader className="flex-shrink-0 p-0 text-xs font-medium">
+					<div className="flex items-start justify-between gap-1">
+						<div
 							className={cn(
-								"flex h-full w-full flex-col gap-0 rounded-lg px-2.5 py-2",
-								visibleCards.length < 2 ? "shadow-none" : "shadow-md",
-								card.variant === "warning" && "border-amber-500/50 bg-amber-50 dark:border-amber-500/70 dark:bg-amber-950/20",
+								"min-w-0 flex-1 leading-snug break-words",
+								topCard.variant === "warning" ? "text-amber-800 dark:text-amber-400" : "text-muted-foreground",
 							)}
 						>
-							<CardHeader
-								className={cn(
-									"flex-shrink-0 p-1 text-sm font-medium",
-									card.variant === "warning" ? "text-amber-800 dark:text-amber-400" : "text-muted-foreground",
-								)}
+							{topCard.title}
+							{remainingCount > 0 && (
+								<span
+									className="text-muted-foreground bg-muted ml-1 shrink-0 rounded-sm px-1 py-0.5 text-[10px] font-normal"
+									data-testid="promo-card-more-count"
+								>
+									+{remainingCount}
+								</span>
+							)}
+						</div>
+						<div className="flex shrink-0 items-center gap-0.5">
+							<button
+								type="button"
+								data-testid="promo-card-toggle"
+								aria-expanded={!collapsed}
+								aria-label={collapsed ? t("action.expand") : t("action.collapse")}
+								title={collapsed ? t("action.expand") : t("action.collapse")}
+								onClick={() => setCollapsed((value) => !value)}
+								className="text-muted-foreground hover:text-foreground flex h-8 w-8 items-center justify-center rounded-sm focus-visible:ring-2 focus-visible:outline-none md:h-6 md:w-6"
 							>
-								<div className="flex items-start justify-between">
-									<div className="min-w-0 flex-1">{typeof card.title === "string" ? card.title : card.title}</div>
-									{card.dismissible !== false && isTopCard && (
-										<button
-											aria-label="Dismiss"
-											type="button"
-											onClick={() => handleDismiss(card.id)}
-											disabled={isAnimating}
-											className="hover:text-foreground text-muted-foreground -m-1 flex-shrink-0 rounded p-1 disabled:opacity-50"
-										>
-											<X className="h-3.5 w-3.5" />
-										</button>
-									)}
-								</div>
-							</CardHeader>
-							<CardContent className="text-muted-foreground mt-0 flex-1 overflow-y-auto px-1 pt-0 pb-1 text-xs">
-								{typeof card.description === "string" ? card.description : card.description}
-							</CardContent>
-						</Card>
+								{collapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+							</button>
+							{topCard.dismissible !== false && (
+								<button
+									aria-label={t("action.dismiss")}
+									title={t("action.dismiss")}
+									type="button"
+									onClick={() => handleDismiss(topCard.id)}
+									disabled={isAnimating}
+									className="text-muted-foreground hover:text-foreground flex h-8 w-8 shrink-0 items-center justify-center rounded-sm focus-visible:ring-2 focus-visible:outline-none disabled:opacity-50 md:h-6 md:w-6"
+								>
+									<X className="h-3.5 w-3.5" />
+								</button>
+							)}
+						</div>
 					</div>
-				);
-			})}
+				</CardHeader>
+				{!collapsed && (
+					<CardContent className="text-muted-foreground mt-1 max-h-28 flex-1 overflow-y-auto p-0 text-xs leading-snug">
+						{topCard.description}
+					</CardContent>
+				)}
+			</Card>
 		</div>
 	);
 }

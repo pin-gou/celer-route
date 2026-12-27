@@ -1,5 +1,24 @@
-import { ArrowUpRight, ChevronsDownUp, ChevronsUpDown, Globe, LogOut, PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
+import {
+	ArrowUpRight,
+	ChevronsDownUp,
+	ChevronsUpDown,
+	CircleHelp,
+	Globe,
+	LogOut,
+	PanelLeftClose,
+	PanelLeftOpen,
+	Search,
+	UserRound,
+} from "lucide-react";
 
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuLabel,
+	DropdownMenuSeparator,
+	DropdownMenuTrigger,
+} from "@/components/ui/dropdownMenu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
 	Sidebar,
@@ -23,9 +42,24 @@ import { useBranding } from "@/lib/hooks/useBranding";
 import { openCommandPalette } from "@/lib/navigation/commandPalette";
 import { normalizeSearchText, sidebarItemMatches } from "@/lib/navigation/search";
 import {
+	activeParentIds,
+	expansionStatesEqual,
+	forceExpandParentsState,
+	loadSidebarExpansion,
+	reconcileAutoExpansion,
+	searchMatchingParentIds,
+	SIDEBAR_EXPANDED_STORAGE_KEY,
+	serializeExpansionState,
+	setParentsExpandedState,
+	toggleExpandedState,
+	type SidebarExpansionState,
+} from "@/lib/navigation/sidebarExpansion";
+import {
 	getSidebarItemHref,
 	groupKeyOf,
+	hasActiveNavDescendant,
 	isNavRouteActive,
+	resolveActiveNavItemIds,
 	type SettingsGroupKey,
 	type SidebarItem,
 	type SidebarSection,
@@ -35,7 +69,7 @@ import { GithubLogoIcon } from "@phosphor-icons/react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import { useTheme } from "next-themes";
-import { useCallback, useEffect, useMemo, useRef, useState, Fragment } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCookies } from "react-cookie";
 import { useTranslation } from "react-i18next";
 import { LanguageSwitcher } from "./LanguageSwitcher/LanguageSwitcher";
@@ -49,19 +83,8 @@ import { PromoCardStack } from "./ui/promoCardStack";
 // doesn't affect whether the floating widget itself reappears on next nav.
 const ONBOARDING_CARD_DISMISSED_COOKIE = "bifrost_onboarding_card_dismissed";
 
-// External links
-const externalLinks = [
-	{
-		title: "sidebar.documentation",
-		url: "https://pin-gou.github.io/celer-route/",
-		icon: Globe,
-	},
-	{
-		title: "sidebar.githubRepo",
-		url: "https://github.com/pin-gou/celer-route",
-		icon: GithubLogoIcon,
-	},
-];
+const TOUCH_ROW = "min-h-10";
+const DESKTOP_ROW = "h-7.5";
 
 const slug = (s: string) => s.toLowerCase().replace(/\s+/g, "-");
 
@@ -85,22 +108,28 @@ const preserveTimeFilters = (baseHref: string, subItemUrl: string, pathname: str
 	return baseHref;
 };
 
-const SidebarItemView = ({
-	item,
-	isActive,
-	isExternal,
-	isWebSocketConnected,
-	isExpanded,
-	onToggle,
-	pathname,
-	search,
-	isSidebarCollapsed,
-	expandSidebar,
-	highlightedUrl,
-	onToggleParent,
-}: {
+const iconButtonClass = (isMobile: boolean, extra = "") =>
+	`text-muted-foreground hover:text-primary flex items-center justify-center rounded-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
+		isMobile ? "h-10 w-10" : "h-8 w-8"
+	} ${extra}`;
+
+const groupHeadingFor = (
+	siblings: SidebarItem[],
+	index: number,
+	groupHeading: (key: SettingsGroupKey) => string,
+): { key: SettingsGroupKey; label: string } | null => {
+	const sub = siblings[index];
+	const key = groupKeyOf(sub.group);
+	if (!key) return null;
+	const prev = index > 0 ? siblings[index - 1] : undefined;
+	if (key === groupKeyOf(prev?.group)) return null;
+	return { key, label: groupHeading(key) };
+};
+
+interface SidebarItemViewProps {
 	item: SidebarItem;
-	isActive: boolean;
+	section: SidebarSection;
+	activeIds: Set<string>;
 	isExternal?: boolean;
 	isWebSocketConnected: boolean;
 	isExpanded?: boolean;
@@ -108,43 +137,275 @@ const SidebarItemView = ({
 	pathname: string;
 	search: string;
 	isSidebarCollapsed: boolean;
+	isMobile: boolean;
 	expandSidebar: () => void;
 	highlightedUrl?: string;
-	onToggleParent: (key: string) => void;
-}) => {
-	const [flyoutOpen, setFlyoutOpen] = useState(false);
+	onToggleParent: (id: string) => void;
+	onNavigate?: () => void;
+}
+
+function CollapsedSubtreeFlyout({
+	item,
+	section,
+	activeIds,
+	pathname,
+	search,
+	notPermittedLabel,
+	onNavigate,
+}: {
+	item: SidebarItem;
+	section: SidebarSection;
+	activeIds: Set<string>;
+	pathname: string;
+	search: string;
+	notPermittedLabel: string;
+	onNavigate?: () => void;
+}) {
+	const { t } = useTranslation("common");
+	const [open, setOpen] = useState(false);
+	const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+	const clearTimers = () => {
+		if (openTimer.current) {
+			clearTimeout(openTimer.current);
+			openTimer.current = null;
+		}
+		if (closeTimer.current) {
+			clearTimeout(closeTimer.current);
+			closeTimer.current = null;
+		}
+	};
+	const openNow = () => {
+		clearTimers();
+		setOpen(true);
+	};
+	const scheduleOpen = () => {
+		if (openTimer.current) clearTimeout(openTimer.current);
+		if (closeTimer.current) {
+			clearTimeout(closeTimer.current);
+			closeTimer.current = null;
+		}
+		openTimer.current = setTimeout(() => {
+			setOpen(true);
+			openTimer.current = null;
+		}, 120);
+	};
+	const scheduleClose = () => {
+		if (closeTimer.current) clearTimeout(closeTimer.current);
+		closeTimer.current = setTimeout(() => {
+			setOpen(false);
+			closeTimer.current = null;
+		}, 160);
+	};
+	const cancelClose = () => {
+		if (closeTimer.current) {
+			clearTimeout(closeTimer.current);
+			closeTimer.current = null;
+		}
+	};
+	const closeNow = () => {
+		clearTimers();
+		setOpen(false);
+	};
+	useEffect(() => clearTimers, []);
+
+	const sharesSubItemUrl = !!item.subItems?.some((sub) => sub.hasAccess !== false && getSidebarItemHref(sub) === item.url);
+	const isRowActive = activeIds.has(item.id);
+	const hasActiveChild = !isRowActive && hasActiveNavDescendant(item, activeIds);
+
+	const renderFlyoutSubItem = (subItem: SidebarItem, siblings: SidebarItem[], index: number, depth: number) => {
+		const baseHref = getSidebarItemHref(subItem);
+		const href = preserveTimeFilters(baseHref, subItem.url, pathname, search);
+		const isSubItemActive = activeIds.has(subItem.id);
+		const SubItemIcon = subItem.icon;
+		const subSlug = slug(subItem.title);
+		const groupHeading = groupHeadingFor(siblings, index, (key) => t(`sidebar.settingsGroups.${key}`));
+		const inner = (
+			<div className="flex min-w-0 items-center gap-2">
+				{SubItemIcon && <SubItemIcon className={`h-3.5 w-3.5 shrink-0 ${isSubItemActive ? "text-primary" : "text-muted-foreground"}`} />}
+				<span className={`truncate text-sm ${isSubItemActive ? "text-primary font-medium" : "text-slate-600 dark:text-zinc-300"}`}>
+					{subItem.title}
+				</span>
+				{subItem.tag && (
+					<Badge variant="secondary" className="text-muted-foreground ml-auto text-xs">
+						{subItem.tag}
+					</Badge>
+				)}
+			</div>
+		);
+
+		return (
+			<Fragment key={subItem.id}>
+				{groupHeading && (
+					<li
+						data-testid={`sidebar-flyout-group-${groupHeading.key}`}
+						className={`text-muted-foreground/70 mt-1 border-t px-2 pt-2 pb-1 text-[11px] font-medium tracking-wide uppercase ${
+							depth > 0 ? "ml-2" : ""
+						}`}
+					>
+						{groupHeading.label}
+					</li>
+				)}
+				<li data-testid={`sidebar-flyout-subitem-${subSlug}`} className={depth > 0 ? "border-sidebar-border ml-2 border-l pl-1" : ""}>
+					{subItem.hasAccess === false ? (
+						<div
+							data-testid={`sidebar-subitem-disabled-${subSlug}`}
+							data-nav-id={subItem.id}
+							title={notPermittedLabel}
+							className="text-muted-foreground hover:bg-destructive/5 flex min-h-8 cursor-not-allowed items-center rounded-sm px-2 opacity-60"
+						>
+							{inner}
+						</div>
+					) : (
+						<Link
+							to={href}
+							preload="intent"
+							data-testid={`sidebar-subitem-link-${subSlug}`}
+							data-nav-url={href}
+							data-nav-id={subItem.id}
+							data-nav-subitem="true"
+							data-nav-active={isSubItemActive ? "true" : undefined}
+							aria-current={isSubItemActive ? "page" : undefined}
+							className={`focus-visible:ring-ring flex min-h-8 items-center rounded-sm px-2 focus-visible:ring-2 focus-visible:outline-none ${
+								isSubItemActive ? "bg-sidebar-accent" : "hover:bg-sidebar-accent"
+							}`}
+							onClick={() => {
+								closeNow();
+								onNavigate?.();
+							}}
+						>
+							{inner}
+						</Link>
+					)}
+					{subItem.subItems?.length ? (
+						<ul className="space-y-0.5">
+							{subItem.subItems.map((nested, nestedIndex) => renderFlyoutSubItem(nested, subItem.subItems!, nestedIndex, depth + 1))}
+						</ul>
+					) : null}
+				</li>
+			</Fragment>
+		);
+	};
+
+	return (
+		<SidebarMenuItem key={item.id}>
+			<Popover
+				open={open}
+				onOpenChange={(nextOpen) => {
+					clearTimers();
+					setOpen(nextOpen);
+				}}
+			>
+				<PopoverTrigger asChild>
+					<button
+						type="button"
+						data-testid={`sidebar-flyout-trigger-${slug(item.title)}`}
+						data-nav-id={item.id}
+						data-flyout-id={item.id}
+						aria-label={item.title}
+						title={item.title}
+						aria-haspopup="dialog"
+						aria-expanded={open}
+						onMouseEnter={scheduleOpen}
+						onMouseLeave={scheduleClose}
+						onFocus={openNow}
+						onKeyDown={(e) => {
+							if (e.key === "ArrowRight") {
+								e.preventDefault();
+								openNow();
+							}
+						}}
+						className={`group/nav-item focus-visible:ring-ring relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-sm border transition-all duration-200 focus-visible:ring-2 focus-visible:outline-none ${
+							isRowActive
+								? "bg-sidebar-accent text-primary border-primary/20"
+								: hasActiveChild
+									? "text-foreground hover:bg-sidebar-accent border-transparent"
+									: "hover:bg-sidebar-accent hover:text-accent-foreground border-transparent text-slate-500 dark:text-zinc-400"
+						}`}
+						data-nav-active={isRowActive ? "true" : undefined}
+						data-has-active-child={hasActiveChild ? "true" : undefined}
+					>
+						<item.icon
+							className={`h-4 w-4 shrink-0 ${isRowActive ? "text-primary" : hasActiveChild ? "text-foreground" : "text-muted-foreground"}`}
+						/>
+					</button>
+				</PopoverTrigger>
+				<PopoverContent
+					side="right"
+					align="start"
+					sideOffset={8}
+					className="w-64 overflow-hidden p-0"
+					data-testid={`sidebar-flyout-content-${slug(item.title)}`}
+					data-flyout-id={item.id}
+					onMouseEnter={cancelClose}
+					onMouseLeave={scheduleClose}
+				>
+					<div className="border-sidebar-border border-b px-3 py-2" data-nav-id={`${item.id}-flyout-header`}>
+						<div
+							data-testid={`sidebar-flyout-section-${section.id}`}
+							className="text-muted-foreground/70 text-[10px] font-medium tracking-wide uppercase"
+						>
+							{section.title}
+						</div>
+						{sharesSubItemUrl ? (
+							<div className="text-foreground mt-0.5 flex items-center gap-2 text-sm font-medium">
+								<item.icon className="h-4 w-4 shrink-0" />
+								<span>{item.title}</span>
+							</div>
+						) : (
+							<Link
+								to={item.url}
+								preload="intent"
+								data-testid={`sidebar-flyout-parent-${slug(item.title)}`}
+								data-nav-url={item.url}
+								data-nav-id={item.id}
+								data-nav-active={isRowActive ? "true" : undefined}
+								aria-current={isRowActive ? "page" : undefined}
+								className="hover:bg-sidebar-accent text-foreground focus-visible:ring-ring mt-0.5 flex min-h-8 items-center gap-2 rounded-sm px-1 text-sm font-medium focus-visible:ring-2 focus-visible:outline-none"
+								onClick={() => {
+									closeNow();
+									onNavigate?.();
+								}}
+							>
+								<item.icon className="h-4 w-4 shrink-0" />
+								<span>{item.title}</span>
+							</Link>
+						)}
+					</div>
+					<ul className="custom-scrollbar max-h-[min(70vh,28rem)] space-y-0.5 overflow-y-auto p-1">
+						{item.subItems?.map((subItem, index) => renderFlyoutSubItem(subItem, item.subItems!, index, 0))}
+					</ul>
+				</PopoverContent>
+			</Popover>
+		</SidebarMenuItem>
+	);
+}
+
+const SidebarItemView = ({
+	item,
+	section,
+	activeIds,
+	isExternal,
+	isWebSocketConnected,
+	isExpanded,
+	onToggle,
+	pathname,
+	search,
+	isSidebarCollapsed,
+	isMobile,
+	expandSidebar,
+	highlightedUrl,
+	onToggleParent,
+	onNavigate,
+}: SidebarItemViewProps) => {
 	const { t } = useTranslation("common");
 	const notPermittedLabel = t("sidebar.permissionRequired");
 	const groupHeading = (key: SettingsGroupKey) => t(`sidebar.settingsGroups.${key}`);
-	const flyoutCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-	const openFlyout = () => {
-		if (flyoutCloseTimer.current) clearTimeout(flyoutCloseTimer.current);
-		setFlyoutOpen(true);
-	};
-	const closeFlyout = () => {
-		if (flyoutCloseTimer.current) clearTimeout(flyoutCloseTimer.current);
-		flyoutCloseTimer.current = setTimeout(() => {
-			setFlyoutOpen(false);
-			flyoutCloseTimer.current = null;
-		}, 80);
-	};
-	useEffect(() => {
-		return () => {
-			if (flyoutCloseTimer.current) clearTimeout(flyoutCloseTimer.current);
-		};
-	}, []);
 	const hasSubItems = "subItems" in item && item.subItems && item.subItems.length > 0;
-	const isRouteMatch = (url: string) => isNavRouteActive(url, pathname);
-	const isAnySubItemActive =
-		hasSubItems &&
-		item.subItems?.some((subItem) => {
-			return isRouteMatch(subItem.url);
-		});
-	// A parent row is only itself active when none of its children is active.
-	// This avoids double-highlighting when the parent landing and a child share
-	// the same URL (e.g. Alerting → Alert rules) or when a child route is open.
-	const isRowActive = hasSubItems ? isActive && !isAnySubItemActive : isActive;
-	// When a parent landing URL is also one of its children's URL (Alerting →
+	const isActive = activeIds.has(item.id);
+	const hasActiveChild = !isActive && hasActiveNavDescendant(item, activeIds);
+	// When the parent's own URL is also one of its children's URL (Alerting →
 	// Alert rules, MCP Gateway → MCP Catalog), only the child is a link: the
 	// parent label acts as a non-navigating group label to avoid a duplicate
 	// entry pointing at the same route.
@@ -173,84 +434,136 @@ const SidebarItemView = ({
 
 	const isHighlighted = !hasSubItems && highlightedUrl === item.url;
 
-	const buttonClassName = `group/nav-item relative h-7.5 cursor-pointer rounded-sm border px-3 transition-all duration-200 ${
+	const rowHeightClass = isMobile ? TOUCH_ROW : DESKTOP_ROW;
+	const buttonClassName = `group/nav-item relative cursor-pointer rounded-sm border px-3 transition-all duration-200 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${rowHeightClass} ${
 		isHighlighted
 			? "bg-sidebar-accent text-accent-foreground border-primary/20"
-			: isRowActive
+			: isActive
 				? "bg-sidebar-accent text-primary border-primary/20"
-				: item.hasAccess
-					? "hover:bg-sidebar-accent hover:text-accent-foreground border-transparent text-slate-500 dark:text-zinc-400"
-					: "hover:bg-destructive/5 hover:text-muted-foreground text-muted-foreground cursor-not-allowed border-transparent"
+				: hasActiveChild
+					? "text-foreground hover:bg-sidebar-accent hover:text-accent-foreground border-transparent"
+					: item.hasAccess
+						? "hover:bg-sidebar-accent hover:text-accent-foreground border-transparent text-slate-500 dark:text-zinc-400"
+						: "hover:bg-destructive/5 hover:text-muted-foreground text-muted-foreground cursor-not-allowed border-transparent"
 	} `;
 
-	const groupHeadingKey = (sub: SidebarItem, index: number): SettingsGroupKey | null => {
-		const key = groupKeyOf(sub.group);
-		if (!key) return null;
-		const prev = index > 0 ? item.subItems?.[index - 1] : undefined;
-		return key === groupKeyOf(prev?.group) ? null : key;
-	};
+	// Collapsed (icon rail): branch earlier so the rail never renders the
+	// expanded sub-tree or the two-part parent row.
+	if (isSidebarCollapsed) {
+		if (hasSubItems && item.hasAccess) {
+			return (
+				<CollapsedSubtreeFlyout
+					item={item}
+					section={section}
+					activeIds={activeIds}
+					pathname={pathname}
+					search={search}
+					notPermittedLabel={notPermittedLabel}
+					onNavigate={onNavigate}
+				/>
+			);
+		}
 
-	const renderSubItem = (subItem: SidebarItem) => {
-		const baseHref = getSidebarItemHref(subItem);
-		const href = preserveTimeFilters(baseHref, subItem.url, pathname, search);
-		const isSubItemActive = subItem.queryParam ? pathname === subItem.url : isRouteMatch(subItem.url);
-		const SubItemIcon = subItem.icon;
-		const subSlug = slug(subItem.title);
-		const inner = (
-			<div className="flex items-center gap-2">
-				{SubItemIcon && <SubItemIcon className={`h-3.5 w-3.5 ${isSubItemActive ? "text-primary" : "text-muted-foreground"}`} />}
-				<span className={`text-sm ${isSubItemActive ? "text-primary font-medium" : "text-slate-500 dark:text-zinc-400"}`}>
-					{subItem.title}
-				</span>
-				{subItem.tag && (
-					<Badge variant="secondary" className="text-muted-foreground ml-auto text-xs">
-						{subItem.tag}
-					</Badge>
-				)}
+		const isExternalLink = isExternal;
+		const collapsedContent = (
+			<div className="flex w-full items-center justify-center">
+				<item.icon
+					className={`h-4 w-4 shrink-0 ${isActive ? "text-primary" : hasActiveChild ? "text-foreground" : "text-muted-foreground"}`}
+				/>
 			</div>
 		);
-		return (
-			<div key={subItem.id} data-testid={`sidebar-flyout-subitem-${subSlug}`} onClick={() => setFlyoutOpen(false)}>
-				{subItem.hasAccess === false ? (
-					<div
-						data-testid={`sidebar-subitem-disabled-${subSlug}`}
-						data-nav-id={subItem.id}
+		if (!item.hasAccess) {
+			return (
+				<SidebarMenuItem key={item.id}>
+					<SidebarMenuButton
+						tooltip={notPermittedLabel}
+						aria-label={item.title}
 						title={notPermittedLabel}
-						className="text-muted-foreground hover:bg-destructive/5 flex h-7 cursor-not-allowed items-center rounded-sm px-2 opacity-60"
+						data-nav-id={item.id}
+						data-nav-url={item.url}
+						className={`h-8 w-8 justify-center rounded-sm border border-transparent ${
+							isActive ? "bg-sidebar-accent text-primary" : "text-muted-foreground cursor-not-allowed"
+						}`}
+						data-nav-active={isActive ? "true" : undefined}
 					>
-						{inner}
-					</div>
-				) : (
+						{collapsedContent}
+					</SidebarMenuButton>
+				</SidebarMenuItem>
+			);
+		}
+		if (isExternalLink) {
+			return (
+				<SidebarMenuItem key={item.id}>
+					<SidebarMenuButton asChild tooltip={item.title} className="h-8 w-8 justify-center rounded-sm border border-transparent p-0">
+						<a
+							href={item.url}
+							target="_blank"
+							rel="noopener noreferrer"
+							aria-label={item.title}
+							data-nav-url={item.url}
+							data-nav-id={item.id}
+						>
+							{collapsedContent}
+						</a>
+					</SidebarMenuButton>
+				</SidebarMenuItem>
+			);
+		}
+		return (
+			<SidebarMenuItem key={item.id}>
+				<SidebarMenuButton
+					asChild
+					tooltip={item.title}
+					className={`h-8 w-8 justify-center rounded-sm border p-0 ${
+						isActive
+							? "bg-sidebar-accent text-primary border-primary/20"
+							: hasActiveChild
+								? "text-foreground hover:bg-sidebar-accent border-transparent"
+								: "hover:bg-sidebar-accent hover:text-accent-foreground border-transparent text-slate-500 dark:text-zinc-400"
+					}`}
+				>
 					<Link
-						to={href}
+						to={item.url}
 						preload="intent"
-						data-testid={`sidebar-subitem-link-${subSlug}`}
-						data-nav-url={href}
-						data-nav-id={subItem.id}
+						aria-label={item.title}
+						title={item.title}
+						data-nav-url={item.url}
+						data-nav-id={item.id}
 						data-nav-subitem="true"
-						className={`flex h-7 items-center rounded-sm px-2 ${isSubItemActive ? "bg-sidebar-accent" : "hover:bg-sidebar-accent"}`}
+						data-nav-active={isActive ? "true" : undefined}
+						aria-current={isActive ? "page" : undefined}
+						onClick={(e) => {
+							if (isSidebarCollapsed) e.stopPropagation();
+							onNavigate?.();
+						}}
 					>
-						{inner}
+						{collapsedContent}
 					</Link>
-				)}
-			</div>
+				</SidebarMenuButton>
+			</SidebarMenuItem>
 		);
-	};
+	}
 
-	// Collapsed (icon rail) state: an unreachable page shouldn't open a flyout
-	// with nothing clickable in it, so the row stays a tooltipped marker.
 	const parentTooltip = !item.hasAccess ? notPermittedLabel : isSidebarCollapsed ? undefined : item.title;
 	// The row itself must not be a button: it wraps a <Link> and a toggle
 	// <button>, and nesting either inside a <button> is invalid HTML (and turns
 	// the accessible name into "模型 折叠「模型」" for every screen reader).
-	const parentRowClassName = buttonClassName.replace("h-7.5", "h-7.5 flex");
+	const parentRowClassName = buttonClassName.replace(rowHeightClass, `${rowHeightClass} flex`);
 
 	// Leaf rows (single destination). Parents render their own label + chevron.
 	const innerContent = (
 		<div className="flex w-full items-center justify-between">
-			<div className="flex w-full items-center gap-2">
-				<item.icon className={`h-4 w-4 shrink-0 ${isRowActive ? "text-primary" : "text-muted-foreground"}`} />
-				<span className={`text-sm group-data-[collapsible=icon]:hidden ${isRowActive ? "font-medium" : "font-normal"}`}>{item.title}</span>
+			<div className="flex w-full min-w-0 items-center gap-2">
+				<item.icon
+					className={`h-4 w-4 shrink-0 ${isActive ? "text-primary" : hasActiveChild ? "text-foreground" : "text-muted-foreground"}`}
+				/>
+				<span
+					className={`truncate text-sm ${isActive ? "font-medium" : "font-normal"} ${
+						hasActiveChild ? "text-foreground" : ""
+					} group-data-[collapsible=icon]:hidden`}
+				>
+					{item.title}
+				</span>
 				{item.tag && (
 					<Badge variant="secondary" className="text-muted-foreground ml-auto text-xs group-data-[collapsible=icon]:hidden">
 						{item.tag}
@@ -264,12 +577,6 @@ const SidebarItemView = ({
 		</div>
 	);
 
-	// Render strategy:
-	//   - Items with sub-items: label part is a <Link> to the section landing
-	//     route; the trailing chevron is a real expand/collapse <button>
-	//   - Leaf items, no access: <button> (disabled-style, non-clickable)
-	//   - Leaf items, external:  <a target="_blank">
-	//   - Leaf items, internal:  TanStack <Link> with preload-on-hover
 	let menuButton: React.ReactNode;
 	if (hasSubItems) {
 		menuButton = (
@@ -278,47 +585,53 @@ const SidebarItemView = ({
 				className={parentRowClassName}
 				data-testid={`sidebar-item-btn-${slug(item.title)}`}
 				data-nav-id={item.id}
-				// Popovers/tooltips key off the surrounding menu button normally;
-				// this row is a plain container now, so pass the label explicitly.
+				data-has-active-child={hasActiveChild ? "true" : undefined}
 				aria-label={item.title}
 			>
 				{item.hasAccess && !sharesSubItemUrl ? (
 					<Link
 						to={parentHref}
 						preload="intent"
-						title={isSidebarCollapsed ? item.title : undefined}
+						title={parentTooltip}
 						data-nav-url={parentHref}
 						data-nav-section-link="true"
-						className="flex min-w-0 flex-1 items-center gap-2 group-data-[collapsible=icon]:justify-center"
+						data-nav-active={isActive ? "true" : undefined}
+						aria-current={isActive ? "page" : undefined}
+						className="focus-visible:ring-ring flex min-w-0 flex-1 items-center gap-2 rounded-sm group-data-[collapsible=icon]:justify-center focus-visible:ring-2 focus-visible:outline-none"
 						onClick={() => {
-							// Navigating a collapsed rail to a parent first unfurls it —
-							// the sub-tree is the only way to see where you landed.
 							if (isSidebarCollapsed) expandSidebar();
-							// Landing on the section while it is already open would
-							// otherwise feel like a dead click; collapse it so the user
-							// gets visible feedback.
-							if (clickTimeExpanded.current && parentHref === pathname) onToggleParent(item.url);
+							if (clickTimeExpanded.current && parentHref === pathname) onToggleParent(item.id);
+							onNavigate?.();
 						}}
 					>
-						<item.icon className={`h-4 w-4 shrink-0 ${isRowActive ? "text-primary" : "text-muted-foreground"}`} />
-						<span className={`text-sm group-data-[collapsible=icon]:hidden ${isRowActive ? "font-medium" : "font-normal"}`}>
+						<item.icon
+							className={`h-4 w-4 shrink-0 ${isActive ? "text-primary" : hasActiveChild ? "text-foreground" : "text-muted-foreground"}`}
+						/>
+						<span
+							className={`truncate text-sm ${isActive ? "font-medium" : "font-normal"} ${
+								hasActiveChild ? "text-foreground" : ""
+							} group-data-[collapsible=icon]:hidden`}
+						>
 							{item.title}
 						</span>
 					</Link>
 				) : item.hasAccess ? (
-					<span
-						title={isSidebarCollapsed ? item.title : undefined}
-						className="flex min-w-0 flex-1 items-center gap-2 group-data-[collapsible=icon]:justify-center"
-					>
-						<item.icon className={`h-4 w-4 shrink-0 ${isRowActive ? "text-primary" : "text-muted-foreground"}`} />
-						<span className={`text-sm group-data-[collapsible=icon]:hidden ${isRowActive ? "font-medium" : "font-normal"}`}>
+					<span title={parentTooltip} className="flex min-w-0 flex-1 items-center gap-2 group-data-[collapsible=icon]:justify-center">
+						<item.icon
+							className={`h-4 w-4 shrink-0 ${isActive ? "text-primary" : hasActiveChild ? "text-foreground" : "text-muted-foreground"}`}
+						/>
+						<span
+							className={`truncate text-sm ${isActive ? "font-medium" : "font-normal"} ${
+								hasActiveChild ? "text-foreground" : ""
+							} group-data-[collapsible=icon]:hidden`}
+						>
 							{item.title}
 						</span>
 					</span>
 				) : (
 					<span className="flex min-w-0 flex-1 items-center gap-2 group-data-[collapsible=icon]:justify-center">
 						<item.icon className="text-muted-foreground h-4 w-4 shrink-0" />
-						<span className="text-sm group-data-[collapsible=icon]:hidden">{item.title}</span>
+						<span className="truncate text-sm group-data-[collapsible=icon]:hidden">{item.title}</span>
 					</span>
 				)}
 				{item.tag && (
@@ -337,7 +650,10 @@ const SidebarItemView = ({
 						// Test ids below are slugged from the *translated* title, so
 						// they change with the language — this one does not.
 						data-nav-url={parentHref}
-						className="text-muted-foreground hover:text-foreground hover:bg-sidebar-border/60 -mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-sm transition-colors group-data-[collapsible=icon]:hidden"
+						data-nav-id={item.id}
+						className={`text-muted-foreground hover:text-foreground hover:bg-sidebar-border/60 focus-visible:ring-ring -mr-1 flex shrink-0 items-center justify-center rounded-sm transition-colors group-data-[collapsible=icon]:hidden focus-visible:ring-2 focus-visible:outline-none ${
+							isMobile ? "h-9 w-9" : "h-5 w-5"
+						}`}
 					>
 						<ChevronRight className={`h-4 w-4 transition-transform duration-200 ${isExpanded ? "rotate-90" : ""}`} />
 					</button>
@@ -346,7 +662,14 @@ const SidebarItemView = ({
 		);
 	} else if (!item.hasAccess) {
 		menuButton = (
-			<SidebarMenuButton tooltip={notPermittedLabel} data-nav-url={item.url} data-nav-id={item.id} className={buttonClassName}>
+			<SidebarMenuButton
+				tooltip={notPermittedLabel}
+				data-nav-url={item.url}
+				data-nav-id={item.id}
+				aria-label={item.title}
+				className={buttonClassName}
+				data-nav-active={isActive ? "true" : undefined}
+			>
 				{innerContent}
 			</SidebarMenuButton>
 		);
@@ -359,7 +682,8 @@ const SidebarItemView = ({
 					rel="noopener noreferrer"
 					data-nav-url={item.url}
 					data-nav-id={item.id}
-					onClick={isSidebarCollapsed ? (e: React.MouseEvent) => e.stopPropagation() : undefined}
+					aria-label={item.title}
+					onClick={onNavigate}
 				>
 					{innerContent}
 				</a>
@@ -374,7 +698,10 @@ const SidebarItemView = ({
 					data-nav-url={item.url}
 					data-nav-id={item.id}
 					data-nav-subitem="true"
-					onClick={isSidebarCollapsed ? (e: React.MouseEvent) => e.stopPropagation() : undefined}
+					data-nav-active={isActive ? "true" : undefined}
+					aria-current={isActive ? "page" : undefined}
+					title={isMobile ? undefined : item.title}
+					onClick={onNavigate}
 				>
 					{innerContent}
 				</Link>
@@ -384,60 +711,18 @@ const SidebarItemView = ({
 
 	return (
 		<SidebarMenuItem key={item.id}>
-			{isSidebarCollapsed && hasSubItems && item.hasAccess ? (
-				<Popover open={flyoutOpen} onOpenChange={setFlyoutOpen}>
-					<PopoverTrigger asChild onMouseEnter={openFlyout} onMouseLeave={closeFlyout}>
-						<div data-testid={`sidebar-flyout-trigger-${slug(item.title)}`}>{menuButton}</div>
-					</PopoverTrigger>
-					<PopoverContent
-						side="right"
-						align="start"
-						sideOffset={8}
-						className="w-52 p-1"
-						onMouseEnter={openFlyout}
-						onMouseLeave={closeFlyout}
-						data-testid={`sidebar-flyout-content-${slug(item.title)}`}
-					>
-						{sharesSubItemUrl ? (
-							<div className="text-muted-foreground block rounded-sm px-2 py-1.5 text-xs font-medium">{item.title}</div>
-						) : (
-							<Link
-								to={parentHref}
-								preload="intent"
-								onClick={() => setFlyoutOpen(false)}
-								className="text-muted-foreground hover:text-foreground block rounded-sm px-2 py-1.5 text-xs font-medium"
-							>
-								{item.title}
-							</Link>
-						)}
-						{item.subItems?.map((subItem, index) => (
-							<Fragment key={subItem.id}>
-								{groupHeadingKey(subItem, index) && (
-									<div
-										data-testid={`sidebar-flyout-group-${groupHeadingKey(subItem, index)}`}
-										className="text-muted-foreground/70 mt-1 border-t px-2 pt-2 pb-1 text-[11px] font-medium tracking-wide uppercase"
-									>
-										{groupHeading(groupHeadingKey(subItem, index)!)}
-									</div>
-								)}
-								{renderSubItem(subItem)}
-							</Fragment>
-						))}
-					</PopoverContent>
-				</Popover>
-			) : (
-				menuButton
-			)}
-			{hasSubItems && isExpanded && (
+			{menuButton}
+			{hasSubItems && isExpanded && !isSidebarCollapsed && (
 				<SidebarMenuSub className="border-sidebar-border mt-1 ml-4 space-y-0.5 border-l pl-2">
 					{item.subItems?.map((subItem: SidebarItem, index: number) => {
 						const baseHref = getSidebarItemHref(subItem);
 						const subItemHref = preserveTimeFilters(baseHref, subItem.url, pathname, search);
-						// For query param based subitems, check if tab matches
-						const isSubItemActive = subItem.queryParam ? pathname === subItem.url : isRouteMatch(subItem.url);
+						const isSubItemActive = activeIds.has(subItem.id);
 						const isSubItemHighlighted = highlightedUrl ? subItemHref.startsWith(highlightedUrl) : false;
 						const SubItemIcon = subItem.icon;
-						const subItemClassName = `h-7 cursor-pointer rounded-sm px-2 transition-all duration-200 ${
+						const subItemClassName = `cursor-pointer rounded-sm px-2 transition-all duration-200 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
+							isMobile ? "min-h-10" : "h-7"
+						} ${
 							isSubItemHighlighted
 								? "bg-sidebar-accent text-accent-foreground"
 								: isSubItemActive
@@ -447,9 +732,11 @@ const SidebarItemView = ({
 										: "hover:bg-sidebar-accent hover:text-accent-foreground text-slate-500 dark:text-zinc-400"
 						}`;
 						const subInner = (
-							<div className="flex w-full items-center gap-2">
-								{SubItemIcon && <SubItemIcon className={`h-3.5 w-3.5 ${isSubItemActive ? "text-primary" : "text-muted-foreground"}`} />}
-								<span className={`text-sm ${isSubItemActive ? "font-medium" : "font-normal"}`}>{subItem.title}</span>
+							<div className="flex w-full min-w-0 items-center gap-2">
+								{SubItemIcon && (
+									<SubItemIcon className={`h-3.5 w-3.5 shrink-0 ${isSubItemActive ? "text-primary" : "text-muted-foreground"}`} />
+								)}
+								<span className={`truncate text-sm ${isSubItemActive ? "font-medium" : "font-normal"}`}>{subItem.title}</span>
 								{subItem.tag && (
 									<Badge variant="secondary" className="text-muted-foreground ml-auto text-xs">
 										{subItem.tag}
@@ -457,14 +744,15 @@ const SidebarItemView = ({
 								)}
 							</div>
 						);
+						const subGroupHeading = groupHeadingFor(item.subItems!, index, groupHeading);
 						return (
 							<Fragment key={subItem.id}>
-								{groupHeadingKey(subItem, index) && (
+								{subGroupHeading && (
 									<li
-										data-testid={`sidebar-subitem-group-${groupHeadingKey(subItem, index)}`}
+										data-testid={`sidebar-subitem-group-${subGroupHeading.key}`}
 										className="text-muted-foreground/70 list-none pt-2 pb-1 pl-2 text-[11px] font-medium tracking-wide uppercase"
 									>
-										{groupHeading(groupHeadingKey(subItem, index)!)}
+										{subGroupHeading.label}
 									</li>
 								)}
 								<SidebarMenuSubItem>
@@ -488,6 +776,9 @@ const SidebarItemView = ({
 												data-nav-id={subItem.id}
 												data-nav-subitem="true"
 												data-testid={`sidebar-subitem-link-${slug(subItem.title)}`}
+												data-nav-active={isSubItemActive ? "true" : undefined}
+												aria-current={isSubItemActive ? "page" : undefined}
+												onClick={onNavigate}
 											>
 												{subInner}
 											</Link>
@@ -542,6 +833,147 @@ const compareVersions = (v1: string, v2: string): number => {
 	return 0;
 };
 
+const externalLinks = [
+	{
+		titleKey: "sidebar.documentation",
+		url: "https://pin-gou.github.io/celer-route/",
+		icon: Globe,
+		testId: "sidebar-help-documentation",
+	},
+	{
+		titleKey: "sidebar.githubRepo",
+		url: "https://github.com/pin-gou/celer-route",
+		icon: GithubLogoIcon,
+		testId: "sidebar-help-github",
+	},
+];
+
+function HelpAboutMenu({ isCollapsed, isMobile, version }: { isCollapsed: boolean; isMobile: boolean; version?: string }) {
+	const { t } = useTranslation("common");
+	const label = t("sidebar.helpAbout");
+	return (
+		<DropdownMenu>
+			<DropdownMenuTrigger asChild>
+				<button
+					type="button"
+					data-testid="sidebar-help-menu-trigger"
+					aria-label={label}
+					title={label}
+					className={iconButtonClass(isMobile)}
+				>
+					<CircleHelp className="h-4 w-4" />
+				</button>
+			</DropdownMenuTrigger>
+			<DropdownMenuContent
+				side={isCollapsed ? "right" : "top"}
+				align={isCollapsed ? "start" : "end"}
+				className="w-56"
+				data-testid="sidebar-help-menu"
+			>
+				<DropdownMenuLabel>{label}</DropdownMenuLabel>
+				{externalLinks.map((item) => {
+					const Icon = item.icon;
+					return (
+						<DropdownMenuItem key={item.testId} asChild>
+							<a href={item.url} target="_blank" rel="noopener noreferrer" data-testid={item.testId} className="flex items-center gap-2">
+								<Icon className="h-4 w-4" />
+								<span className="flex-1">{t(item.titleKey)}</span>
+								<ArrowUpRight className="text-muted-foreground h-3.5 w-3.5" />
+							</a>
+						</DropdownMenuItem>
+					);
+				})}
+				<DropdownMenuSeparator />
+				<div className="text-muted-foreground px-2 py-1.5 text-xs" data-testid="sidebar-about-version">
+					<div className="text-foreground font-medium">{t("app.name")}</div>
+					<div className="font-mono">
+						{t("sidebar.aboutVersion")} {version ?? ""}
+						{process.env.BUILD_TIME && (
+							<span className="ml-1">
+								·{" "}
+								{new Date(process.env.BUILD_TIME)
+									.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false })
+									.replace(":", "")}
+							</span>
+						)}
+					</div>
+				</div>
+			</DropdownMenuContent>
+		</DropdownMenu>
+	);
+}
+
+function AccountMenu({
+	personalItems,
+	isCollapsed,
+	isMobile,
+	pathname,
+	onNavigate,
+}: {
+	personalItems: SidebarItem[];
+	isCollapsed: boolean;
+	isMobile: boolean;
+	pathname: string;
+	onNavigate?: () => void;
+}) {
+	const { t } = useTranslation("common");
+	const label = t("sidebar.accountMenu");
+	return (
+		<DropdownMenu>
+			<DropdownMenuTrigger asChild>
+				<button
+					type="button"
+					data-testid="sidebar-account-menu-trigger"
+					aria-label={label}
+					title={label}
+					className={iconButtonClass(isMobile)}
+				>
+					<UserRound className="h-4 w-4" />
+				</button>
+			</DropdownMenuTrigger>
+			<DropdownMenuContent
+				side={isCollapsed ? "right" : "top"}
+				align={isCollapsed ? "start" : "end"}
+				className="w-52"
+				data-testid="sidebar-account-menu"
+			>
+				<DropdownMenuLabel>{label}</DropdownMenuLabel>
+				{personalItems.map((item) => {
+					const Icon = item.icon;
+					const active = isNavRouteActive(item.url, pathname);
+					const testId = item.id === "account-security" ? "sidebar-account-security-link" : `sidebar-personal-link-${item.id}`;
+					if (item.hasAccess === false) {
+						return (
+							<DropdownMenuItem key={item.id} disabled data-testid={testId}>
+								<Icon className="h-4 w-4" />
+								<span>{item.title}</span>
+							</DropdownMenuItem>
+						);
+					}
+					return (
+						<DropdownMenuItem key={item.id} asChild>
+							<Link
+								to={item.url}
+								preload="intent"
+								data-testid={testId}
+								data-nav-id={item.id}
+								data-nav-url={item.url}
+								data-nav-active={active ? "true" : undefined}
+								aria-current={active ? "page" : undefined}
+								className="flex items-center gap-2"
+								onClick={onNavigate}
+							>
+								<Icon className="h-4 w-4" />
+								<span>{item.title}</span>
+							</Link>
+						</DropdownMenuItem>
+					);
+				})}
+			</DropdownMenuContent>
+		</DropdownMenu>
+	);
+}
+
 export default function AppSidebar() {
 	const { t, i18n } = useTranslation("common");
 	const pathname = useLocation({ select: (l) => l.pathname });
@@ -550,9 +982,18 @@ export default function AppSidebar() {
 	// Wrapper that accepts arbitrary string URLs (TanStack Router's `to` is
 	// strictly typed, but our sidebar items come from a runtime config).
 	const navigate = useCallback((url: string) => tsNavigate({ to: url as string }), [tsNavigate]);
-	const { state: sidebarState, toggleSidebar, setOpen: setSidebarOpen } = useSidebar();
+	const { state: sidebarState, toggleSidebar, setOpen: setSidebarOpen, setOpenMobile, isMobile, openMobile } = useSidebar();
+	// The mobile Sheet is always a full, expanded navigation panel — a desktop
+	// icon-rail preference (`sidebar_state=false` cookie) must not leak into it.
+	const isCollapsed = sidebarState === "collapsed" && !isMobile;
 	const [mounted, setMounted] = useState(false);
-	const [expandedItems, setExpandedItems] = useState<Set<string>>(new Set());
+	const [expansion, setExpansion] = useState<SidebarExpansionState>(() => ({
+		expanded: new Set(),
+		manualExpanded: new Set(),
+		manualCollapsed: new Set(),
+		autoExpanded: new Set(),
+	}));
+	const [expansionRestored, setExpansionRestored] = useState(false);
 	const [areCardsEmpty, setAreCardsEmpty] = useState(false);
 	const [searchQuery, setSearchQuery] = useState("");
 	const [focusedIndex, setFocusedIndex] = useState(-1);
@@ -592,7 +1033,7 @@ export default function AppSidebar() {
 
 	// The navigation tree is shared with the global command palette so both
 	// surfaces describe the same pages, in the same words.
-	const { items, sections, accessibleSections } = useNavItems();
+	const { items, accessibleItems, sections, accessibleSections, personalItems = [] } = useNavItems();
 
 	const filteredSections: SidebarSection[] = useMemo(() => {
 		const query = normalizeSearchText(searchQuery);
@@ -642,6 +1083,11 @@ export default function AppSidebar() {
 	}, [accessibleSections, sections, searchQuery]);
 
 	const filteredItems: SidebarItem[] = useMemo(() => filteredSections.flatMap((section) => section.items), [filteredSections]);
+	const filteredParentIds = useMemo(
+		() => filteredItems.filter((item) => item.subItems && item.subItems.length > 0).map((item) => item.id),
+		[filteredItems],
+	);
+	const activeNavIds = useMemo(() => resolveActiveNavItemIds(filteredItems, pathname), [filteredItems, pathname]);
 
 	const { data: version } = useGetVersionQuery();
 	const { resolvedTheme } = useTheme();
@@ -659,114 +1105,78 @@ export default function AppSidebar() {
 	}, [latestRelease, version]);
 	const isAuthEnabled = coreConfig?.auth_config?.is_enabled || false;
 
+	// v3 expansion persistence: stable item ids only. Restore once (with
+	// legacy URL migration), then persist every manual/auto change.
 	useEffect(() => {
-		setMounted(true);
-	}, []);
-
-	// Expansion state is remembered across reloads, but only after the user has
-	// touched it — a fresh install still opens everything so the whole surface
-	// is discoverable on day one.
-	const EXPANDED_STORAGE_KEY = "bifrost.sidebar.expanded.v2";
-	const expandedRestoredRef = useRef(false);
-	useEffect(() => {
-		if (expandedRestoredRef.current || typeof window === "undefined") return;
-		expandedRestoredRef.current = true;
-		let stored: string | null = null;
+		if (expansionRestored || typeof window === "undefined") return;
+		let storage: Storage | null = null;
 		try {
-			stored = window.localStorage.getItem(EXPANDED_STORAGE_KEY);
+			storage = window.localStorage;
 		} catch {
-			stored = null;
+			storage = null;
 		}
-		// The first paint seeds every section (below) before this effect runs, so
-		// anything missing from `stored` was collapsed by the user — an empty
-		// array means "all collapsed", not "nothing saved yet".
-		if (stored !== null) {
-			try {
-				const parsed = JSON.parse(stored);
-				if (Array.isArray(parsed)) {
-					setExpandedItems(new Set(parsed.filter((value): value is string => typeof value === "string")));
-					return;
-				}
-			} catch {
-				// Fall through to "expand everything".
-			}
-		}
-		setExpandedItems(new Set(items.filter((item) => item.subItems?.length).map((item) => item.url)));
-	}, [items]);
+		const next = loadSidebarExpansion(accessibleItems, pathname, storage);
+		setExpansion(next);
+		setExpansionRestored(true);
+	}, [accessibleItems, expansionRestored, pathname]);
 
-	// Persist only after the restore above has run, so the first paint can't
-	// overwrite the stored preference with the default.
-	const expandedRestored = expandedRestoredRef.current;
 	useEffect(() => {
-		if (!expandedRestored || typeof window === "undefined") return;
+		if (!expansionRestored || typeof window === "undefined") return;
 		try {
-			window.localStorage.setItem(EXPANDED_STORAGE_KEY, JSON.stringify([...expandedItems]));
+			window.localStorage.setItem(SIDEBAR_EXPANDED_STORAGE_KEY, serializeExpansionState(expansion));
 		} catch {
 			// Storage can be unavailable (private mode / quota) — navigation still works.
 		}
-	}, [expandedItems, expandedRestored]);
+	}, [expansion, expansionRestored]);
 
-	// Auto-expand items when their subitems are active
-	useEffect(() => {
-		const newExpandedItems = new Set<string>();
-		items.forEach((item) => {
-			if (item.subItems?.some((subItem) => isNavRouteActive(subItem.url, pathname))) {
-				newExpandedItems.add(item.url);
-			}
-		});
-		if (newExpandedItems.size > 0) {
-			setExpandedItems((prev) => new Set([...prev, ...newExpandedItems]));
-		}
-	}, [pathname, items]);
-
-	// Auto-expand parents when search matches their subItems
-	useEffect(() => {
+	const activeParents = useMemo(() => activeParentIds(accessibleItems, pathname), [accessibleItems, pathname]);
+	const searchParents = useMemo(() => {
 		const query = normalizeSearchText(searchQuery);
-		if (!query) return;
-		const toExpand = new Set<string>();
-		items.forEach((item) => {
-			if (!item.subItems?.length) return;
-			if (sidebarItemMatches(item, query)) return;
-			const hasMatchingChild = item.subItems.some((sub) => sidebarItemMatches(sub, query));
-			if (hasMatchingChild) {
-				toExpand.add(item.url);
-			}
-		});
-		if (toExpand.size > 0) {
-			setExpandedItems((prev) => {
-				const hasAll = [...toExpand].every((t) => prev.has(t));
-				if (hasAll) return prev;
-				return new Set([...prev, ...toExpand]);
-			});
-		}
-	}, [searchQuery, items]);
+		return query ? searchMatchingParentIds(accessibleItems, query) : new Set<string>();
+	}, [accessibleItems, searchQuery]);
+	const desiredAutoParents = useMemo(() => new Set([...activeParents, ...searchParents]), [activeParents, searchParents]);
 
-	// Bulk expand/collapse — the answer to "everything is open and I only care
-	// about one section".
+	// Auto-expand the active path (or child matches while searching) and
+	// collapse auto-expanded parents that are no longer relevant. User toggles
+	// live in separate manual sets and are never discarded by this pass.
+	useEffect(() => {
+		if (!expansionRestored) return;
+		setExpansion((prev) => {
+			const next = reconcileAutoExpansion(prev, desiredAutoParents);
+			return expansionStatesEqual(prev, next) ? prev : next;
+		});
+	}, [desiredAutoParents, expansionRestored]);
+
+	// Opening the mobile Sheet must show the current route: force its parent
+	// chain open (even if the user collapsed it earlier) and scroll it nearby.
+	useEffect(() => {
+		if (!isMobile || !openMobile || !expansionRestored) return;
+		setExpansion((prev) => {
+			const next = forceExpandParentsState(prev, activeParents);
+			return expansionStatesEqual(prev, next) ? prev : next;
+		});
+		const timer = window.setTimeout(() => {
+			const sheet = document.querySelector('[data-sidebar="sidebar"][data-mobile="true"]');
+			const activeEl = sheet?.querySelector('[data-nav-active="true"]') as HTMLElement | null;
+			activeEl?.scrollIntoView?.({ block: "center" });
+		}, 80);
+		return () => window.clearTimeout(timer);
+	}, [activeParents, expansionRestored, isMobile, openMobile]);
+
 	const allSectionsExpanded = useMemo(
-		() =>
-			filteredSections
-				.flatMap((section) => section.items)
-				.filter((item) => item.subItems?.length)
-				.every((item) => expandedItems.has(item.url)),
-		[filteredSections, expandedItems],
+		() => filteredParentIds.length > 0 && filteredParentIds.every((id) => expansion.expanded.has(id)),
+		[filteredParentIds, expansion],
 	);
 	const toggleAllSections = useCallback(() => {
-		const sectionKeys = filteredSections
-			.flatMap((section) => section.items)
-			.filter((item) => item.subItems?.length)
-			.map((item) => item.url);
-		setExpandedItems((prev) => {
-			const allOpen = sectionKeys.every((key) => prev.has(key));
-			const next = new Set(prev);
-			sectionKeys.forEach((key) => (allOpen ? next.delete(key) : next.add(key)));
-			return next;
+		setExpansion((prev) => {
+			const allOpen = filteredParentIds.length > 0 && filteredParentIds.every((id) => prev.expanded.has(id));
+			return setParentsExpandedState(prev, filteredParentIds, !allOpen);
 		});
-	}, [filteredSections]);
+	}, [filteredParentIds]);
 
-	// ⌘K / Ctrl+K opens the global command palette (owned by the palette
-	// component itself, so the shortcut also works on pages that render
-	// without the sidebar). The box below still filters the navigation tree.
+	const toggleItem = useCallback((id: string) => {
+		setExpansion((prev) => toggleExpandedState(prev, id));
+	}, []);
 
 	// Flat list of navigable items for keyboard navigation
 	const navigableItems = useMemo(() => {
@@ -784,7 +1194,7 @@ export default function AppSidebar() {
 			const hasSubItems = item.subItems && item.subItems.length > 0;
 			if (hasSubItems) {
 				// When search is active or parent is expanded, include visible subItems
-				if (searchQuery.trim() || expandedItems.has(item.url)) {
+				if (searchQuery.trim() || expansion.expanded.has(item.id)) {
 					for (const sub of item.subItems!) {
 						if (sub.hasAccess === false) continue;
 						result.push({
@@ -802,7 +1212,7 @@ export default function AppSidebar() {
 			}
 		}
 		return result;
-	}, [filteredItems, expandedItems, searchQuery]);
+	}, [filteredItems, expansion, searchQuery]);
 
 	const handleSearchKeyDown = useCallback(
 		(e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -812,6 +1222,12 @@ export default function AppSidebar() {
 			} else if (e.key === "ArrowUp") {
 				e.preventDefault();
 				setFocusedIndex((prev) => Math.max(prev - 1, 0));
+			} else if (e.key === "Home") {
+				e.preventDefault();
+				setFocusedIndex(navigableItems.length > 0 ? 0 : -1);
+			} else if (e.key === "End") {
+				e.preventDefault();
+				setFocusedIndex(navigableItems.length - 1);
 			} else if (e.key === "Enter") {
 				e.preventDefault();
 				const target = navigableItems[focusedIndex];
@@ -843,22 +1259,6 @@ export default function AppSidebar() {
 		const el = document.querySelector(`[data-nav-url="${url}"]`);
 		el?.scrollIntoView({ block: "nearest" });
 	}, [focusedIndex, navigableItems]);
-
-	// Keyed by URL, not by translated title: switching language must not
-	// collapse every section (the titles change, the URLs do not).
-	const toggleItem = (key: string) => {
-		setExpandedItems((prev) => {
-			const next = new Set(prev);
-			if (next.has(key)) {
-				next.delete(key);
-			} else {
-				next.add(key);
-			}
-			return next;
-		});
-	};
-
-	const isActiveRoute = (url: string) => isNavRouteActive(url, pathname);
 
 	// Always render the light theme version for SSR to avoid hydration mismatch.
 	// On a custom branding deployment useBranding returns the customer's assets
@@ -932,7 +1332,7 @@ export default function AppSidebar() {
 						rel="noopener noreferrer"
 						className="block cursor-pointer overflow-hidden rounded-md"
 					>
-						<img src={newReleaseImage} alt="celer-route" className="w-full" />
+						<img src={newReleaseImage} alt="celer-route" className="max-h-24 w-full object-contain" />
 					</a>
 				),
 				dismissible: true,
@@ -996,12 +1396,19 @@ export default function AppSidebar() {
 		}
 	};
 
+	const closeMobileNav = useCallback(() => {
+		if (isMobile) setOpenMobile(false);
+	}, [isMobile, setOpenMobile]);
+
 	return (
 		<Sidebar collapsible="icon" className="border-none bg-transparent">
 			<SidebarHeader className="mt-1 ml-2 flex justify-between px-0 group-data-[collapsible=icon]:ml-0 group-data-[collapsible=icon]:h-auto">
 				{/* Expanded state: horizontal layout */}
 				<div className="flex h-10 w-full items-center justify-between px-1.5 group-data-[collapsible=icon]:hidden">
-					<Link to="/workspace/logs" className="group flex items-center gap-2 pl-2">
+					<Link
+						to="/workspace/logs"
+						className="group focus-visible:ring-ring flex items-center gap-2 rounded-sm pl-2 focus-visible:ring-2 focus-visible:outline-none"
+					>
 						{/* max-w caps an unusually wide uploaded logo so it cannot push the
 						    collapse button out of the header; object-contain preserves its
 						    aspect ratio within that box. */}
@@ -1011,19 +1418,26 @@ export default function AppSidebar() {
 						onClick={toggleSidebar}
 						type="button"
 						data-testid="sidebar-collapse-btn"
-						className="text-muted-foreground hover:text-foreground hover:bg-sidebar-accent flex h-7 w-7 items-center justify-center rounded-md transition-colors"
+						className={`text-muted-foreground hover:text-foreground hover:bg-sidebar-accent focus-visible:ring-ring flex items-center justify-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-none ${
+							isMobile ? "h-10 w-10" : "h-8 w-8"
+						}`}
 						aria-label={t("sidebar.collapse")}
+						title={t("sidebar.collapse")}
 					>
 						<PanelLeftClose className="h-4 w-4" />
 					</button>
 				</div>
 				{/* Collapsed state: vertical layout */}
-				<div
+				<button
+					type="button"
 					className="hidden w-full cursor-pointer flex-col items-center gap-2 py-2 group-data-[collapsible=icon]:flex"
 					onClick={toggleSidebar}
+					aria-label={t("sidebar.expand")}
+					title={t("sidebar.expand")}
+					data-testid="sidebar-logo-expand-btn"
 				>
 					<img className="h-[22px] w-auto object-contain" src={iconSrc} alt={logoAlt} width={22} height={22} style={{ width: 18 }} />
-				</div>
+				</button>
 			</SidebarHeader>
 			{envLabel && (
 				<div className="mx-2 -mt-1 mb-2">
@@ -1043,11 +1457,12 @@ export default function AppSidebar() {
 				</div>
 			)}
 			<div className="mx-2 pb-1 group-data-[collapsible=icon]:hidden">
-				<div className="relative">
-					<Search className="text-muted-foreground absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2" />
+				<div className="relative" role="search">
+					<Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2" />
 					<input
 						ref={searchInputRef}
 						type="text"
+						data-testid="sidebar-search"
 						aria-label={t("sidebar.searchNav")}
 						placeholder={t("sidebar.searchPlaceholder")}
 						value={searchQuery}
@@ -1056,15 +1471,35 @@ export default function AppSidebar() {
 							setFocusedIndex(-1);
 						}}
 						onKeyDown={handleSearchKeyDown}
-						className="border-input text-foreground placeholder:text-shadow-muted-foreground focus:ring-ring h-8 w-full rounded-sm border bg-transparent pr-14 pl-8 text-sm outline-none focus:bg-transparent"
+						className={`border-input text-foreground placeholder:text-shadow-muted-foreground focus:ring-ring w-full rounded-sm border bg-transparent pr-14 pl-8 text-sm outline-none focus:bg-transparent focus-visible:ring-2 ${
+							isMobile ? "h-10" : "h-8"
+						}`}
 					/>
+					{searchQuery && (
+						<button
+							type="button"
+							onClick={() => {
+								setSearchQuery("");
+								setFocusedIndex(-1);
+								searchInputRef.current?.focus();
+							}}
+							data-testid="sidebar-search-clear"
+							aria-label={t("sidebar.clearSearch")}
+							title={t("sidebar.clearSearch")}
+							className={`text-muted-foreground hover:text-foreground absolute top-1/2 flex -translate-y-1/2 items-center justify-center rounded-sm text-xs focus-visible:ring-2 focus-visible:outline-none ${
+								isMobile ? "right-12 h-8 w-8" : "right-11 h-6 w-6"
+							}`}
+						>
+							×
+						</button>
+					)}
 					<button
 						type="button"
 						onClick={openCommandPalette}
 						data-testid="sidebar-open-command-palette"
 						aria-label={t("commandPalette.open")}
 						title={t("commandPalette.open")}
-						className="text-muted-foreground hover:text-foreground pointer-events-auto absolute top-1/2 right-2 flex -translate-y-1/2 gap-0.5 text-[10px]"
+						className="text-muted-foreground hover:text-foreground pointer-events-auto absolute top-1/2 right-2 flex -translate-y-1/2 gap-0.5 rounded-sm text-[10px] focus-visible:ring-2 focus-visible:outline-none"
 					>
 						<span className="border-border bg-muted rounded-sm px-1 font-mono shadow-sm">⌘</span>
 						<span className="border-border bg-muted rounded-sm px-1 font-mono shadow-sm">K</span>
@@ -1074,58 +1509,69 @@ export default function AppSidebar() {
 			<SidebarContent className="min-h-0 overflow-hidden pb-4">
 				<SidebarGroup className="custom-scrollbar min-h-0 flex-1 overflow-y-auto">
 					<SidebarGroupContent>
-						{filteredItems.some((item) => item.subItems?.length) && (
+						{filteredParentIds.length > 0 && !isCollapsed && (
 							<div className="mb-1 flex justify-end">
 								<button
 									type="button"
 									onClick={toggleAllSections}
 									data-testid="sidebar-toggle-all-sections"
-									className="text-muted-foreground hover:text-foreground flex items-center gap-1 rounded-sm px-2 py-1 text-[11px] transition-colors"
+									className="text-muted-foreground hover:text-foreground flex items-center gap-1 rounded-sm px-2 py-1 text-[11px] transition-colors focus-visible:ring-2 focus-visible:outline-none"
 								>
 									{allSectionsExpanded ? <ChevronsDownUp className="h-3 w-3" /> : <ChevronsUpDown className="h-3 w-3" />}
 									{allSectionsExpanded ? t("sidebar.collapseAll") : t("sidebar.expandAll")}
 								</button>
 							</div>
 						)}
-						<SidebarMenu className="space-y-0.5">
-							{filteredSections.map((section) => {
-								const highlightedUrl = focusedIndex >= 0 ? navigableItems[focusedIndex]?.url : undefined;
-								return (
-									<SidebarMenuItem key={section.id} className="list-none p-0">
-										<div
-											data-testid={`sidebar-section-${section.id}`}
-											data-nav-id={section.id}
-											data-nav-section-id={section.id}
-											className="text-muted-foreground/70 px-2 pt-2 pb-1 text-[11px] font-medium tracking-wide uppercase group-data-[collapsible=icon]:hidden"
-										>
-											{section.title}
-										</div>
-										<SidebarMenu className="space-y-0.5">
-											{section.items.map((item) => {
-												const isActive = isActiveRoute(item.url);
-												return (
-													<SidebarItemView
-														key={item.id}
-														item={item}
-														isActive={isActive}
-														isExternal={item.isExternal ?? false}
-														isWebSocketConnected={isWebSocketConnected}
-														isExpanded={expandedItems.has(item.url)}
-														onToggle={() => toggleItem(item.url)}
-														pathname={pathname}
-														search={search}
-														isSidebarCollapsed={sidebarState === "collapsed"}
-														expandSidebar={() => setSidebarOpen(true)}
-														highlightedUrl={highlightedUrl}
-														onToggleParent={toggleItem}
-													/>
-												);
-											})}
-										</SidebarMenu>
-									</SidebarMenuItem>
-								);
-							})}
-						</SidebarMenu>
+						<nav aria-label={t("sidebar.navigation")}>
+							<SidebarMenu className="space-y-0.5">
+								{filteredSections.map((section, sectionIndex) => {
+									const highlightedUrl = focusedIndex >= 0 ? navigableItems[focusedIndex]?.url : undefined;
+									return (
+										<Fragment key={section.id}>
+											{sectionIndex > 0 && (
+												<li
+													role="separator"
+													aria-hidden="true"
+													className="bg-sidebar-border my-1 hidden h-px list-none group-data-[collapsible=icon]:block"
+												/>
+											)}
+											<SidebarMenuItem key={section.id} className="list-none p-0">
+												<h2
+													data-testid={`sidebar-section-${section.id}`}
+													data-nav-id={section.id}
+													data-nav-section-id={section.id}
+													className="text-muted-foreground/70 m-0 px-2 pt-2 pb-1 text-[11px] font-medium tracking-wide uppercase group-data-[collapsible=icon]:hidden"
+												>
+													{section.title}
+												</h2>
+												<SidebarMenu className="space-y-0.5">
+													{section.items.map((item) => (
+														<SidebarItemView
+															key={item.id}
+															item={item}
+															section={section}
+															activeIds={activeNavIds}
+															isExternal={item.isExternal ?? false}
+															isWebSocketConnected={isWebSocketConnected}
+															isExpanded={expansion.expanded.has(item.id)}
+															onToggle={() => toggleItem(item.id)}
+															pathname={pathname}
+															search={search}
+															isSidebarCollapsed={isCollapsed}
+															isMobile={isMobile}
+															expandSidebar={() => setSidebarOpen(true)}
+															highlightedUrl={highlightedUrl}
+															onToggleParent={toggleItem}
+															onNavigate={closeMobileNav}
+														/>
+													))}
+												</SidebarMenu>
+											</SidebarMenuItem>
+										</Fragment>
+									);
+								})}
+							</SidebarMenu>
+						</nav>
 						{searchQuery.trim() && filteredSections.length === 0 && (
 							<div
 								className="text-muted-foreground flex flex-col items-center gap-1 px-3 py-6 text-center"
@@ -1138,67 +1584,54 @@ export default function AppSidebar() {
 						)}
 					</SidebarGroupContent>
 				</SidebarGroup>
-				<div className="flex flex-col gap-4 px-3 group-data-[collapsible=icon]:px-1">
-					<div className="mx-1 group-data-[collapsible=icon]:hidden">
-						<PromoCardStack cards={promoCards} onCardsEmpty={handleCardsEmpty} onDismiss={handlePromoDismiss} />
-					</div>
-					<div className="flex flex-row">
-						<div className="mx-auto flex flex-row gap-4 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:gap-2">
-							{sidebarState !== "collapsed" &&
-								externalLinks.map((item, index) => (
-									<a
-										key={index}
-										href={item.url}
-										target="_blank"
-										rel="noopener noreferrer"
-										className="group flex w-full items-center justify-between"
-										title={t(item.title)}
-									>
-										<div className="flex items-center space-x-3">
-											<item.icon className="hover:text-primary text-muted-foreground h-5 w-5" size={22} weight="regular" />
-										</div>
-									</a>
-								))}
-							<NotificationBell audience="admin" testIdPrefix="admin-notification" />
-							<ThemeToggle />
-							<LanguageSwitcher />
-							{isAuthEnabled ? (
-								<div>
-									<button
-										className="hover:text-primary text-muted-foreground flex cursor-pointer items-center space-x-3 p-0.5"
-										onClick={handleLogout}
-										type="button"
-										aria-label={t("sidebar.logout")}
-									>
-										<LogOut className="hover:text-primary text-muted-foreground h-4 w-4" size={20} strokeWidth={2} />
-									</button>
-								</div>
-							) : null}
-							<div className="hidden w-full cursor-pointer flex-col items-center group-data-[collapsible=icon]:flex">
-								<button
-									onClick={toggleSidebar}
-									type="button"
-									data-testid="sidebar-expand-btn"
-									className="text-muted-foreground hover:text-foreground hover:bg-sidebar-accent flex cursor-pointer items-center justify-center rounded-md transition-colors"
-									aria-label={t("sidebar.expand")}
-								>
-									<PanelLeftOpen className="h-4 w-4" />
-								</button>
-							</div>
+				<div className="mt-auto flex flex-col gap-3 px-2 pb-1 group-data-[collapsible=icon]:px-1">
+					{!isCollapsed && promoCards.length > 0 && !areCardsEmpty && (
+						<div className="mx-1">
+							<PromoCardStack cards={promoCards} onCardsEmpty={handleCardsEmpty} onDismiss={handlePromoDismiss} />
 						</div>
-					</div>
-					<div className="mx-auto flex flex-col items-center gap-1 group-data-[collapsible=icon]:hidden">
-						<div className="font-mono text-xs">
-							{version ?? ""}
-							{process.env.BUILD_TIME && (
-								<span className="text-muted-foreground ml-1">
-									·{" "}
-									{new Date(process.env.BUILD_TIME)
-										.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false })
-										.replace(":", "")}
-								</span>
-							)}
-						</div>
+					)}
+					<div className={`flex items-center gap-1 ${isCollapsed ? "flex-col" : isMobile ? "flex-wrap justify-center" : "justify-center"}`}>
+						<NotificationBell
+							audience="admin"
+							testIdPrefix="admin-notification"
+							className={isMobile ? "h-10 w-10" : ""}
+							contentSide={isCollapsed ? "right" : "top"}
+							contentAlign="start"
+						/>
+						<ThemeToggle className={isMobile ? "h-10 w-10" : ""} menuSide={isCollapsed ? "right" : "top"} menuAlign="start" />
+						<LanguageSwitcher className={isMobile ? "h-10 w-10" : ""} menuSide={isCollapsed ? "right" : "top"} menuAlign="start" />
+						<HelpAboutMenu isCollapsed={isCollapsed} isMobile={isMobile} version={version} />
+						<AccountMenu
+							personalItems={personalItems}
+							isCollapsed={isCollapsed}
+							isMobile={isMobile}
+							pathname={pathname}
+							onNavigate={closeMobileNav}
+						/>
+						{isAuthEnabled ? (
+							<button
+								className={iconButtonClass(isMobile)}
+								onClick={handleLogout}
+								type="button"
+								data-testid="sidebar-logout-btn"
+								aria-label={t("sidebar.logout")}
+								title={t("sidebar.logout")}
+							>
+								<LogOut className="h-4 w-4" strokeWidth={2} />
+							</button>
+						) : null}
+						{isCollapsed && (
+							<button
+								onClick={toggleSidebar}
+								type="button"
+								data-testid="sidebar-expand-btn"
+								className={iconButtonClass(isMobile)}
+								aria-label={t("sidebar.expand")}
+								title={t("sidebar.expand")}
+							>
+								<PanelLeftOpen className="h-4 w-4" />
+							</button>
+						)}
 					</div>
 				</div>
 			</SidebarContent>
