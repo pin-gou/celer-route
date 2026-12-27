@@ -88,7 +88,8 @@
 			"observability": "可观测性与告警",
 			"extensions": "扩展",
 			"organization": "组织与访问",
-			"system": "系统设置"
+			"system": "系统设置",
+			"personal": "个人"
 		},
 		"descriptions": {
 			"overview": "首页总览与快速上手",
@@ -576,7 +577,11 @@
 			"runtime": "运行时",
 			"client": "客户端"
 		},
-		"permissionRequired": "你没有访问此页面的权限"
+		"permissionRequired": "你没有访问此页面的权限",
+		"noAccess": "无权限",
+		"pinnedGroup": "快捷访问",
+		"pin": "固定到快捷访问",
+		"unpin": "取消固定"
 	},
 	"table": {
 		"toggleColumns": "切换列",
@@ -665,9 +670,12 @@
 		"open": "打开命令面板",
 		"placeholder": "搜索页面、模型提供商、密钥、请求…",
 		"empty": "没有匹配的页面、模型提供商或请求",
-		"hint": "你没有权限访问的项目不会出现在这里。",
+		"hint": "匹配到但无权限的页面会锁定显示，无法打开。",
+		"noAccess": "无权限",
 		"groups": {
 			"navigation": "导航",
+			"pinned": "已固定",
+			"recent": "最近访问",
 			"providers": "模型提供商",
 			"keys": "API 密钥",
 			"virtualKeys": "虚拟密钥",

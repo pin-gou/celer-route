@@ -88,7 +88,8 @@
 			"observability": "Observability & Alerting",
 			"extensions": "Extensions",
 			"organization": "Organization & Access",
-			"system": "System Settings"
+			"system": "System Settings",
+			"personal": "Personal"
 		},
 		"descriptions": {
 			"overview": "Home overview and quick setup",
@@ -576,7 +577,11 @@
 			"runtime": "Runtime",
 			"client": "Client"
 		},
-		"permissionRequired": "You need permission to view this page"
+		"permissionRequired": "You need permission to view this page",
+		"noAccess": "No access",
+		"pinnedGroup": "Quick access",
+		"pin": "Pin to quick access",
+		"unpin": "Unpin from quick access"
 	},
 	"table": {
 		"toggleColumns": "Toggle Columns",
@@ -665,9 +670,12 @@
 		"open": "Open the command palette",
 		"placeholder": "Search pages, providers, keys, requests…",
 		"empty": "No matching pages, providers or requests",
-		"hint": "Items you don't have access to are not listed.",
+		"hint": "Matching pages without access are shown locked and cannot be opened.",
+		"noAccess": "No access",
 		"groups": {
 			"navigation": "Navigation",
+			"pinned": "Pinned",
+			"recent": "Recent",
 			"providers": "Providers",
 			"keys": "API Keys",
 			"virtualKeys": "Virtual Keys",

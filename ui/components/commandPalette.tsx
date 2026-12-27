@@ -1,11 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "@tanstack/react-router";
+import { Lock, Pin, PinOff } from "lucide-react";
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { useNavLocalPrefs } from "@/hooks/useNavLocalPrefs";
 import { useNavItems } from "@/hooks/useNavItems";
 import { COMMAND_PALETTE_OPEN_EVENT } from "@/lib/navigation/commandPalette";
-import { matchesText, normalizeSearchText, sidebarItemMatches } from "@/lib/navigation/search";
-import { getSidebarItemHref, type SidebarItem } from "@/lib/navigation/types";
+import { MAX_PINNED_NAV_ITEMS, MAX_RECENT_NAV_ITEMS } from "@/lib/navigation/localNavPrefs";
+import { PERSONAL_NAV_SECTION_DEF } from "@/lib/navigation/registry";
+import {
+	buildNavSearchEntries,
+	groupNavSearchEntries,
+	matchesText,
+	normalizeSearchText,
+	searchNavEntries,
+	type NavSearchEntry,
+} from "@/lib/navigation/search";
 import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
 import { useGetAllKeysQuery, useGetLogsQuery, useGetPluginsQuery, useGetProvidersQuery, useGetVirtualKeysQuery } from "@/lib/store";
 import { useGetRoutingRulesQuery } from "@/lib/store/apis/routingRulesApi";
@@ -20,37 +30,86 @@ type PaletteEntry = {
 	onSelect: () => void;
 };
 
-type NavEntry = PaletteEntry & {
-	/** The tree entry this row was built from — matching uses the same
-	 *  fields (title, description, aliases) the sidebar matches on. */
-	item: SidebarItem;
-};
-
 /** Keep test ids free of characters that are awkward in selectors. */
 const testIdSafe = (value: string) => value.replace(/[^a-zA-Z0-9]+/g, "-");
+
+type NavQuickGroupKey = "pinned" | "recent";
+
+function PalettePinButton({
+	itemId,
+	isPinned,
+	onToggle,
+	testId,
+	label,
+}: {
+	itemId: string;
+	isPinned: boolean;
+	onToggle: (itemId: string) => void;
+	testId: string;
+	label: string;
+}) {
+	const Icon = isPinned ? PinOff : Pin;
+	const toggle = (event: { preventDefault: () => void; stopPropagation: () => void }) => {
+		event.preventDefault();
+		event.stopPropagation();
+		onToggle(itemId);
+	};
+	return (
+		<button
+			type="button"
+			data-testid={testId}
+			data-pin-id={itemId}
+			aria-label={label}
+			title={label}
+			aria-pressed={isPinned}
+			onPointerDown={(event) => {
+				event.preventDefault();
+				event.stopPropagation();
+			}}
+			onMouseDown={(event) => {
+				event.preventDefault();
+				event.stopPropagation();
+			}}
+			onClick={(event) => toggle(event)}
+			onKeyDown={(event) => {
+				event.stopPropagation();
+				if (event.key === "Enter" || event.key === " ") {
+					event.preventDefault();
+					onToggle(itemId);
+				}
+			}}
+			className="text-muted-foreground hover:text-foreground focus-visible:ring-ring flex h-6 w-6 shrink-0 items-center justify-center rounded-sm focus-visible:ring-2 focus-visible:outline-none"
+		>
+			<Icon className="h-3.5 w-3.5" />
+		</button>
+	);
+}
 
 /**
  * Global command palette (⌘K / Ctrl+K).
  *
- * "Find" no longer lives only in the navigation tree: the palette searches
- * pages *and* the objects an operator actually looks for — providers, keys,
- * virtual keys, routing rules, plugins and recent requests — and jumps
- * straight to them.
+ * "Find" searches pages *and* the objects an operator actually looks for —
+ * providers, keys, virtual keys, routing rules, plugins and recent requests —
+ * and jumps straight to them.
  *
- * Everything is filtered client-side with the same matcher the sidebar uses
- * (see `@/lib/navigation/search`), so "价格" finds the model settings page in
- * both surfaces.
+ * Navigation rows are derived from the shared registry/search module used by
+ * the sidebar, grouped by registry section, and support pinned/recent quick
+ * groups (local-only, never persisted with query/hash/tokens). Matching rows
+ * the principal cannot open are shown locked after accessible rows; clicks do
+ * nothing and the row is disabled.
  */
 export default function CommandPalette() {
 	const { t } = useTranslation("common");
 	const [open, setOpen] = useState(false);
 	const [query, setQuery] = useState("");
 	const navigate = useNavigate();
-	const { accessibleSections } = useNavItems();
+	const nav = useNavItems();
+	const sections = nav.sections ?? nav.accessibleSections ?? [];
+	const personalItems = nav.personalItems ?? [];
+	const personalSection = nav.personalSection;
+	const { prefs, isPinned, togglePinned } = useNavLocalPrefs();
 
 	// ── Permissions ────────────────────────────────────────────────────────
-	// Entries the user may not open are not listed at all: a palette that
-	// offers a page and then refuses it is worse than one that stays quiet.
 	const hasProviderAccess = useRbac(RbacResource.ModelProvider, RbacOperation.View);
 	const hasKeyAccess = useRbac(RbacResource.APIKeys, RbacOperation.View);
 	const hasVirtualKeyAccess = useRbac(RbacResource.VirtualKeys, RbacOperation.View);
@@ -85,8 +144,8 @@ export default function CommandPalette() {
 		return () => window.removeEventListener("keydown", handleKeyDown);
 	}, []);
 
-	// The sidebar's "⌘K" affordance asks for the palette over an event, since
-	// it lives in a different component.
+	// The sidebar's shortcut affordance asks for the palette over an event,
+	// since it lives in a different component.
 	useEffect(() => {
 		const handleOpen = () => setOpen(true);
 		window.addEventListener(COMMAND_PALETTE_OPEN_EVENT, handleOpen);
@@ -99,57 +158,61 @@ export default function CommandPalette() {
 	}, [open]);
 
 	const normalizedQuery = normalizeSearchText(query);
+	const hasQuery = normalizedQuery.length > 0;
 
-	// ── Navigation entries ─────────────────────────────────────────────────
-	const navEntries = useMemo<NavEntry[]>(() => {
-		const entries: NavEntry[] = [];
-		// Parent rows whose own URL is only a redirect into one of their children
-		// are not added as a separate palette entry (the child is the destination).
-		const redirectOnlyParentUrls = new Set(["/workspace/config"]);
-		const push = (item: SidebarItem, href: string, kind: "section" | "page") => {
-			entries.push({
-				// Stable registry id + kind (not the translated title or URL):
-				// a parent landing and a child can legitimately share a URL.
-				id: `nav-${kind}:${item.id}`,
-				label: item.title,
-				item,
-				onSelect: () => {
-					if (item.isExternal) {
-						window.open(item.url, "_blank", "noopener,noreferrer");
-					} else {
-						navigate({ to: href as string });
-					}
-				},
-			});
-		};
+	// ── Navigation catalog ─────────────────────────────────────────────────
+	const catalogEntries = useMemo(
+		() =>
+			buildNavSearchEntries({
+				sections,
+				personalItems,
+				personalSection,
+				personalTitle: t("nav.sections.personal"),
+				personalAliases: PERSONAL_NAV_SECTION_DEF.aliases,
+			}),
+		[sections, personalItems, personalSection, t],
+	);
 
-		for (const section of accessibleSections) {
-			for (const item of section.items) {
-				if (item.hasAccess === false) continue;
-				const subItems = (item.subItems ?? []).filter((sub) => sub.hasAccess !== false);
-				if (subItems.length > 0) {
-					const href = getSidebarItemHref(item);
-					const childHrefs = new Set(subItems.map((sub) => getSidebarItemHref(sub)));
-					// Add the parent landing only when it is its own page and not
-					// the same destination as one of its children (no duplicates).
-					if (!redirectOnlyParentUrls.has(item.url) && !childHrefs.has(href)) {
-						push(item, href, "section");
-					}
-					for (const sub of subItems) {
-						push(sub, getSidebarItemHref(sub), "page");
-					}
-					continue;
-				}
-				push(item, getSidebarItemHref(item), "page");
-			}
+	const authorizedEntryById = useMemo(() => {
+		const map = new Map<string, NavSearchEntry>();
+		for (const entry of catalogEntries) {
+			if (!entry.locked && !map.has(entry.itemId)) map.set(entry.itemId, entry);
 		}
-		return entries;
-	}, [accessibleSections, navigate]);
+		return map;
+	}, [catalogEntries]);
 
-	const filteredNavEntries = useMemo(() => {
-		if (!normalizedQuery) return navEntries;
-		return navEntries.filter((entry) => sidebarItemMatches(entry.item, normalizedQuery));
-	}, [navEntries, normalizedQuery]);
+	const navResults = useMemo(() => searchNavEntries(catalogEntries, query), [catalogEntries, query]);
+	const navGroups = useMemo(() => groupNavSearchEntries(navResults), [navResults]);
+
+	const pinnedEntries = useMemo(() => {
+		if (hasQuery) return [];
+		const result: NavSearchEntry[] = [];
+		const seen = new Set<string>();
+		for (const id of prefs.pinned) {
+			if (seen.has(id)) continue;
+			const entry = authorizedEntryById.get(id);
+			if (!entry) continue;
+			seen.add(id);
+			result.push(entry);
+			if (result.length >= MAX_PINNED_NAV_ITEMS) break;
+		}
+		return result;
+	}, [hasQuery, prefs.pinned, authorizedEntryById]);
+
+	const recentEntries = useMemo(() => {
+		if (hasQuery) return [];
+		const result: NavSearchEntry[] = [];
+		const seen = new Set<string>();
+		for (const item of prefs.recent) {
+			if (seen.has(item.id)) continue;
+			const entry = authorizedEntryById.get(item.id);
+			if (!entry) continue;
+			seen.add(item.id);
+			result.push(entry);
+			if (result.length >= MAX_RECENT_NAV_ITEMS) break;
+		}
+		return result;
+	}, [hasQuery, prefs.recent, authorizedEntryById]);
 
 	// ── Entity entries ────────────────────────────────────────────────────
 	const providerEntries = useMemo<PaletteEntry[]>(() => {
@@ -218,8 +281,7 @@ export default function CommandPalette() {
 	const filteredPlugins = filterByQuery(pluginEntries, normalizedQuery, (entry) => [entry.label, entry.hint]);
 	const filteredLogs = filterByQuery(logEntries, normalizedQuery, (entry) => [entry.label, entry.hint, entry.id.replace(/^log:/, "")]);
 
-	const groups = [
-		{ key: "navigation", heading: t("commandPalette.groups.navigation"), entries: filteredNavEntries },
+	const entityGroups = [
 		{ key: "providers", heading: t("commandPalette.groups.providers"), entries: filteredProviders },
 		{ key: "keys", heading: t("commandPalette.groups.keys"), entries: filteredKeys },
 		{ key: "virtualKeys", heading: t("commandPalette.groups.virtualKeys"), entries: filteredVirtualKeys },
@@ -232,6 +294,75 @@ export default function CommandPalette() {
 		entry.onSelect();
 		setOpen(false);
 	};
+
+	const handleSelectNav = (entry: NavSearchEntry) => {
+		if (entry.locked) return;
+		if (entry.item.isExternal) {
+			window.open(entry.item.url, "_blank", "noopener,noreferrer");
+		} else {
+			navigate({ to: entry.href as string });
+		}
+		setOpen(false);
+	};
+
+	const pinLabelFor = (itemId: string) => (isPinned(itemId) ? t("sidebar.unpin") : t("sidebar.pin"));
+
+	const renderNavItem = (entry: NavSearchEntry, groupKey: NavQuickGroupKey | "nav") => {
+		const pinned = isPinned(entry.itemId);
+		const premiumTestId = `command-palette-item-${testIdSafe(entry.id)}`;
+		const quickPrefix = groupKey === "pinned" ? "pinned" : groupKey === "recent" ? "recent" : undefined;
+		const itemTestId = quickPrefix ? `command-palette-item-${quickPrefix}-${testIdSafe(entry.id)}` : premiumTestId;
+		const value = quickPrefix ? `${quickPrefix}:${entry.id}` : entry.id;
+		const pinTestId = quickPrefix
+			? `command-palette-pin-${quickPrefix}-${testIdSafe(entry.itemId)}`
+			: `command-palette-pin-${testIdSafe(entry.itemId)}`;
+		const Icon = entry.item.icon;
+		return (
+			<CommandItem
+				key={value}
+				value={value}
+				disabled={entry.locked}
+				onSelect={() => handleSelectNav(entry)}
+				data-testid={itemTestId}
+				data-nav-id={entry.itemId}
+				data-nav-locked={entry.locked ? "true" : undefined}
+				aria-disabled={entry.locked ? "true" : undefined}
+				className="justify-between gap-2"
+			>
+				<span className="flex min-w-0 flex-1 items-center gap-2">
+					{Icon ? <Icon className={`h-4 w-4 shrink-0 ${entry.locked ? "text-muted-foreground" : ""}`} /> : null}
+					<span className={`truncate ${entry.locked ? "opacity-60" : ""}`}>{entry.item.title}</span>
+				</span>
+				{entry.locked ? (
+					<span className="text-muted-foreground ml-2 flex shrink-0 items-center gap-1 text-xs">
+						<Lock className="h-3.5 w-3.5" />
+						{t("commandPalette.noAccess")}
+					</span>
+				) : (
+					<PalettePinButton
+						itemId={entry.itemId}
+						isPinned={pinned}
+						onToggle={togglePinned}
+						testId={pinTestId}
+						label={pinLabelFor(entry.itemId)}
+					/>
+				)}
+			</CommandItem>
+		);
+	};
+
+	const renderNavGroup = (
+		groupKey: string,
+		heading: string,
+		testId: string,
+		entries: NavSearchEntry[],
+		locked: boolean,
+		quick?: NavQuickGroupKey,
+	) => (
+		<CommandGroup key={groupKey} heading={heading} data-testid={testId} data-nav-group-locked={locked ? "true" : undefined}>
+			{entries.map((entry) => renderNavItem(entry, quick ?? "nav"))}
+		</CommandGroup>
+	);
 
 	return (
 		<CommandDialog
@@ -256,7 +387,20 @@ export default function CommandPalette() {
 			/>
 			<CommandList data-testid="command-palette-list">
 				<CommandEmpty data-testid="command-palette-empty">{t("commandPalette.empty")}</CommandEmpty>
-				{groups.map((group) => (
+				{pinnedEntries.length > 0 &&
+					renderNavGroup("pinned", t("commandPalette.groups.pinned"), "command-palette-group-pinned", pinnedEntries, false, "pinned")}
+				{recentEntries.length > 0 &&
+					renderNavGroup("recent", t("commandPalette.groups.recent"), "command-palette-group-recent", recentEntries, false, "recent")}
+				{navGroups.map((group) =>
+					renderNavGroup(
+						`nav-${group.sectionId}-${group.locked ? "locked" : "open"}`,
+						group.sectionTitle,
+						`command-palette-group-nav-${group.sectionId}${group.locked ? "-locked" : ""}`,
+						group.entries,
+						group.locked,
+					),
+				)}
+				{entityGroups.map((group) => (
 					<CommandGroup key={group.key} heading={group.heading} data-testid={`command-palette-group-${group.key}`}>
 						{group.entries.map((entry) => (
 							<CommandItem

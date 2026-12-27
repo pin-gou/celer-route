@@ -9,6 +9,7 @@ import { SidebarProvider } from "@/components/ui/sidebar";
 import { ThemeProvider } from "@/components/themeProvider";
 import TrialExpiryBanner from "@/components/trialExpiryBanner";
 import { I18nProvider } from "@/lib/i18n/I18nProvider";
+import { useRecordRecentNav } from "@/hooks/useRecordRecentNav";
 import { useStoreSync } from "@/hooks/useStoreSync";
 import { WebSocketProvider } from "@/hooks/useWebSocket";
 import { getErrorMessage, ReduxProvider, useGetCoreConfigQuery, useIsAuthEnabledQuery } from "@/lib/store";
@@ -136,6 +137,7 @@ function AppContent({ children }: { children: React.ReactNode }) {
 			<CookiesProvider>
 				<StoreSyncInitializer />
 				<SidebarProvider>
+					<RecentNavRecorder pathname={pathname} />
 					<Sidebar />
 					<div className="dark:bg-card custom-scrollbar content-container safe-area-top safe-area-bottom mx-0 my-[0.5rem] h-[calc(100dvh-1rem)] w-full min-w-0 overflow-x-hidden rounded-md border border-gray-200 bg-white md:mx-0 md:mr-[0.5rem] md:min-w-xl md:overflow-auto dark:border-zinc-800">
 						<div className="flex items-center gap-1 px-3 pt-1 md:hidden">
@@ -153,6 +155,11 @@ function AppContent({ children }: { children: React.ReactNode }) {
 			</CookiesProvider>
 		</WebSocketProvider>
 	);
+}
+
+function RecentNavRecorder({ pathname }: { pathname: string }) {
+	useRecordRecentNav(pathname);
+	return null;
 }
 
 // MinimalShell renders a centered container without sidebar, websocket,

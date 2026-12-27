@@ -4,10 +4,12 @@ import {
 	ChevronsUpDown,
 	CircleHelp,
 	Globe,
+	Lock,
 	LogOut,
 	PanelLeftClose,
 	PanelLeftOpen,
 	Search,
+	Star,
 	UserRound,
 } from "lucide-react";
 
@@ -37,10 +39,19 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HIDDEN_UNTIL_NAV_COOKIE, REMIND_LATER_COOKIE, useOnboardingChecklist } from "@/hooks/useOnboardingChecklist";
 import { useNavItems } from "@/hooks/useNavItems";
+import { useNavLocalPrefs } from "@/hooks/useNavLocalPrefs";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import { useBranding } from "@/lib/hooks/useBranding";
-import { openCommandPalette } from "@/lib/navigation/commandPalette";
-import { normalizeSearchText, sidebarItemMatches } from "@/lib/navigation/search";
+import { detectCommandPaletteShortcut, openCommandPalette } from "@/lib/navigation/commandPalette";
+import { MAX_PINNED_NAV_ITEMS } from "@/lib/navigation/localNavPrefs";
+import { PERSONAL_NAV_SECTION_DEF } from "@/lib/navigation/registry";
+import {
+	buildNavSearchEntries,
+	groupNavSearchEntries,
+	normalizeSearchText,
+	searchNavEntries,
+	type NavSearchEntry,
+} from "@/lib/navigation/search";
 import {
 	activeParentIds,
 	expansionStatesEqual,
@@ -126,6 +137,124 @@ const groupHeadingFor = (
 	return { key, label: groupHeading(key) };
 };
 
+function SidebarPinButton({
+	itemId,
+	isPinned,
+	onTogglePin,
+	isMobile,
+	testId,
+	inline = false,
+	visibilityClass = "group-hover/menu-item:opacity-100 group-focus-within/menu-item:opacity-100",
+}: {
+	itemId: string;
+	isPinned: boolean;
+	onTogglePin: (id: string) => void;
+	isMobile: boolean;
+	testId?: string;
+	inline?: boolean;
+	visibilityClass?: string;
+}) {
+	const { t } = useTranslation("common");
+	const label = isPinned ? t("sidebar.unpin") : t("sidebar.pin");
+	const show = isPinned || isMobile ? "" : `opacity-0 ${visibilityClass} focus-visible:opacity-100`;
+	return (
+		<button
+			type="button"
+			data-testid={testId ?? `sidebar-pin-${itemId}`}
+			data-pin-id={itemId}
+			aria-label={label}
+			title={label}
+			aria-pressed={isPinned}
+			onClick={(event) => {
+				event.preventDefault();
+				event.stopPropagation();
+				onTogglePin(itemId);
+			}}
+			className={`text-muted-foreground hover:text-foreground focus-visible:ring-ring z-10 flex shrink-0 items-center justify-center rounded-sm transition-opacity focus-visible:ring-2 focus-visible:outline-none ${
+				inline ? "relative" : "absolute top-1/2 right-1 -translate-y-1/2"
+			} ${isMobile ? "h-8 w-8" : inline ? "h-5 w-5" : "h-6 w-6"} ${show}`}
+		>
+			<Star className={`h-3.5 w-3.5 ${isPinned ? "fill-current text-amber-500" : ""}`} />
+		</button>
+	);
+}
+
+interface SidebarSearchResultRowProps {
+	entry: NavSearchEntry;
+	active: boolean;
+	focused: boolean;
+	isPinned: boolean;
+	isMobile: boolean;
+	onTogglePin: (id: string) => void;
+	onNavigate?: () => void;
+}
+
+function SidebarSearchResultRow({ entry, active, focused, isPinned, isMobile, onTogglePin, onNavigate }: SidebarSearchResultRowProps) {
+	const { t } = useTranslation("common");
+	const Icon = entry.item.icon;
+	const locked = entry.locked;
+	const rowHeight = isMobile ? "min-h-10" : "h-7.5";
+	const rowClass = `focus-visible:ring-ring relative flex ${rowHeight} w-full items-center gap-2 rounded-sm border px-2 text-sm transition-colors focus-visible:ring-2 focus-visible:outline-none ${
+		locked
+			? "text-muted-foreground hover:bg-destructive/5 cursor-not-allowed border-transparent opacity-60"
+			: focused
+				? "bg-sidebar-accent text-accent-foreground border-primary/20"
+				: active
+					? "bg-sidebar-accent text-primary border-primary/20"
+					: "hover:bg-sidebar-accent hover:text-accent-foreground border-transparent text-slate-600 dark:text-zinc-300"
+	}`;
+
+	if (locked) {
+		return (
+			<li className="group/nav-row relative list-none">
+				<div
+					data-testid={`sidebar-search-item-${entry.itemId}`}
+					data-nav-id={entry.itemId}
+					data-nav-locked="true"
+					aria-disabled="true"
+					title={t("sidebar.permissionRequired")}
+					className={rowClass}
+				>
+					{Icon ? <Icon className="text-muted-foreground h-4 w-4 shrink-0" /> : null}
+					<span className="min-w-0 flex-1 truncate">{entry.item.title}</span>
+					<span className="text-muted-foreground flex shrink-0 items-center gap-1 text-[11px]" title={t("sidebar.permissionRequired")}>
+						<Lock className="h-3.5 w-3.5" />
+						{t("sidebar.noAccess")}
+					</span>
+				</div>
+			</li>
+		);
+	}
+
+	return (
+		<li className="group/nav-row relative list-none">
+			<Link
+				to={entry.href}
+				preload="intent"
+				data-testid={`sidebar-search-item-${entry.itemId}`}
+				data-nav-id={entry.itemId}
+				data-nav-url={entry.href}
+				data-nav-subitem="true"
+				data-nav-active={active ? "true" : undefined}
+				aria-current={active ? "page" : undefined}
+				title={entry.item.title}
+				onClick={onNavigate}
+				className={`${rowClass} pr-8`}
+			>
+				{Icon ? <Icon className={`h-4 w-4 shrink-0 ${active ? "text-primary" : "text-muted-foreground"}`} /> : null}
+				<span className={`min-w-0 flex-1 truncate ${active ? "font-medium" : ""}`}>{entry.item.title}</span>
+			</Link>
+			<SidebarPinButton
+				itemId={entry.itemId}
+				isPinned={isPinned}
+				onTogglePin={onTogglePin}
+				isMobile={isMobile}
+				visibilityClass="group-hover/nav-row:opacity-100 group-focus-within/nav-row:opacity-100"
+			/>
+		</li>
+	);
+}
+
 interface SidebarItemViewProps {
 	item: SidebarItem;
 	section: SidebarSection;
@@ -142,6 +271,9 @@ interface SidebarItemViewProps {
 	highlightedUrl?: string;
 	onToggleParent: (id: string) => void;
 	onNavigate?: () => void;
+	pinnedIds?: Set<string>;
+	pinnableIds?: Set<string>;
+	onTogglePin?: (id: string) => void;
 }
 
 function CollapsedSubtreeFlyout({
@@ -398,11 +530,16 @@ const SidebarItemView = ({
 	highlightedUrl,
 	onToggleParent,
 	onNavigate,
+	pinnedIds,
+	pinnableIds,
+	onTogglePin,
 }: SidebarItemViewProps) => {
 	const { t } = useTranslation("common");
 	const notPermittedLabel = t("sidebar.permissionRequired");
 	const groupHeading = (key: SettingsGroupKey) => t(`sidebar.settingsGroups.${key}`);
 	const hasSubItems = "subItems" in item && item.subItems && item.subItems.length > 0;
+	const canPin = !!pinnableIds?.has(item.id) && item.hasAccess !== false;
+	const isPinnedItem = !!pinnedIds?.has(item.id);
 	const isActive = activeIds.has(item.id);
 	const hasActiveChild = !isActive && hasActiveNavDescendant(item, activeIds);
 	// When the parent's own URL is also one of its children's URL (Alerting →
@@ -435,7 +572,9 @@ const SidebarItemView = ({
 	const isHighlighted = !hasSubItems && highlightedUrl === item.url;
 
 	const rowHeightClass = isMobile ? TOUCH_ROW : DESKTOP_ROW;
-	const buttonClassName = `group/nav-item relative cursor-pointer rounded-sm border px-3 transition-all duration-200 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${rowHeightClass} ${
+	const buttonClassName = `group/nav-item relative cursor-pointer rounded-sm border px-3 transition-all duration-200 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
+		canPin && !hasSubItems ? "pr-8" : ""
+	} ${rowHeightClass} ${
 		isHighlighted
 			? "bg-sidebar-accent text-accent-foreground border-primary/20"
 			: isActive
@@ -639,6 +778,9 @@ const SidebarItemView = ({
 						{item.tag}
 					</Badge>
 				)}
+				{canPin && onTogglePin && (
+					<SidebarPinButton itemId={item.id} isPinned={isPinnedItem} onTogglePin={onTogglePin} isMobile={isMobile} inline />
+				)}
 				{item.hasAccess && (
 					<button
 						type="button"
@@ -712,6 +854,15 @@ const SidebarItemView = ({
 	return (
 		<SidebarMenuItem key={item.id}>
 			{menuButton}
+			{!hasSubItems && canPin && !isSidebarCollapsed && onTogglePin && (
+				<SidebarPinButton
+					itemId={item.id}
+					isPinned={isPinnedItem}
+					onTogglePin={onTogglePin}
+					isMobile={isMobile}
+					visibilityClass="group-hover/menu-item:opacity-100 group-focus-within/menu-item:opacity-100"
+				/>
+			)}
 			{hasSubItems && isExpanded && !isSidebarCollapsed && (
 				<SidebarMenuSub className="border-sidebar-border mt-1 ml-4 space-y-0.5 border-l pl-2">
 					{item.subItems?.map((subItem: SidebarItem, index: number) => {
@@ -720,9 +871,10 @@ const SidebarItemView = ({
 						const isSubItemActive = activeIds.has(subItem.id);
 						const isSubItemHighlighted = highlightedUrl ? subItemHref.startsWith(highlightedUrl) : false;
 						const SubItemIcon = subItem.icon;
+						const subCanPin = subItem.hasAccess !== false && !!pinnableIds?.has(subItem.id) && !!onTogglePin;
 						const subItemClassName = `cursor-pointer rounded-sm px-2 transition-all duration-200 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
-							isMobile ? "min-h-10" : "h-7"
-						} ${
+							subCanPin ? "pr-7" : ""
+						} ${isMobile ? "min-h-10" : "h-7"} ${
 							isSubItemHighlighted
 								? "bg-sidebar-accent text-accent-foreground"
 								: isSubItemActive
@@ -783,6 +935,15 @@ const SidebarItemView = ({
 												{subInner}
 											</Link>
 										</SidebarMenuSubButton>
+									)}
+									{subCanPin && onTogglePin && (
+										<SidebarPinButton
+											itemId={subItem.id}
+											isPinned={!!pinnedIds?.has(subItem.id)}
+											onTogglePin={onTogglePin}
+											isMobile={isMobile}
+											visibilityClass="group-hover/menu-sub-item:opacity-100 group-focus-within/menu-sub-item:opacity-100"
+										/>
 									)}
 								</SidebarMenuSubItem>
 							</Fragment>
@@ -1033,61 +1194,91 @@ export default function AppSidebar() {
 
 	// The navigation tree is shared with the global command palette so both
 	// surfaces describe the same pages, in the same words.
-	const { items, accessibleItems, sections, accessibleSections, personalItems = [] } = useNavItems();
+	const nav = useNavItems();
+	const { items, accessibleItems, accessibleSections, personalItems = [] } = nav;
+	const allSections = nav.sections ?? nav.accessibleSections ?? [];
+	const personalSection = nav.personalSection;
 
-	const filteredSections: SidebarSection[] = useMemo(() => {
-		const query = normalizeSearchText(searchQuery);
-		if (!query) return accessibleSections;
+	const resolvedPersonalSection = useMemo<SidebarSection>(
+		() =>
+			personalSection ?? {
+				id: PERSONAL_NAV_SECTION_DEF.id,
+				titleKey: PERSONAL_NAV_SECTION_DEF.titleKey,
+				title: t("nav.sections.personal"),
+				aliases: PERSONAL_NAV_SECTION_DEF.aliases,
+				items: personalItems,
+			},
+		[personalSection, personalItems, t],
+	);
 
-		const matched: SidebarSection[] = [];
-		for (const section of accessibleSections) {
-			const sectionItems: SidebarItem[] = [];
-			for (const item of section.items) {
-				if (sidebarItemMatches(item, query)) {
-					sectionItems.push(item);
-					continue;
-				}
-				if (!item.subItems) continue;
-				const matchingSubItems = item.subItems.filter((sub) => sidebarItemMatches(sub, query));
-				if (matchingSubItems.length > 0) sectionItems.push({ ...item, subItems: matchingSubItems });
-			}
-			if (sectionItems.length > 0) matched.push({ ...section, items: sectionItems });
+	const catalogEntries = useMemo(
+		() =>
+			buildNavSearchEntries({
+				sections: allSections,
+				personalItems,
+				personalSection: resolvedPersonalSection,
+			}),
+		[allSections, personalItems, resolvedPersonalSection],
+	);
+	const authorizedEntryByItemId = useMemo(() => {
+		const map = new Map<string, NavSearchEntry>();
+		for (const entry of catalogEntries) {
+			if (!entry.locked && !map.has(entry.itemId)) map.set(entry.itemId, entry);
 		}
+		return map;
+	}, [catalogEntries]);
+	const pinnableIds = useMemo(() => new Set(authorizedEntryByItemId.keys()), [authorizedEntryByItemId]);
 
-		// No match at all: reveal the denied entries whose label matched, so a
-		// search tells the user "this exists, you just lack the permission"
-		// instead of returning a blank sidebar.
-		if (matched.length === 0) {
-			for (const section of sections) {
-				const fallbackItems: SidebarItem[] = [];
-				for (const item of section.items) {
-					if (item.hidden) continue;
-					const deniedSubItems = (item.subItems ?? []).filter(
-						(sub) => !sub.hidden && sub.hasAccess === false && sidebarItemMatches(sub, query),
-					);
-					if (deniedSubItems.length > 0) {
-						fallbackItems.push({
-							...item,
-							hasAccess: true,
-							subItems: deniedSubItems.map((sub) => ({ ...sub, hasAccess: false })),
-						});
-					} else if (item.hasAccess === false && !item.subItems?.length && sidebarItemMatches(item, query)) {
-						fallbackItems.push(item);
-					}
-				}
-				if (fallbackItems.length > 0) matched.push({ ...section, items: fallbackItems });
-			}
-		}
+	const { prefs, togglePinned } = useNavLocalPrefs();
+	const pinnedIdSet = useMemo(() => new Set(prefs.pinned), [prefs.pinned]);
+	const commandPaletteShortcut = useMemo(() => detectCommandPaletteShortcut(), []);
 
-		return matched;
-	}, [accessibleSections, sections, searchQuery]);
+	const searchActive = normalizeSearchText(searchQuery).length > 0;
+	const searchResults = useMemo(
+		() => (searchActive ? searchNavEntries(catalogEntries, searchQuery) : []),
+		[catalogEntries, searchActive, searchQuery],
+	);
+	const searchGroups = useMemo(() => groupNavSearchEntries(searchResults), [searchResults]);
 
+	// Empty query mirrors the command palette: authorized pages only (no locked
+	// rows in the resting navigation tree). Locked matches only appear once the
+	// user actually searches.
+	const visibleAccessibleSections: SidebarSection[] = useMemo(
+		() =>
+			accessibleSections
+				.map((section) => ({ ...section, items: section.items.filter((item) => item.hasAccess !== false) }))
+				.filter((section) => section.items.length > 0),
+		[accessibleSections],
+	);
+	const filteredSections: SidebarSection[] = useMemo(
+		() => (searchActive ? [] : visibleAccessibleSections),
+		[searchActive, visibleAccessibleSections],
+	);
 	const filteredItems: SidebarItem[] = useMemo(() => filteredSections.flatMap((section) => section.items), [filteredSections]);
 	const filteredParentIds = useMemo(
 		() => filteredItems.filter((item) => item.subItems && item.subItems.length > 0).map((item) => item.id),
 		[filteredItems],
 	);
-	const activeNavIds = useMemo(() => resolveActiveNavItemIds(filteredItems, pathname), [filteredItems, pathname]);
+	const activeNavItems = useMemo(
+		() => [...accessibleSections.flatMap((section) => section.items), ...personalItems],
+		[accessibleSections, personalItems],
+	);
+	const activeNavIds = useMemo(() => resolveActiveNavItemIds(activeNavItems, pathname), [activeNavItems, pathname]);
+
+	const pinnedEntries = useMemo(() => {
+		if (searchActive || prefs.pinned.length === 0) return [];
+		const result: NavSearchEntry[] = [];
+		const seen = new Set<string>();
+		for (const id of prefs.pinned) {
+			if (seen.has(id)) continue;
+			const entry = authorizedEntryByItemId.get(id);
+			if (!entry) continue;
+			seen.add(id);
+			result.push(entry);
+			if (result.length >= MAX_PINNED_NAV_ITEMS) break;
+		}
+		return result;
+	}, [searchActive, prefs.pinned, authorizedEntryByItemId]);
 
 	const { data: version } = useGetVersionQuery();
 	const { resolvedTheme } = useTheme();
@@ -1186,6 +1377,22 @@ export default function AppSidebar() {
 			queryParam?: string;
 			isExternal?: boolean;
 		}[] = [];
+		if (searchActive) {
+			// Flat search results share the command palette's ordering; locked
+			// rows are visible but skipped as keyboard navigation targets.
+			for (const group of searchGroups) {
+				for (const entry of group.entries) {
+					if (entry.locked) continue;
+					result.push({
+						title: entry.item.title,
+						url: entry.href,
+						queryParam: entry.item.queryParam,
+						isExternal: entry.item.isExternal,
+					});
+				}
+			}
+			return result;
+		}
 		for (const item of filteredItems) {
 			if (item.isExternal) {
 				if (item.hasAccess) result.push({ title: item.title, url: item.url, isExternal: true });
@@ -1193,8 +1400,8 @@ export default function AppSidebar() {
 			}
 			const hasSubItems = item.subItems && item.subItems.length > 0;
 			if (hasSubItems) {
-				// When search is active or parent is expanded, include visible subItems
-				if (searchQuery.trim() || expansion.expanded.has(item.id)) {
+				// When parent is expanded, include visible subItems
+				if (expansion.expanded.has(item.id)) {
 					for (const sub of item.subItems!) {
 						if (sub.hasAccess === false) continue;
 						result.push({
@@ -1212,7 +1419,7 @@ export default function AppSidebar() {
 			}
 		}
 		return result;
-	}, [filteredItems, expansion, searchQuery]);
+	}, [filteredItems, expansion, searchActive, searchGroups]);
 
 	const handleSearchKeyDown = useCallback(
 		(e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -1471,7 +1678,7 @@ export default function AppSidebar() {
 							setFocusedIndex(-1);
 						}}
 						onKeyDown={handleSearchKeyDown}
-						className={`border-input text-foreground placeholder:text-shadow-muted-foreground focus:ring-ring w-full rounded-sm border bg-transparent pr-14 pl-8 text-sm outline-none focus:bg-transparent focus-visible:ring-2 ${
+						className={`border-input text-foreground placeholder:text-shadow-muted-foreground focus:ring-ring w-full rounded-sm border bg-transparent pr-20 pl-8 text-sm outline-none focus:bg-transparent focus-visible:ring-2 ${
 							isMobile ? "h-10" : "h-8"
 						}`}
 					/>
@@ -1487,7 +1694,7 @@ export default function AppSidebar() {
 							aria-label={t("sidebar.clearSearch")}
 							title={t("sidebar.clearSearch")}
 							className={`text-muted-foreground hover:text-foreground absolute top-1/2 flex -translate-y-1/2 items-center justify-center rounded-sm text-xs focus-visible:ring-2 focus-visible:outline-none ${
-								isMobile ? "right-12 h-8 w-8" : "right-11 h-6 w-6"
+								isMobile ? "right-16 h-8 w-8" : "right-16 h-6 w-6"
 							}`}
 						>
 							×
@@ -1499,17 +1706,71 @@ export default function AppSidebar() {
 						data-testid="sidebar-open-command-palette"
 						aria-label={t("commandPalette.open")}
 						title={t("commandPalette.open")}
-						className="text-muted-foreground hover:text-foreground pointer-events-auto absolute top-1/2 right-2 flex -translate-y-1/2 gap-0.5 rounded-sm text-[10px] focus-visible:ring-2 focus-visible:outline-none"
+						className="text-muted-foreground hover:text-foreground pointer-events-auto absolute top-1/2 right-2 flex -translate-y-1/2 items-center rounded-sm text-[10px] focus-visible:ring-2 focus-visible:outline-none"
 					>
-						<span className="border-border bg-muted rounded-sm px-1 font-mono shadow-sm">⌘</span>
-						<span className="border-border bg-muted rounded-sm px-1 font-mono shadow-sm">K</span>
+						<span
+							data-testid="sidebar-command-palette-shortcut"
+							data-shortcut={commandPaletteShortcut.label}
+							className="border-border bg-muted rounded-sm px-1 font-mono whitespace-nowrap shadow-sm"
+						>
+							{commandPaletteShortcut.label}
+						</span>
 					</button>
 				</div>
 			</div>
 			<SidebarContent className="min-h-0 overflow-hidden pb-4">
 				<SidebarGroup className="custom-scrollbar min-h-0 flex-1 overflow-y-auto">
 					<SidebarGroupContent>
-						{filteredParentIds.length > 0 && !isCollapsed && (
+						{!isCollapsed && !searchActive && pinnedEntries.length > 0 && (
+							<div className="mb-2" data-testid="sidebar-pinned-group">
+								<h2
+									data-testid="sidebar-pinned-heading"
+									className="text-muted-foreground/70 m-0 px-2 pt-1 pb-1 text-[11px] font-medium tracking-wide uppercase"
+								>
+									{t("sidebar.pinnedGroup")}
+								</h2>
+								<ul className="space-y-0.5">
+									{pinnedEntries.map((entry) => {
+										const active = activeNavIds.has(entry.itemId);
+										const Icon = entry.item.icon;
+										return (
+											<li key={entry.id} className="group/nav-row relative">
+												<Link
+													to={entry.href}
+													preload="intent"
+													data-testid={`sidebar-pinned-item-${entry.itemId}`}
+													data-pinned-nav-id={entry.itemId}
+													data-pinned-url={entry.href}
+													data-pinned-active={active ? "true" : undefined}
+													title={entry.item.title}
+													aria-label={entry.item.title}
+													onClick={closeMobileNav}
+													className={`focus-visible:ring-ring relative flex w-full items-center gap-2 rounded-sm border px-3 pr-8 text-sm transition-colors focus-visible:ring-2 focus-visible:outline-none ${
+														isMobile ? TOUCH_ROW : DESKTOP_ROW
+													} ${
+														active
+															? "bg-sidebar-accent text-primary border-primary/20"
+															: "hover:bg-sidebar-accent hover:text-accent-foreground border-transparent text-slate-500 dark:text-zinc-400"
+													}`}
+												>
+													{Icon ? <Icon className={`h-4 w-4 shrink-0 ${active ? "text-primary" : "text-muted-foreground"}`} /> : null}
+													<span className={`truncate text-sm ${active ? "font-medium" : "font-normal"}`}>{entry.item.title}</span>
+												</Link>
+												<SidebarPinButton
+													itemId={entry.itemId}
+													isPinned
+													onTogglePin={togglePinned}
+													isMobile={isMobile}
+													testId={`sidebar-unpin-${entry.itemId}`}
+													visibilityClass="group-hover/nav-row:opacity-100 group-focus-within/nav-row:opacity-100"
+												/>
+											</li>
+										);
+									})}
+								</ul>
+							</div>
+						)}
+						{filteredParentIds.length > 0 && !isCollapsed && !searchActive && (
 							<div className="mb-1 flex justify-end">
 								<button
 									type="button"
@@ -1523,56 +1784,97 @@ export default function AppSidebar() {
 							</div>
 						)}
 						<nav aria-label={t("sidebar.navigation")}>
-							<SidebarMenu className="space-y-0.5">
-								{filteredSections.map((section, sectionIndex) => {
-									const highlightedUrl = focusedIndex >= 0 ? navigableItems[focusedIndex]?.url : undefined;
-									return (
-										<Fragment key={section.id}>
-											{sectionIndex > 0 && (
-												<li
-													role="separator"
-													aria-hidden="true"
-													className="bg-sidebar-border my-1 hidden h-px list-none group-data-[collapsible=icon]:block"
-												/>
-											)}
-											<SidebarMenuItem key={section.id} className="list-none p-0">
-												<h2
-													data-testid={`sidebar-section-${section.id}`}
-													data-nav-id={section.id}
-													data-nav-section-id={section.id}
-													className="text-muted-foreground/70 m-0 px-2 pt-2 pb-1 text-[11px] font-medium tracking-wide uppercase group-data-[collapsible=icon]:hidden"
+							{searchActive ? (
+								searchGroups.length > 0 ? (
+									<div data-testid="sidebar-search-results" className="space-y-1">
+										{searchGroups.map((group) => {
+											const highlightedUrl = focusedIndex >= 0 ? navigableItems[focusedIndex]?.url : undefined;
+											return (
+												<div
+													key={`${group.sectionId}-${group.locked ? "locked" : "open"}`}
+													data-testid={`sidebar-search-group-${group.sectionId}${group.locked ? "-locked" : ""}`}
 												>
-													{section.title}
-												</h2>
-												<SidebarMenu className="space-y-0.5">
-													{section.items.map((item) => (
-														<SidebarItemView
-															key={item.id}
-															item={item}
-															section={section}
-															activeIds={activeNavIds}
-															isExternal={item.isExternal ?? false}
-															isWebSocketConnected={isWebSocketConnected}
-															isExpanded={expansion.expanded.has(item.id)}
-															onToggle={() => toggleItem(item.id)}
-															pathname={pathname}
-															search={search}
-															isSidebarCollapsed={isCollapsed}
-															isMobile={isMobile}
-															expandSidebar={() => setSidebarOpen(true)}
-															highlightedUrl={highlightedUrl}
-															onToggleParent={toggleItem}
-															onNavigate={closeMobileNav}
-														/>
-													))}
-												</SidebarMenu>
-											</SidebarMenuItem>
-										</Fragment>
-									);
-								})}
-							</SidebarMenu>
+													<h2
+														data-testid={`sidebar-section-${group.sectionId}${group.locked ? "-locked" : ""}`}
+														data-nav-section-id={group.sectionId}
+														className="text-muted-foreground/70 m-0 px-2 pt-2 pb-1 text-[11px] font-medium tracking-wide uppercase"
+													>
+														{group.sectionTitle}
+													</h2>
+													<ul className="space-y-0.5">
+														{group.entries.map((entry) => (
+															<SidebarSearchResultRow
+																key={entry.id}
+																entry={entry}
+																active={!entry.locked && activeNavIds.has(entry.itemId)}
+																focused={!entry.locked && highlightedUrl === entry.href}
+																isPinned={pinnedIdSet.has(entry.itemId)}
+																isMobile={isMobile}
+																onTogglePin={togglePinned}
+																onNavigate={closeMobileNav}
+															/>
+														))}
+													</ul>
+												</div>
+											);
+										})}
+									</div>
+								) : null
+							) : (
+								<SidebarMenu className="space-y-0.5">
+									{filteredSections.map((section, sectionIndex) => {
+										const highlightedUrl = focusedIndex >= 0 ? navigableItems[focusedIndex]?.url : undefined;
+										return (
+											<Fragment key={section.id}>
+												{sectionIndex > 0 && (
+													<li
+														role="separator"
+														aria-hidden="true"
+														className="bg-sidebar-border my-1 hidden h-px list-none group-data-[collapsible=icon]:block"
+													/>
+												)}
+												<SidebarMenuItem key={section.id} className="list-none p-0">
+													<h2
+														data-testid={`sidebar-section-${section.id}`}
+														data-nav-id={section.id}
+														data-nav-section-id={section.id}
+														className="text-muted-foreground/70 m-0 px-2 pt-2 pb-1 text-[11px] font-medium tracking-wide uppercase group-data-[collapsible=icon]:hidden"
+													>
+														{section.title}
+													</h2>
+													<SidebarMenu className="space-y-0.5">
+														{section.items.map((item) => (
+															<SidebarItemView
+																key={item.id}
+																item={item}
+																section={section}
+																activeIds={activeNavIds}
+																isExternal={item.isExternal ?? false}
+																isWebSocketConnected={isWebSocketConnected}
+																isExpanded={expansion.expanded.has(item.id)}
+																onToggle={() => toggleItem(item.id)}
+																pathname={pathname}
+																search={search}
+																isSidebarCollapsed={isCollapsed}
+																isMobile={isMobile}
+																expandSidebar={() => setSidebarOpen(true)}
+																highlightedUrl={highlightedUrl}
+																onToggleParent={toggleItem}
+																onNavigate={closeMobileNav}
+																pinnedIds={pinnedIdSet}
+																pinnableIds={pinnableIds}
+																onTogglePin={togglePinned}
+															/>
+														))}
+													</SidebarMenu>
+												</SidebarMenuItem>
+											</Fragment>
+										);
+									})}
+								</SidebarMenu>
+							)}
 						</nav>
-						{searchQuery.trim() && filteredSections.length === 0 && (
+						{searchActive && searchGroups.length === 0 && (
 							<div
 								className="text-muted-foreground flex flex-col items-center gap-1 px-3 py-6 text-center"
 								data-testid="sidebar-search-empty"

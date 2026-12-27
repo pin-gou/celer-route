@@ -74,6 +74,8 @@ export interface NavSectionDef {
 	/** Stable section id (locale/title independent). */
 	id: string;
 	titleKey: string;
+	/** Extra bilingual search terms for the section heading (not shown as labels). */
+	aliases?: string[];
 	items: NavItemDef[];
 }
 
@@ -116,6 +118,7 @@ export interface SidebarSection {
 	id: string;
 	titleKey: string;
 	title: string;
+	aliases?: string[];
 	items: SidebarItem[];
 }
 

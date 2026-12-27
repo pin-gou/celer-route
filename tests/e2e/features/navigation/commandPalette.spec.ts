@@ -37,7 +37,8 @@ test.describe("Command palette", () => {
     // "性能" is an alias of the performance tuning page — the English label
     // ("Performance Tuning") does not contain it.
     await input.fill("性能");
-    await expect(page.getByTestId("command-palette-group-navigation")).toBeVisible();
+    // Navigation results are grouped by registry section (System Settings).
+    await expect(page.getByTestId("command-palette-group-nav-system")).toBeVisible();
     await expect(page.getByTestId("command-palette-item-nav-page-performance-tuning")).toBeVisible();
   });
 
