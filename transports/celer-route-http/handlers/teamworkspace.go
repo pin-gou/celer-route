@@ -84,6 +84,7 @@ func (h *TeamWorkspaceHandler) RegisterRoutes(r *router.Router, memberMW ...sche
 	r.DELETE("/api/member/teams/{team_id}/members/{user_id}", lib.ChainMiddlewares(h.removeMember, memberMW...))
 	r.GET("/api/member/teams/{team_id}/invitations", lib.ChainMiddlewares(h.listInvitations, memberMW...))
 	r.POST("/api/member/teams/{team_id}/invitations", lib.ChainMiddlewares(h.createInvitation, memberMW...))
+	r.POST("/api/member/teams/{team_id}/invitations/batch", lib.ChainMiddlewares(h.batchCreateInvitations, memberMW...))
 	r.POST("/api/member/teams/{team_id}/invitations/{inv_id}/resend", lib.ChainMiddlewares(h.resendInvitation, memberMW...))
 	r.POST("/api/member/teams/{team_id}/invitations/{inv_id}/revoke", lib.ChainMiddlewares(h.revokeInvitation, memberMW...))
 	r.GET("/api/member/teams/{team_id}/key-requests", lib.ChainMiddlewares(h.listKeyRequests, memberMW...))
@@ -335,6 +336,35 @@ func (h *TeamWorkspaceHandler) overview(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
+	// Onboarding pipeline aggregate (J3): safe counts only (never tokens,
+	// links, emails or provider metadata). Query failures degrade to zero
+	// counts with a warning so the overview keeps rendering.
+	const teamOnboardingExpiringWindow = 48 * time.Hour
+	pendingInvitations, expiringSoonInvitations, expiredInvitations, invCountErr := h.store.GetTeamInvitationCounts(
+		ctx, access.teamID, now, now.Add(teamOnboardingExpiringWindow))
+	if invCountErr != nil {
+		if logger != nil {
+			logger.Warn("team overview onboarding pipeline: count invitations for team %s failed: %v", access.teamID, invCountErr)
+		}
+		pendingInvitations, expiringSoonInvitations, expiredInvitations = 0, 0, 0
+	}
+	var pendingJoinRequests int64
+	if _, total, kerr := h.store.ListKeyRequests(ctx, tables.KeyRequestStatusPending, tables.KeyRequestKindJoinTeam, "", access.teamID, 1, 0); kerr != nil {
+		if logger != nil {
+			logger.Warn("team overview onboarding pipeline: count pending join requests for team %s failed: %v", access.teamID, kerr)
+		}
+	} else {
+		pendingJoinRequests = total
+	}
+	onboardingPipeline := map[string]any{
+		"active_members":            activeCount,
+		"pending_invitations":       pendingInvitations,
+		"expiring_soon_invitations": expiringSoonInvitations,
+		"expiring_window_hours":     int(teamOnboardingExpiringWindow / time.Hour),
+		"expired_invitations":       expiredInvitations,
+		"pending_join_requests":     pendingJoinRequests,
+	}
+
 	description := ""
 	if team.ParsedConfig != nil {
 		if d, ok := team.ParsedConfig["description"].(string); ok {
@@ -342,15 +372,16 @@ func (h *TeamWorkspaceHandler) overview(ctx *fasthttp.RequestCtx) {
 		}
 	}
 	overview := map[string]any{
-		"id":             team.ID,
-		"name":           team.Name,
-		"description":    description,
-		"my_role":        access.role,
-		"member_count":   activeCount,
-		"invited_count":  invitedCount,
-		"budgets":        budgets,
-		"rate_limit":     team.RateLimit,
-		"model_policies": policyRows,
+		"id":                  team.ID,
+		"name":                team.Name,
+		"description":         description,
+		"my_role":             access.role,
+		"member_count":        activeCount,
+		"invited_count":       invitedCount,
+		"onboarding_pipeline": onboardingPipeline,
+		"budgets":             budgets,
+		"rate_limit":          team.RateLimit,
+		"model_policies":      policyRows,
 		"model_policy_summary": map[string]any{
 			"policy_count":              len(policyRows),
 			"restricted_provider_count": restrictedProviders,
@@ -658,6 +689,47 @@ func (h *TeamWorkspaceHandler) createInvitation(ctx *fasthttp.RequestCtx) {
 		"email_status":   emailStatus.Status,
 		"email_delivery": emailDeliveryMapFromStatus(emailStatus),
 	}, fasthttp.StatusCreated)
+}
+
+// batchCreateInvitations handles POST
+// /api/member/teams/{team_id}/invitations/batch. Uses the same D1/D2 gates as
+// single create: non-member/cross-team/unknown team fold to 404, plain members
+// get 403, and team admins cannot invite owners (per-item 403 failure so other
+// valid invitees still succeed).
+func (h *TeamWorkspaceHandler) batchCreateInvitations(ctx *fasthttp.RequestCtx) {
+	access, ok := h.resolveTeamWorkspaceAccess(ctx)
+	if !ok {
+		return
+	}
+	if !requireTeamManager(ctx, access) {
+		return
+	}
+	items, ttl, errMsg := parseBatchInvitationPayload(ctx.PostBody())
+	if errMsg != "" {
+		SendError(ctx, fasthttp.StatusBadRequest, errMsg)
+		return
+	}
+	var checkRole func(role string) (int, string, string)
+	if access.role == tables.TeamMemberRoleAdmin {
+		checkRole = func(role string) (int, string, string) {
+			if role == tables.TeamMemberRoleOwner {
+				return fasthttp.StatusForbidden, "forbidden_role", "Forbidden: team admins cannot invite team owners"
+			}
+			return 0, "", ""
+		}
+	}
+	out := processInvitationBatch(batchInvitationOptions{
+		TeamID:     access.teamID,
+		ActorType:  auditActorMember,
+		ActorID:    access.userID,
+		TTL:        ttl,
+		Items:      items,
+		CheckRole:  checkRole,
+		NotifySvc:  h.notifications,
+		Store:      h.store,
+		PersistCtx: ctx,
+	})
+	SendJSON(ctx, out)
 }
 
 func (h *TeamWorkspaceHandler) resendInvitation(ctx *fasthttp.RequestCtx) {

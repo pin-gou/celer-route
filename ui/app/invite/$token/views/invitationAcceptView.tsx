@@ -88,6 +88,9 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 	const [submitError, setSubmitError] = useState("");
 	const [declineError, setDeclineError] = useState("");
 	const [acceptedEmail, setAcceptedEmail] = useState<string | null>(null);
+	const [acceptedTeamName, setAcceptedTeamName] = useState("");
+	const [acceptedTeamID, setAcceptedTeamID] = useState("");
+	const [acceptedRole, setAcceptedRole] = useState("");
 	const [hasAccepted, setHasAccepted] = useState(false);
 	const [hasDeclined, setHasDeclined] = useState(false);
 
@@ -122,6 +125,9 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 				},
 			}).unwrap();
 			setAcceptedEmail(result.user?.email ?? null);
+			setAcceptedTeamName(result.team_name || data?.invitation?.team_name || "");
+			setAcceptedTeamID(result.team_id || data?.invitation?.team_id || "");
+			setAcceptedRole(result.role_in_team || data?.invitation?.role_in_team || "");
 			setHasAccepted(true);
 		} catch (err) {
 			setSubmitError(localizeSecurityErrorMessage(getErrorMessage(err), t));
@@ -134,6 +140,9 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 		try {
 			const result = await acceptInvitation({ token, body: {} }).unwrap();
 			setAcceptedEmail(result.user?.email ?? null);
+			setAcceptedTeamName(result.team_name || data?.invitation?.team_name || "");
+			setAcceptedTeamID(result.team_id || data?.invitation?.team_id || "");
+			setAcceptedRole(result.role_in_team || data?.invitation?.role_in_team || "");
 			setHasAccepted(true);
 		} catch (err) {
 			setSubmitError(localizeSecurityErrorMessage(getErrorMessage(err), t));
@@ -151,6 +160,9 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 		try {
 			const result = await acceptInvitation({ token, body: { current_password: currentPassword } }).unwrap();
 			setAcceptedEmail(result.user?.email ?? null);
+			setAcceptedTeamName(result.team_name || data?.invitation?.team_name || "");
+			setAcceptedTeamID(result.team_id || data?.invitation?.team_id || "");
+			setAcceptedRole(result.role_in_team || data?.invitation?.role_in_team || "");
 			setCurrentPasswordError("");
 			setCurrentPassword("");
 			setHasAccepted(true);
@@ -190,6 +202,9 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 	const roleLabel = invitation?.role_in_team
 		? t(`teams.role_${invitation.role_in_team}`, { defaultValue: invitation.role_in_team })
 		: invitation?.role_in_team;
+	const acceptedRoleLabel = acceptedRole ? t(`teams.role_${acceptedRole}`, { defaultValue: acceptedRole }) : acceptedRole;
+	const acceptedTeamLabel = acceptedTeamName || acceptedTeamID;
+	const isAcceptedManager = acceptedRole === "owner" || acceptedRole === "admin";
 
 	return (
 		<div className="flex min-h-screen items-center justify-center p-4" data-testid="invite-accept-page">
@@ -218,6 +233,52 @@ export default function InvitationAcceptView({ token }: { token: string }) {
 											? t("inviteAccept.successDescWithEmail", { email: acceptedEmail })
 											: t("inviteAccept.successDesc")}
 								</p>
+							</div>
+							<div className="bg-muted/40 space-y-2 rounded-sm border p-3 text-left text-sm" data-testid="invite-accept-onboarding">
+								<p className="font-medium">{t("inviteAccept.onboarding.title")}</p>
+								{acceptedTeamLabel || acceptedRoleLabel ? (
+									<p className="text-muted-foreground text-xs" data-testid="invite-accept-onboarding-identity">
+										{t("inviteAccept.onboarding.identity", {
+											team: acceptedTeamLabel || t("inviteAccept.onboarding.unknownTeam"),
+											role: acceptedRoleLabel || t("teams.role_member"),
+										})}
+									</p>
+								) : null}
+								<div className="grid grid-cols-1 gap-1.5">
+									<Button asChild variant="outline" size="sm" className="h-auto justify-start py-1.5 text-xs">
+										<a href="/member/setup-guide" data-testid="invite-accept-onboarding-setup-guide">
+											{t("inviteAccept.onboarding.setupGuide")}
+										</a>
+									</Button>
+									<Button asChild variant="outline" size="sm" className="h-auto justify-start py-1.5 text-xs">
+										<a href="/member/keys" data-testid="invite-accept-onboarding-keys">
+											{t("inviteAccept.onboarding.keys")}
+										</a>
+									</Button>
+									<Button asChild variant="outline" size="sm" className="h-auto justify-start py-1.5 text-xs">
+										<a href="/member/requests" data-testid="invite-accept-onboarding-requests">
+											{t("inviteAccept.onboarding.requests")}
+										</a>
+									</Button>
+									<Button asChild variant="outline" size="sm" className="h-auto justify-start py-1.5 text-xs">
+										<a href="/member/models" data-testid="invite-accept-onboarding-models">
+											{t("inviteAccept.onboarding.models")}
+										</a>
+									</Button>
+									<Button asChild variant="outline" size="sm" className="h-auto justify-start py-1.5 text-xs">
+										<a href="/member/home" data-testid="invite-accept-onboarding-home">
+											{t("inviteAccept.onboarding.home")}
+										</a>
+									</Button>
+									{isAcceptedManager && acceptedTeamID ? (
+										<Button asChild size="sm" className="h-auto justify-start py-1.5 text-xs">
+											<a href={`/member/teams/${encodeURIComponent(acceptedTeamID)}`} data-testid="invite-accept-onboarding-team-workspace">
+												{t("inviteAccept.onboarding.teamWorkspace")}
+											</a>
+										</Button>
+									) : null}
+								</div>
+								<p className="text-muted-foreground text-[11px]">{t("inviteAccept.onboarding.note")}</p>
 							</div>
 							<Button
 								className="h-9 w-full text-sm"

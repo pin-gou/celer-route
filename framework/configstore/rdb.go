@@ -6501,16 +6501,29 @@ func (s *RDBConfigStore) GetUserByEmail(ctx context.Context, email string) (*tab
 	return &user, nil
 }
 
-// ListUsers returns paginated user rows filtered by optional status/role.
-// Either filter is empty ⇒ no constraint on that column. Total count is
-// returned alongside the page so the admin UI can render pagination.
-func (s *RDBConfigStore) ListUsers(ctx context.Context, status, role string, limit, offset int) ([]tables.TableUser, int64, error) {
+// escapeLikePattern escapes LIKE wildcards using '!' as the escape character
+// so a user-supplied search term matches literally on both SQLite and
+// PostgreSQL.
+func escapeLikePattern(raw string) string {
+	replacer := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
+	return replacer.Replace(raw)
+}
+
+// ListUsers returns paginated user rows filtered by optional status/role and
+// a case-insensitive substring search on email/display_name. Empty filters
+// impose no constraint on that column. Total count is returned alongside the
+// page so the admin UI can render pagination.
+func (s *RDBConfigStore) ListUsers(ctx context.Context, status, role, search string, limit, offset int) ([]tables.TableUser, int64, error) {
 	q := s.DB().WithContext(ctx).Model(&tables.TableUser{})
 	if status != "" {
 		q = q.Where("status = ?", status)
 	}
 	if role != "" {
 		q = q.Where("role = ?", role)
+	}
+	if term := strings.ToLower(strings.TrimSpace(search)); term != "" {
+		pattern := "%" + escapeLikePattern(term) + "%"
+		q = q.Where("(LOWER(email) LIKE ? ESCAPE '!' OR LOWER(display_name) LIKE ? ESCAPE '!')", pattern, pattern)
 	}
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
@@ -7060,6 +7073,80 @@ func (s *RDBConfigStore) ListTeamInvitationsByEmail(ctx context.Context, email, 
 		rows[i].Status = rows[i].EffectiveStatus(now)
 	}
 	return rows, total, pendingCount, nil
+}
+
+// ListExpiringTeamInvitations returns a bounded keyset page of usable pending
+// team_invite rows whose expires_at falls in (now, cutoff]. The token column
+// is intentionally omitted from the SELECT so reminder jobs never load link
+// material into memory. Rows are ordered by id ascending for keyset paging.
+func (s *RDBConfigStore) ListExpiringTeamInvitations(ctx context.Context, now, cutoff time.Time, afterID string, limit int) ([]tables.TableInvitation, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	if cutoff.IsZero() {
+		cutoff = now
+	} else {
+		cutoff = cutoff.UTC()
+	}
+	if cutoff.Before(now) {
+		return []tables.TableInvitation{}, nil
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	q := s.DB().WithContext(ctx).Model(&tables.TableInvitation{}).
+		Select("id", "team_id", "email", "purpose", "role_in_team", "status", "created_by_user_id", "expires_at", "created_at", "updated_at").
+		Where("(purpose = ? OR purpose = '')", tables.InvitationPurposeTeamInvite).
+		Where("status = ? AND expires_at > ? AND expires_at <= ?", tables.InvitationStatusPending, now, cutoff)
+	if afterID = strings.TrimSpace(afterID); afterID != "" {
+		q = q.Where("id > ?", afterID)
+	}
+	var rows []tables.TableInvitation
+	if err := q.Order("id ASC").Limit(limit).Find(&rows).Error; err != nil {
+		return nil, s.parseGormError(err)
+	}
+	return rows, nil
+}
+
+// GetTeamInvitationCounts returns effective team_invite pipeline counts for a
+// team: usable pending, pending expiring within (now, cutoff], and effective
+// expired (persisted expired rows plus past-expiry pending rows). Mirrors the
+// effective-status filtering semantics of ListInvitations.
+func (s *RDBConfigStore) GetTeamInvitationCounts(ctx context.Context, teamID string, now, cutoff time.Time) (pending, expiringSoon, expired int64, err error) {
+	teamID = strings.TrimSpace(teamID)
+	if teamID == "" {
+		return 0, 0, 0, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	if cutoff.IsZero() || cutoff.Before(now) {
+		cutoff = now
+	} else {
+		cutoff = cutoff.UTC()
+	}
+	base := func() *gorm.DB {
+		return s.DB().WithContext(ctx).Model(&tables.TableInvitation{}).
+			Where("team_id = ? AND (purpose = ? OR purpose = '')", teamID, tables.InvitationPurposeTeamInvite)
+	}
+	if err = base().Where("status = ? AND expires_at > ?", tables.InvitationStatusPending, now).Count(&pending).Error; err != nil {
+		return 0, 0, 0, s.parseGormError(err)
+	}
+	if err = base().Where("status = ? AND expires_at > ? AND expires_at <= ?", tables.InvitationStatusPending, now, cutoff).Count(&expiringSoon).Error; err != nil {
+		return 0, 0, 0, s.parseGormError(err)
+	}
+	if err = base().Where("(status = ? OR (status = ? AND expires_at <= ?))",
+		tables.InvitationStatusExpired, tables.InvitationStatusPending, now).Count(&expired).Error; err != nil {
+		return 0, 0, 0, s.parseGormError(err)
+	}
+	return pending, expiringSoon, expired, nil
 }
 
 // UpdateInvitation writes the row back; the BeforeSave hook re-validates

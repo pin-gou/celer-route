@@ -11,22 +11,24 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Textarea } from "@/components/ui/textarea";
 import EmailDeliveryStatusView from "@/components/emailDeliveryStatus";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import {
 	getErrorMessage,
+	useBatchCreateMemberTeamInvitationsMutation,
 	useCreateMemberTeamInvitationMutation,
 	useListMemberTeamInvitationsQuery,
 	useResendMemberTeamInvitationMutation,
 	useRevokeMemberTeamInvitationMutation,
 } from "@/lib/store";
 import type { EmailDeliveryStatus, TeamInvitation, TeamRole } from "@/lib/store/apis/teamsApi";
-import { Copy, Loader2, Plus, RefreshCw, Send, XCircle } from "lucide-react";
+import type { MemberTeamInvitationBatchResponse, MemberTeamInvitationBatchResult } from "@/lib/store/apis/memberTeamWorkspaceApi";
+import { Copy, Loader2, Plus, RefreshCw, RotateCcw, Send, XCircle } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -36,12 +38,15 @@ interface Props {
 	myRole: TeamRole;
 }
 
+const MAX_BATCH_INVITEES = 50;
+
 function invitationStatusVariant(status: string): "default" | "secondary" | "success" | "warning" | "destructive" {
 	switch (status) {
 		case "pending":
 			return "warning";
 		case "accepted":
 			return "success";
+		case "expired":
 		case "revoked":
 		case "declined":
 			return "destructive";
@@ -50,16 +55,28 @@ function invitationStatusVariant(status: string): "default" | "secondary" | "suc
 	}
 }
 
+function parseInviteeEmails(raw: string): string[] {
+	return raw
+		.split(/[\n,;]+/)
+		.map((value) => value.trim())
+		.filter((value) => value.length > 0);
+}
+
 export default function TeamWorkspaceInvitationsTab({ teamID, myRole }: Props) {
 	const { t } = useTranslation("governance-ui");
 	const { copy } = useCopyToClipboard({ successMessage: t("memberTeamWorkspace.invitations.linkCopied") });
-	const { data, isLoading, isFetching, error, refetch } = useListMemberTeamInvitationsQuery({ teamID });
+	const [statusFilter, setStatusFilter] = useState<string>("all");
+	const { data, isLoading, isFetching, error, refetch } = useListMemberTeamInvitationsQuery({
+		teamID,
+		status: statusFilter === "all" ? undefined : statusFilter,
+	});
 	const [createInvitation, { isLoading: isCreating }] = useCreateMemberTeamInvitationMutation();
+	const [batchCreateInvitations, { isLoading: isBatchCreating }] = useBatchCreateMemberTeamInvitationsMutation();
 	const [resendInvitation] = useResendMemberTeamInvitationMutation();
 	const [revokeInvitation] = useRevokeMemberTeamInvitationMutation();
 
 	const [sheetOpen, setSheetOpen] = useState(false);
-	const [email, setEmail] = useState("");
+	const [emailInput, setEmailInput] = useState("");
 	const [role, setRole] = useState<TeamRole>("member");
 	const [issued, setIssued] = useState<{
 		email: string;
@@ -68,33 +85,105 @@ export default function TeamWorkspaceInvitationsTab({ teamID, myRole }: Props) {
 		emailStatus?: string;
 		emailDelivery?: EmailDeliveryStatus;
 	} | null>(null);
+	const [batchResults, setBatchResults] = useState<MemberTeamInvitationBatchResult[] | null>(null);
+	const [retryingIndex, setRetryingIndex] = useState<number | null>(null);
 	const [resendingID, setResendingID] = useState<string | null>(null);
 	const [revokeTarget, setRevokeTarget] = useState<TeamInvitation | null>(null);
 
 	const invitations = data?.invitations ?? [];
 	const isOwner = myRole === "owner";
+	const isSubmitting = isCreating || isBatchCreating;
+	const statusLabel = (status: string) => t(`teams.inviteStatus_${status}`, { defaultValue: status });
+
+	const batchSummary = (results: MemberTeamInvitationBatchResult[]) => {
+		const succeeded = results.filter((item) => item.ok).length;
+		return { succeeded, failed: results.length - succeeded };
+	};
 
 	const onCreate = async () => {
-		const trimmed = email.trim();
-		if (!trimmed) {
+		const emails = parseInviteeEmails(emailInput);
+		if (emails.length === 0) {
 			toast.error(t("memberTeamWorkspace.invitations.emailRequired"));
 			return;
 		}
+		if (emails.length > MAX_BATCH_INVITEES) {
+			toast.error(t("memberTeamWorkspace.invitations.tooMany", { max: MAX_BATCH_INVITEES }));
+			return;
+		}
+		if (emails.length === 1) {
+			const trimmed = emails[0];
+			try {
+				const res = await createInvitation({ teamID, body: { email: trimmed, role } }).unwrap();
+				setIssued({
+					email: trimmed,
+					token: res.token,
+					link: res.link,
+					emailStatus: res.email_status ?? res.invitation?.email_delivery?.status,
+					emailDelivery: res.email_delivery ?? res.invitation?.email_delivery,
+				});
+				setBatchResults(null);
+				setEmailInput("");
+				setRole("member");
+				setSheetOpen(false);
+				toast.success(t("memberTeamWorkspace.invitations.created", { email: trimmed }));
+			} catch (e) {
+				toast.error(getErrorMessage(e));
+			}
+			return;
+		}
 		try {
-			const res = await createInvitation({ teamID, body: { email: trimmed, role } }).unwrap();
-			setIssued({
-				email: trimmed,
-				token: res.token,
-				link: res.link,
-				emailStatus: res.email_status ?? res.invitation?.email_delivery?.status,
-				emailDelivery: res.email_delivery ?? res.invitation?.email_delivery,
-			});
-			setEmail("");
+			const res: MemberTeamInvitationBatchResponse = await batchCreateInvitations({
+				teamID,
+				body: { invitees: emails.map((email) => ({ email, role })) },
+			}).unwrap();
+			setBatchResults(res.results);
+			setIssued(null);
+			setEmailInput("");
 			setRole("member");
 			setSheetOpen(false);
-			toast.success(t("memberTeamWorkspace.invitations.created", { email: trimmed }));
+			const succeeded = res.succeeded;
+			const failed = res.failed;
+			if (failed === 0) {
+				toast.success(t("memberTeamWorkspace.invitations.batchAllSucceeded", { count: succeeded }));
+			} else if (succeeded === 0) {
+				toast.error(t("memberTeamWorkspace.invitations.batchAllFailed", { failed }));
+			} else {
+				toast.warning(t("memberTeamWorkspace.invitations.batchPartial", { succeeded, failed }));
+			}
 		} catch (e) {
 			toast.error(getErrorMessage(e));
+		}
+	};
+
+	const onRetryBatchItem = async (index: number) => {
+		if (!batchResults || retryingIndex !== null) return;
+		const target = batchResults[index];
+		if (!target || target.ok) return;
+		setRetryingIndex(index);
+		try {
+			const targetRole = (target.role as TeamRole) || role || "member";
+			const res = await batchCreateInvitations({
+				teamID,
+				body: { invitees: [{ email: target.email, role: targetRole }] },
+			}).unwrap();
+			const updated = res.results[0];
+			if (updated) {
+				setBatchResults((prev) => {
+					if (!prev) return prev;
+					const next = [...prev];
+					next[index] = updated;
+					return next;
+				});
+				if (updated.ok) {
+					toast.success(t("memberTeamWorkspace.invitations.retrySucceeded", { email: updated.email }));
+				} else {
+					toast.error(updated.reason || t("memberTeamWorkspace.invitations.retryFailed"));
+				}
+			}
+		} catch (e) {
+			toast.error(getErrorMessage(e));
+		} finally {
+			setRetryingIndex(null);
 		}
 	};
 
@@ -171,13 +260,113 @@ export default function TeamWorkspaceInvitationsTab({ teamID, myRole }: Props) {
 				</Card>
 			) : null}
 
+			{batchResults ? (
+				<Card data-testid="member-team-invitations-batch-results">
+					<CardHeader>
+						<CardTitle className="text-base">{t("memberTeamWorkspace.invitations.batchResultsTitle")}</CardTitle>
+						<CardDescription>{t("memberTeamWorkspace.invitations.batchResultsSummary", batchSummary(batchResults))}</CardDescription>
+					</CardHeader>
+					<CardContent>
+						<Table data-testid="member-team-invitations-batch-results-table">
+							<TableHeader>
+								<TableRow>
+									<TableHead>{t("memberTeamWorkspace.invitations.colEmail")}</TableHead>
+									<TableHead>{t("memberTeamWorkspace.invitations.colRole")}</TableHead>
+									<TableHead>{t("memberTeamWorkspace.invitations.colStatus")}</TableHead>
+									<TableHead>{t("memberTeamWorkspace.invitations.batchDetail")}</TableHead>
+									<TableHead>{t("memberTeamWorkspace.invitations.colActions")}</TableHead>
+								</TableRow>
+							</TableHeader>
+							<TableBody>
+								{batchResults.map((item, index) => (
+									<TableRow key={`${item.email}-${index}`} data-testid={`member-team-invitation-batch-result-${index}`}>
+										<TableCell className="font-medium">{item.email}</TableCell>
+										<TableCell>
+											<Badge variant="outline">{t(`teams.role_${item.role ?? "member"}`, { defaultValue: item.role ?? "member" })}</Badge>
+										</TableCell>
+										<TableCell>
+											<Badge
+												variant={item.ok ? "success" : "destructive"}
+												data-testid={`member-team-invitation-batch-result-state-${index}`}
+											>
+												{item.ok
+													? t("memberTeamWorkspace.invitations.batchItemSucceeded")
+													: t("memberTeamWorkspace.invitations.batchItemFailed")}
+											</Badge>
+										</TableCell>
+										<TableCell>
+											{item.ok ? (
+												<EmailDeliveryStatusView
+													status={item.email_status ?? item.email_delivery?.status}
+													lastError={item.email_delivery?.last_error}
+													testID={`member-team-invitation-batch-result-email-${index}`}
+													showHint={false}
+												/>
+											) : (
+												<span className="text-destructive text-xs" data-testid={`member-team-invitation-batch-result-reason-${index}`}>
+													{item.reason || t("memberTeamWorkspace.invitations.batchItemFailed")}
+												</span>
+											)}
+										</TableCell>
+										<TableCell>
+											<div className="flex flex-wrap items-center gap-1">
+												{item.ok ? (
+													<Button
+														variant="ghost"
+														size="sm"
+														onClick={() => copyLink(item.token)}
+														disabled={!item.token}
+														data-testid={`member-team-invitation-batch-result-copy-${index}`}
+													>
+														<Copy className="mr-1 h-3.5 w-3.5" />
+														{t("memberTeamWorkspace.invitations.copy")}
+													</Button>
+												) : (
+													<Button
+														variant="outline"
+														size="sm"
+														onClick={() => void onRetryBatchItem(index)}
+														disabled={retryingIndex !== null}
+														data-testid={`member-team-invitation-batch-result-retry-${index}`}
+													>
+														{retryingIndex === index ? (
+															<Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+														) : (
+															<RotateCcw className="mr-1 h-3.5 w-3.5" />
+														)}
+														{t("memberTeamWorkspace.invitations.retry")}
+													</Button>
+												)}
+											</div>
+										</TableCell>
+									</TableRow>
+								))}
+							</TableBody>
+						</Table>
+					</CardContent>
+				</Card>
+			) : null}
+
 			<Card>
 				<CardHeader className="flex flex-row items-start justify-between gap-3">
 					<div>
 						<CardTitle className="text-base">{t("memberTeamWorkspace.invitations.title")}</CardTitle>
 						<CardDescription>{t("memberTeamWorkspace.invitations.description")}</CardDescription>
 					</div>
-					<div className="flex items-center gap-2">
+					<div className="flex flex-wrap items-center gap-2">
+						<Select value={statusFilter} onValueChange={(value) => setStatusFilter(value)}>
+							<SelectTrigger className="w-36" data-testid="member-team-invitations-status-filter">
+								<SelectValue placeholder={t("memberTeamWorkspace.invitations.statusFilter")} />
+							</SelectTrigger>
+							<SelectContent>
+								<SelectItem value="all">{t("memberTeamWorkspace.invitations.filterAll")}</SelectItem>
+								<SelectItem value="pending">{statusLabel("pending")}</SelectItem>
+								<SelectItem value="expired">{statusLabel("expired")}</SelectItem>
+								<SelectItem value="accepted">{statusLabel("accepted")}</SelectItem>
+								<SelectItem value="declined">{statusLabel("declined")}</SelectItem>
+								<SelectItem value="revoked">{statusLabel("revoked")}</SelectItem>
+							</SelectContent>
+						</Select>
 						<Button
 							variant="outline"
 							size="sm"
@@ -231,7 +420,20 @@ export default function TeamWorkspaceInvitationsTab({ teamID, myRole }: Props) {
 												</Badge>
 											</TableCell>
 											<TableCell>
-												<Badge variant={invitationStatusVariant(invitation.status)}>{invitation.status}</Badge>
+												<Badge
+													variant={invitationStatusVariant(invitation.status)}
+													data-testid={`member-team-invitation-status-${invitation.id}`}
+												>
+													{statusLabel(invitation.status)}
+												</Badge>
+												{pending && invitation.status === "expired" ? (
+													<span
+														className="text-muted-foreground mt-1 block text-[10px]"
+														data-testid={`member-team-invitation-resendable-hint-${invitation.id}`}
+													>
+														{t("memberTeamWorkspace.invitations.expiredResendableHint")}
+													</span>
+												) : null}
 											</TableCell>
 											<TableCell>
 												<EmailDeliveryStatusView
@@ -300,14 +502,17 @@ export default function TeamWorkspaceInvitationsTab({ teamID, myRole }: Props) {
 					<div className="flex-1 space-y-4 overflow-y-auto px-4">
 						<div className="space-y-1">
 							<Label htmlFor="member-team-invite-email">{t("memberTeamWorkspace.invitations.colEmail")}</Label>
-							<Input
+							<Textarea
 								id="member-team-invite-email"
-								type="email"
-								value={email}
-								onChange={(e) => setEmail(e.target.value)}
-								placeholder="teammate@example.com"
+								value={emailInput}
+								onChange={(e) => setEmailInput(e.target.value)}
+								placeholder={t("memberTeamWorkspace.invitations.emailsPlaceholder")}
+								rows={4}
 								data-testid="member-team-invitation-email-input"
 							/>
+							<p className="text-muted-foreground text-xs" data-testid="member-team-invitation-email-hint">
+								{t("memberTeamWorkspace.invitations.emailsHint", { max: MAX_BATCH_INVITEES })}
+							</p>
 						</div>
 						<div className="space-y-1">
 							<Label>{t("memberTeamWorkspace.invitations.colRole")}</Label>
@@ -324,7 +529,7 @@ export default function TeamWorkspaceInvitationsTab({ teamID, myRole }: Props) {
 						</div>
 					</div>
 					<SheetFooter>
-						<Button onClick={() => void onCreate()} isLoading={isCreating} data-testid="member-team-invitation-submit">
+						<Button onClick={() => void onCreate()} isLoading={isSubmitting} data-testid="member-team-invitation-submit">
 							{t("memberTeamWorkspace.invitations.submit")}
 						</Button>
 						<Button variant="outline" onClick={() => setSheetOpen(false)} data-testid="member-team-invitation-cancel">

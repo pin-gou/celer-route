@@ -21,7 +21,7 @@ sidebar_position: 5
 | 成员列表 | ✅ | ✅ | ❌ 403 | ❌ 404 |
 | 修改成员角色 | ✅（含 owner；最后一名 active owner 不可降级 409） | ✅ 仅 `member ↔ admin`；不可操作 owner、不可授予 owner | ❌ 403 | ❌ 404 |
 | 移除成员 | ✅（不可移除最后一名 active owner 409） | ✅ 仅普通 `member` | ❌ 403 | ❌ 404 |
-| 邀请列表 / 创建 / 重发 / 吊销 | ✅（可邀请 owner/admin/member） | ✅（不可邀请 owner） | ❌ 403 | ❌ 404 |
+| 邀请列表 / 创建 / 批量创建（最多 50）/ 重发 / 吊销 | ✅（可邀请 owner/admin/member；管理员/团队端逐项结果） | ✅（不可邀请 owner；批量逐项该项 403，其余继续） | ❌ 403 | ❌ 404 |
 | `join_team` / `add_vk` 申请审批与拒绝 | ✅ 仅本团队 | ✅ 仅本团队 | ❌ 403 | ❌ 404 |
 | `extend_quota` 申请 | ❌ 403（平台管理员专属） | ❌ 403 | ❌ 403 | ❌ 404 |
 | 团队模型策略读写 | ✅ | ✅ | ❌ 403 | ❌ 404 |
@@ -44,10 +44,18 @@ sidebar_position: 5
 
 - **概览**：团队名称/描述、成员计数、团队预算水位（只读）、只读模型策略摘要、只读定价档、
   共享模板虚拟密钥安全视图（仅 `id/name/is_active/status/expires_at`，绝不返回
-  provider key 元数据或密钥值）、以及「即将过期 / 已过期密钥」只读提醒卡片（团队自有模板与
-  成员 `scope_team_id` 密钥中 7 天内过期或已过期项，只展示安全字段；不做强制轮换策略）。
+  provider key 元数据或密钥值）、「即将过期 / 已过期密钥」只读提醒卡片（团队自有模板与
+  成员 `scope_team_id` 密钥中 7 天内过期或已过期项，只展示安全字段；不做强制轮换策略），以及
+  **成员加入管道卡片**（additive `onboarding_pipeline`：已加入成员、待接受邀请、48 小时内即将过期、
+  已过期邀请、待审批 `join_team`；仅聚合计数，不含 token/链接/邮箱，可跳转邀请/申请 Tab；聚合查询失败
+  降级为 0 并告警）。
 - **成员**：成员列表、角色下拉调整、移除确认（软删 + 停用该团队作用域 VK）。
-- **邀请**：列表、创建一次性链接（沿用 7 天 TTL 与既有 token 规则）、重发（轮换 token 并续期）、吊销。
+- **邀请**：列表（本地化 effective 状态徽标 + `pending/expired/accepted/declined/revoked` 服务端筛选；`resendable`
+  区分“过期但底层仍 pending 可重发/吊销”与持久化终态）、创建一次性链接（沿用 7 天 TTL 与既有 token 规则）、
+  **批量创建**（文本域逗号/换行分隔最多 50 个邮箱，统一角色，逐项结果卡片展示成功与脱敏失败原因；失败项可单条重试，
+  重试不会清空已成功结果；批内重复/非法邮箱/active 成员/团队 admin 邀请 owner 逐项失败）、重发（轮换 token 并续期）、吊销。
+  即将过期（48h 内）邀请由 sidekiq 每日任务提醒：已有 active 账号写一次 `invitation.expiring` 站内通知（固定 `/member/invitations`），
+  启用事务邮件时再排队一次 `invitation.reminder` 邮件；SMTP 默认关闭时零投递行/零网络。
   若被邀请邮箱已是 active 账号，创建/重发会 best-effort 写一条 `invitation.received` 站内通知（链接固定
   `/member/invitations`，不含 token；同一邀请重发按邀请 id 去重），成员可在成员门户「团队邀请」收件箱直接接受，
   无需再次输入密码且不会撤销既有会话；新邮箱/disabled/pending 用户仍依赖邮件或手动复制 `/invite/<token>` 链接。
@@ -100,8 +108,8 @@ sidebar_position: 5
   [告警运营化与团队告警中心](/features/team-alerts)、[站内通知中心](/features/notifications)）；
   团队审计只读已落地（P5b，团队侧不提供导出，CSV 导出仅平台管理员）；
   外部通知通道（SMTP/Slack）默认关闭且仅由平台管理员通过 `config.json` 配置，SMTP 同时可承载
-  邀请/密码重置事务邮件（团队工作台邀请列表展示投递状态，未配置或失败时可复制链接；已有 active 账号的邀请还会写入
-  成员站内收件箱 `/member/invitations`，成员接受无需重输密码）；团队不可配置
-  外部通道或凭据，也不可创建/修改/启停/删除告警规则（告警规则与 webhook 通道仍仅平台管理员维护）；
-  外部供应商 usage API 自动拉取/定时对账与团队对账 apply 不在团队能力内。
-  不做强制密钥轮换策略 / API key scope / IP allowlist；不做 OIDC/SSO/SAML/LDAP、member 2FA 与多节点共享登录限流。
+  邀请/密码重置事务邮件及即将过期提醒 `invitation.reminder`（团队工作台邀请列表展示投递状态，未配置或失败时可复制链接；
+  已有 active 账号的邀请还会写入成员站内收件箱 `/member/invitations`，成员接受无需重输密码）；团队不可配置
+  外部通道或凭据，也不可访问全局用户目录/用户搜索（已有用户选择器仅平台管理员管理端可用），也不可创建/修改/启停/删除
+  告警规则（告警规则与 webhook 通道仍仅平台管理员维护）；外部供应商 usage API 自动拉取/定时对账与团队对账 apply 不在团队能力内。
+  不做公开自助注册/团队发现/自助加入入口；不做强制密钥轮换策略 / API key scope / IP allowlist；不做 OIDC/SSO/SAML/LDAP、member 2FA 与多节点共享登录限流。

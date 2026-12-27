@@ -23,7 +23,7 @@ celer-route 提供默认开启的**站内通知**能力：事件发生时在业�
 | `audience` | `user`（成员通知）或 `admin`（管理员通知），默认 `user` |
 | `user_id` | 成员收件人 user id；`audience=admin` 时为空（当前单 admin 模型） |
 | `team_id` | 团队作用域归属（可空） |
-| `kind` | 事件类型，如 `key_request.approved`、`invitation.received`、`invitation.accepted`、`invitation.declined`、`team.role_changed`、`quota.updated`、`virtual_key.expiring` |
+| `kind` | 事件类型，如 `key_request.approved`、`invitation.received`、`invitation.accepted`、`invitation.declined`、`invitation.expiring`、`team.role_changed`、`quota.updated`、`virtual_key.expiring` |
 | `title` / `body` | 固定模板生成的标题与正文；**禁止包含密钥、令牌、密码或请求 payload** |
 | `link` | 仅允许固定站内相对路径（如 `/member/requests`、`/member/invitations`、`/member/keys`、`/member/teams/{id}`、`/workspace/...`） |
 | `target_id` | 可选去重句柄（如到期提醒的 virtual key id），不向用户展示敏感信息 |
@@ -70,6 +70,7 @@ celer-route 提供默认开启的**站内通知**能力：事件发生时在业�
 | 审批通过/拒绝（管理员与团队工作台两条路径） | 申请成员 | 链接 `/member/requests`；`extend_quota` 批准并实际落额时额外写 `quota.updated` |
 | 成员撤回申请 | 本团队 active `owner`/`admin` | 可选提示，不影响撤回 |
 | 邀请创建/重发（`team_invite`） | 被邀请邮箱匹配的现有 **active** 成员 | `kind=invitation.received`；link 固定 `/member/invitations`；不含 token；团队名/角色脱敏；新邮箱/disabled/pending/密码重置不写；同一邀请 resend 按 `target_id=邀请 id` 去重 |
+| 邀请即将过期提醒（每日任务） | 被邀请邮箱匹配的现有 **active** 成员 | `kind=invitation.expiring`；48 小时内过期且 usable pending 的 `team_invite`；link 固定 `/member/invitations`，固定模板仅含角色枚举与到期时间；不含 token/密码；按 `(kind, user_id, target_id=邀请 id)` 去重只提醒一次；新邮箱/pending/disabled 不写站内通知（启用事务邮件时仍发送邮件提醒） |
 | 邀请接受 | 本团队 active `owner`/`admin`（排除接受者本人） | `kind=invitation.accepted` |
 | 邀请拒绝 | 创建者/团队 `owner`/`admin`；管理员创建的邀请通知 `audience=admin` | `kind=invitation.declined`；不可定位时跳过 |
 | 团队成员角色变更/移除 | 被操作用户（仅当用户仍存在） | 链接 `/member/home` |
@@ -94,6 +95,20 @@ sidekiq 任务 `virtual_key_expiry_reminder` 随服务注册，24 小时 ticker 
 - 按 `(kind, user_id, target_id=vk.id)` 去重，重复 tick 不会重复提醒。
 - 不读取密钥明文/值（只查询安全元数据列），标题/正文不包含密钥名、值或凭据。
 
+## 邀请即将过期提醒后台任务
+
+sidekiq 任务 `invitation_expiry_reminder` 随服务注册，24 小时 ticker 触发（48 小时窗口与批量 200 均为
+代码常量，无新增配置项/环境变量；首次 tick 在启动后 24 小时；确定性日 job id +
+分区键 `invitation_expiry_reminder` 使多节点同一天只跑一次并串行）：
+
+- 仅扫描 `purpose=team_invite`、`status=pending`、`expires_at ∈ (now, now+48h]` 的可用邀请
+  （查询不加载 token 列）；已接受/已拒绝/已吊销/已过期/密码重置邀请不提醒。
+- 对匹配现有 active 用户的邀请写 dedupe 的 `invitation.expiring` 站内通知（link `/member/invitations`）。
+- 若 `notifications.smtp` 事务邮件已启用且配置有效 `public_base_url`，再按邀请 id 去重排队一条
+  `invitation.reminder` 异步邮件（投递行不存 token/链接/正文；SMTP 关闭/未配置时零投递行、零网络）；
+  邮件发送前仍由 worker 校验邀请是否 usable，过期/终止则跳过。
+- 单行失败只计数告警不中断其它邀请；列表查询失败由 runner/ticker 记录告警不崩进程。
+
 ## 安全边界与前端
 
 - **无凭据/无 payload**：事件调用方只使用固定模板与安全枚举（角色、请求类型等），不拼接
@@ -105,6 +120,6 @@ sidekiq 任务 `virtual_key_expiry_reminder` 随服务注册，24 小时 ticker 
 - **前端铃铛**：成员端在门户页头、管理员端在侧栏底部（不新增主导航项）。未读数每 30 秒轮询，
   页面失焦/隐藏时暂停（`skipPollingIfUnfocused`）；登出后组件卸载或缓存重置不再请求。支持
   未读筛选、分页、单条点击已读并按安全 link 站内跳转、全部已读。
-- **未实现边界**：P2b 站内通知事件的外部投递（告警事件的可选 SMTP/Slack 通道见
-  [外部通知通道](./notification-channels)）、usage API、通知留存清理 job、通知自动重发、团队
-  自定义订阅、多管理员 per-recipient 已读状态。
+- **未实现边界**：P2b 站内通知事件的外部投递（告警事件的可选 SMTP/Slack 通道与事务邮件提醒见
+  [外部通知通道](./notification-channels)）、usage API、通知自动重发、团队自定义订阅、多管理员
+  per-recipient 已读状态；通知留存清理仅在显式配置 `notifications.retention_days > 0` 时启用。

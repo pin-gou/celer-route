@@ -285,6 +285,9 @@ type BifrostHTTPServer struct {
 	// externalNotificationJobOnce guards the one-time registration + periodic
 	// ticker for the opt-in external notification delivery drain job.
 	externalNotificationJobOnce sync.Once
+	// invitationExpiryJobOnce guards the one-time registration + periodic
+	// ticker for the daily team-invitation expiry reminder job.
+	invitationExpiryJobOnce sync.Once
 	// reconciliationScheduleJobOnce guards the one-time registration + periodic
 	// ticker for the opt-in reconciliation schedule job (default disabled).
 	reconciliationScheduleJobOnce sync.Once
@@ -2851,6 +2854,39 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 						if _, err := jobs.EnqueueExternalNotificationDeliveryNow(tickerCtx, s.SidekiqRunner); err != nil {
 							if logger != nil {
 								logger.Warn("failed to enqueue periodic external notification delivery job: %v", err)
+							}
+						}
+					}
+				}
+			}()
+		})
+	}
+	// Daily team-invitation expiry reminder (J3): scans usable pending
+	// team_invite rows expiring within 48h, writes deduped in-app
+	// notifications for matching active users, and queues deduped
+	// invitation.reminder emails only when transactional email is enabled
+	// (SMTP disabled => zero delivery rows/network). First tick fires after
+	// 24h; cadence/window are code constants.
+	if s.SidekiqRunner != nil && s.Config.ConfigStore != nil {
+		s.invitationExpiryJobOnce.Do(func() {
+			invExpiryJob := jobs.NewInvitationExpiryJob(s.Config.ConfigStore, extNotifyService, logger)
+			s.SidekiqRunner.Register(invExpiryJob.Kind(), invExpiryJob.Handle)
+			tickerCtx := ctx
+			if tickerCtx == nil {
+				tickerCtx = context.Background()
+			}
+			go func() {
+				defer recoverServerGoroutinePanic("invitation-expiry-reminder")
+				ticker := time.NewTicker(jobs.InvitationExpiryJobInterval)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-tickerCtx.Done():
+						return
+					case <-ticker.C:
+						if _, err := jobs.EnqueueInvitationExpiryNow(tickerCtx, s.SidekiqRunner, invExpiryJob, time.Now().UTC()); err != nil {
+							if logger != nil {
+								logger.Warn("failed to enqueue periodic invitation expiry reminder: %v", err)
 							}
 						}
 					}

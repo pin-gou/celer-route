@@ -21,7 +21,7 @@ import {
 } from "@/lib/store";
 import type { MemberInvitation, MemberInvitationStatusFilter } from "@/lib/store/apis/memberInvitationsApi";
 import { Link } from "@tanstack/react-router";
-import { BookOpen, CheckCircle2, Home, Inbox, RefreshCw, Settings2, Users, XCircle } from "lucide-react";
+import { BookOpen, CheckCircle2, ClipboardList, Home, Inbox, KeyRound, RefreshCw, Settings2, Users, XCircle } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -181,6 +181,24 @@ export default function MemberInvitationsView() {
 							<Link to="/member/setup-guide" data-testid="member-invitations-accepted-setup-guide">
 								<BookOpen className="mr-1.5 h-4 w-4" />
 								{t("memberInvitations.goToSetupGuide")}
+							</Link>
+						</Button>
+						<Button asChild variant="outline" size="sm">
+							<Link to="/member/keys" data-testid="member-invitations-accepted-keys">
+								<KeyRound className="mr-1.5 h-4 w-4" />
+								{t("memberInvitations.goToKeys")}
+							</Link>
+						</Button>
+						<Button asChild variant="outline" size="sm">
+							<Link to="/member/requests" data-testid="member-invitations-accepted-requests">
+								<ClipboardList className="mr-1.5 h-4 w-4" />
+								{t("memberInvitations.goToRequests")}
+							</Link>
+						</Button>
+						<Button asChild variant="outline" size="sm">
+							<Link to="/member/models" data-testid="member-invitations-accepted-models">
+								<BookOpen className="mr-1.5 h-4 w-4" />
+								{t("memberInvitations.goToModels")}
 							</Link>
 						</Button>
 						<Button asChild variant="outline" size="sm">

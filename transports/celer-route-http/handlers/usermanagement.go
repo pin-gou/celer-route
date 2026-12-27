@@ -65,6 +65,10 @@ func (h *UserManagementHandler) RegisterRoutes(r *router.Router, adminMW ...sche
 func (h *UserManagementHandler) listUsers(ctx *fasthttp.RequestCtx) {
 	status := string(ctx.QueryArgs().Peek("status"))
 	role := string(ctx.QueryArgs().Peek("role"))
+	search := strings.TrimSpace(string(ctx.QueryArgs().Peek("search")))
+	if len(search) > 200 {
+		search = search[:200]
+	}
 	limit := intFromQuery(ctx, "limit", 50)
 	offset := intFromQuery(ctx, "offset", 0)
 	if limit > 500 {
@@ -73,7 +77,7 @@ func (h *UserManagementHandler) listUsers(ctx *fasthttp.RequestCtx) {
 	if limit < 1 {
 		limit = 50
 	}
-	rows, total, err := h.store.ListUsers(ctx, status, role, limit, offset)
+	rows, total, err := h.store.ListUsers(ctx, status, role, search, limit, offset)
 	if err != nil {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to list users: %v", err))
 		return

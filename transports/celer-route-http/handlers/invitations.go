@@ -73,6 +73,7 @@ func (h *InvitationHandler) limiter() *PublicRateLimiter {
 // session.
 func (h *InvitationHandler) RegisterRoutes(r *router.Router, adminMW ...schemas.BifrostHTTPMiddleware) {
 	r.POST("/api/governance/teams/{team_id}/invitations", lib.ChainMiddlewares(h.createInvitation, adminMW...))
+	r.POST("/api/governance/teams/{team_id}/invitations/batch", lib.ChainMiddlewares(h.batchCreateInvitations, adminMW...))
 	r.GET("/api/governance/teams/{team_id}/invitations", lib.ChainMiddlewares(h.listInvitations, adminMW...))
 	r.POST("/api/governance/teams/{team_id}/invitations/{inv_id}/revoke", lib.ChainMiddlewares(h.revokeInvitation, adminMW...))
 	r.POST("/api/governance/teams/{team_id}/invitations/{inv_id}/resend", lib.ChainMiddlewares(h.resendInvitation, adminMW...))
@@ -172,6 +173,43 @@ func (h *InvitationHandler) createInvitation(ctx *fasthttp.RequestCtx) {
 		"email_status":   emailStatus.Status,
 		"email_delivery": emailDeliveryMapFromStatus(emailStatus),
 	}, fasthttp.StatusCreated)
+}
+
+// batchCreateInvitations handles POST /api/governance/teams/:id/invitations/batch.
+// Additive batch endpoint: accepts up to 50 invitees and returns per-item
+// results (partial failure never rolls back earlier successes). Single-item
+// creation keeps its existing 201 endpoint.
+func (h *InvitationHandler) batchCreateInvitations(ctx *fasthttp.RequestCtx) {
+	teamID := ctx.UserValue("team_id").(string)
+	if teamID == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "team_id is required")
+		return
+	}
+	if _, err := h.store.GetTeam(ctx, teamID); err != nil {
+		if errors.Is(err, configstore.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusNotFound, "Team not found")
+			return
+		}
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to load team: %v", err))
+		return
+	}
+	items, ttl, errMsg := parseBatchInvitationPayload(ctx.PostBody())
+	if errMsg != "" {
+		SendError(ctx, fasthttp.StatusBadRequest, errMsg)
+		return
+	}
+	creatorID := h.adminUserIDFromContext(ctx)
+	out := processInvitationBatch(batchInvitationOptions{
+		TeamID:     teamID,
+		ActorType:  auditActorAdmin,
+		ActorID:    creatorID,
+		TTL:        ttl,
+		Items:      items,
+		NotifySvc:  h.notifications,
+		Store:      h.store,
+		PersistCtx: ctx,
+	})
+	SendJSON(ctx, out)
 }
 
 // listInvitations handles GET /api/governance/teams/:id/invitations.
@@ -727,10 +765,16 @@ func (h *InvitationHandler) acceptInvitation(ctx *fasthttp.RequestCtx) {
 	// applies immediately (no-op when no quota row exists).
 	reloadTeamMemberQuota(ctx, h.governanceManager, result.Invitation.TeamID, result.User.ID, "accepting invitation")
 	notifyInvitationAcceptedBestEffort(ctx, h.store, result.Invitation.TeamID, result.Invitation.ID, result.User.ID)
+	teamName := ""
+	if team, terr := h.store.GetTeam(ctx, result.Invitation.TeamID); terr == nil && team != nil {
+		teamName = team.Name
+	}
 	SendJSONWithStatus(ctx, map[string]any{
 		"message":          "Invitation accepted",
 		"user":             memberUserView(result.User),
 		"team_id":          result.Invitation.TeamID,
+		"team_name":        teamName,
+		"role_in_team":     result.Invitation.RoleInTeam,
 		"existing_account": result.ExistingAccount,
 		"accepted_via":     result.AcceptedVia,
 	}, fasthttp.StatusCreated)

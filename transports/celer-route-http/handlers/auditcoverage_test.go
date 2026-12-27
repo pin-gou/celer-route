@@ -30,6 +30,7 @@ func TestAuditActionCoverageChecklist(t *testing.T) {
 		{"membervirtualkeys.go", []string{"member_vk.rotate", "member_vk.disable"}},
 		{"memberselftest.go", []string{"virtual_key.self_test_token_issue", "virtual_key.self_test", "virtual_key.self_test_fail"}},
 		{"invitations.go", []string{"invitation.create", "invitation.resend", "invitation.revoke", "invitation.accept", "invitation.decline", "team_member.role_change", "team_member.remove"}},
+		{"invitationbatch.go", []string{"invitation.create", "invitation.batch_create"}},
 		{"memberinvitations.go", []string{"invitation.accept", "invitation.decline"}},
 		{"passwordresets.go", []string{"user.password_reset_accept", "user.password_reset_decline"}},
 		{"keyrequests.go", []string{"key_request.approve", "key_request.reject"}},
@@ -70,7 +71,7 @@ func TestAuditWhitelistExcludesSecretFields(t *testing.T) {
 		assert.Falsef(t, exists, "audit whitelist must not allow sensitive field %q", key)
 	}
 	// Known safe fields stay allowed.
-	for _, key := range []string{"role", "role_in_team", "status", "reason", "purpose", "existing_account", "reconciliation_id", "ratio", "provider"} {
+	for _, key := range []string{"role", "role_in_team", "status", "reason", "purpose", "existing_account", "reconciliation_id", "ratio", "provider", "succeeded", "failed"} {
 		_, exists := auditAllowedFields[key]
 		assert.Truef(t, exists, "audit whitelist missing safe field %q", key)
 	}

@@ -77,6 +77,15 @@ export interface MemberTeamExpiringVirtualKey {
 	expires_at: string;
 }
 
+export interface MemberTeamOnboardingPipeline {
+	active_members: number;
+	pending_invitations: number;
+	expiring_soon_invitations: number;
+	expiring_window_hours?: number;
+	expired_invitations: number;
+	pending_join_requests: number;
+}
+
 export interface MemberTeamWorkspaceOverview {
 	id: string;
 	name: string;
@@ -84,6 +93,8 @@ export interface MemberTeamWorkspaceOverview {
 	my_role: TeamRole;
 	member_count: number;
 	invited_count: number;
+	/** Additive J3 safe onboarding pipeline counts (no token/link/email). */
+	onboarding_pipeline?: MemberTeamOnboardingPipeline;
 	budgets: MemberTeamWorkspaceBudget[];
 	rate_limit?: {
 		id: string;
@@ -130,6 +141,40 @@ export interface MemberTeamInvitationResendResponse {
 	expires_at: string;
 	email_status?: string;
 	email_delivery?: EmailDeliveryStatus;
+}
+
+export interface MemberTeamInvitationBatchItemInput {
+	email: string;
+	role?: TeamRole;
+}
+
+export interface MemberTeamInvitationBatchResult {
+	ok: boolean;
+	email: string;
+	role?: string;
+	status_code?: number;
+	code?: string;
+	reason?: string;
+	invitation?: TeamInvitation;
+	invitation_id?: string;
+	/** Manual fallback token/link; shown only for successful items, never persisted by the UI. */
+	token?: string;
+	link?: string;
+	email_status?: string;
+	email_delivery?: EmailDeliveryStatus;
+}
+
+export interface MemberTeamInvitationBatchResponse {
+	results: MemberTeamInvitationBatchResult[];
+	total: number;
+	succeeded: number;
+	failed: number;
+}
+
+export interface MemberTeamInvitationBatchRequest {
+	invitees: MemberTeamInvitationBatchItemInput[];
+	role?: TeamRole;
+	ttl_seconds?: number;
 }
 
 export interface MemberTeamKeyRequestListParams extends Pick<KeyRequestListParams, "status" | "kind" | "limit" | "offset"> {}
@@ -265,6 +310,20 @@ export const memberTeamWorkspaceApi = baseApi.injectEndpoints({
 		>({
 			query: ({ teamID, body }) => ({
 				url: `${teamPath(teamID)}/invitations`,
+				method: "POST",
+				body,
+			}),
+			invalidatesTags: (_r, _e, { teamID }) => [
+				{ type: "TeamInvitations", id: `member:${teamID}` },
+				{ type: "MemberTeamWorkspace", id: teamID },
+			],
+		}),
+		batchCreateMemberTeamInvitations: builder.mutation<
+			MemberTeamInvitationBatchResponse,
+			{ teamID: string; body: MemberTeamInvitationBatchRequest }
+		>({
+			query: ({ teamID, body }) => ({
+				url: `${teamPath(teamID)}/invitations/batch`,
 				method: "POST",
 				body,
 			}),
@@ -469,6 +528,7 @@ export const {
 	useRemoveMemberTeamMemberMutation,
 	useListMemberTeamInvitationsQuery,
 	useCreateMemberTeamInvitationMutation,
+	useBatchCreateMemberTeamInvitationsMutation,
 	useResendMemberTeamInvitationMutation,
 	useRevokeMemberTeamInvitationMutation,
 	useListMemberTeamKeyRequestsQuery,

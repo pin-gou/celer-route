@@ -40,6 +40,9 @@ export interface AcceptInvitationResponse {
 	message: string;
 	user?: AcceptedInvitationUser;
 	team_id: string;
+	/** Additive J3 onboarding hint: resolved team name and granted team role. */
+	team_name?: string;
+	role_in_team?: string;
 	existing_account?: boolean;
 	accepted_via?: string;
 }

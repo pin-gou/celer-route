@@ -1319,7 +1319,7 @@ func (m *MockConfigStore) GetUserByEmail(ctx context.Context, email string) (*ta
 	return nil, nil
 }
 
-func (m *MockConfigStore) ListUsers(ctx context.Context, status, role string, limit, offset int) ([]tables.TableUser, int64, error) {
+func (m *MockConfigStore) ListUsers(ctx context.Context, status, role, search string, limit, offset int) ([]tables.TableUser, int64, error) {
 	return nil, 0, nil
 }
 
@@ -1408,6 +1408,14 @@ func (m *MockConfigStore) ListInvitations(ctx context.Context, teamID, status st
 
 func (m *MockConfigStore) ListTeamInvitationsByEmail(ctx context.Context, email, status string, limit, offset int) ([]tables.TableInvitation, int64, int64, error) {
 	return nil, 0, 0, nil
+}
+
+func (m *MockConfigStore) ListExpiringTeamInvitations(ctx context.Context, now, cutoff time.Time, afterID string, limit int) ([]tables.TableInvitation, error) {
+	return nil, nil
+}
+
+func (m *MockConfigStore) GetTeamInvitationCounts(ctx context.Context, teamID string, now, cutoff time.Time) (int64, int64, int64, error) {
+	return 0, 0, 0, nil
 }
 
 func (m *MockConfigStore) UpdateInvitation(ctx context.Context, inv *tables.TableInvitation) error {

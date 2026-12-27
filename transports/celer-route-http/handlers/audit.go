@@ -102,6 +102,8 @@ var auditAllowedFields = map[string]struct{}{
 	"refresh_status":            {},
 	"disabled_virtual_keys":     {},
 	"count":                     {},
+	"succeeded":                 {},
+	"failed":                    {},
 	"member_quota_applied":      {},
 	"enabled":                   {},
 	"metric":                    {},

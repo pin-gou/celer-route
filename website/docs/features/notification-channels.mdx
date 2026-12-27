@@ -11,9 +11,9 @@ celer-route 在既有签名 webhook 之外，提供**默认关闭**的外部通�
 
 - **SMTP 邮件**：管理员收件人 `admin_recipients`；团队作用域告警额外发送给该团队 active
   `owner`/`admin` 的用户邮箱（自动去重，仅 active 用户）。
-- **SMTP 事务邮件**：团队邀请（`invitation.team_invite`）与管理员签发的密码重置
-  （`invitation.password_reset`）邮件；收件人**唯一**来自邀请记录的规范化邮箱，绝不使用
-  `admin_recipients`，调用方也不能指定其他收件人或抄送。
+- **SMTP 事务邮件**：团队邀请（`invitation.team_invite`）、管理员签发的密码重置
+  （`invitation.password_reset`）与即将过期提醒（`invitation.reminder`）邮件；收件人**唯一**来自
+  邀请记录的规范化邮箱，绝不使用 `admin_recipients`，调用方也不能指定其他收件人或抄送。
 - **Slack Incoming Webhook**：一条固定格式的安全摘要消息到全局配置的 webhook（仅支持
   incoming webhook，不支持 bot token，权限面最小）。
 
@@ -139,6 +139,10 @@ celer-route 在既有签名 webhook 之外，提供**默认关闭**的外部通�
   邮件风暴；密码重置同理。终态 `sent`/`failed` 以 `system` actor 写持久化审计
   `invitation.email.sent` / `invitation.email.failed`（仅 purpose/channel/attempts/event/delivery id/
   脱敏错误，不含 token、链接、正文、收件人或 SMTP 凭据）；重试过程不刷审计。
+- 即将过期提醒由 sidekiq `invitation_expiry_reminder` 在 48 小时窗口内按邀请 id 去重排队一次
+  `invitation.reminder`（模板使用 Reminder 文案与最新 `/invite/<token>` 链接）；事务邮件未启用、
+  SMTP 禁用或 base URL 缺失时该任务不会写投递行也不会联网。过期/已接受/已吊销邀请在 worker 侧被
+  标记 `disabled` 跳过并不写终态审计。
 - SMTP 禁用或 base URL 缺失时返回明确 `disabled` / `not_configured`（无投递行、无网络调用），
   邀请与重置响应仍保留可复制链接作为手动兜底，前端展示中性提示而非版本说明。
 
@@ -177,6 +181,6 @@ celer-route 在既有签名 webhook 之外，提供**默认关闭**的外部通�
 - 不提供告警事件手动重投界面（投递层已有有界异步重试与历史可查）。
 - 不默认启用任何通道；不提供 SMTP/Slack 的 API 写配置或凭据回显；`public_base_url` 仅支持
   `config.json`（无新增必需环境变量）。
-- 事务邮件仅覆盖团队邀请与管理员密码重置；不做成员站内邀请收件箱/过期提醒（后续阶段）、
-  P2b 站内通知事件的外部邮件扇出、通知留存清理、团队自定义通知订阅。
+- 事务邮件仅覆盖团队邀请、过期提醒（仅在事务邮件启用时）与管理员密码重置；不做公开自助注册/自助加入、
+  P2b 其余站内通知事件的外部邮件扇出、通知留存清理（仅显式配置启用）、团队自定义通知订阅。
 - 事务邮件不投递临时 token/自测 token 链接；投递行与审计绝不包含邀请/重置 token、完整链接或正文。

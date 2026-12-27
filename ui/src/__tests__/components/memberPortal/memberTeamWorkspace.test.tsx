@@ -90,6 +90,14 @@ const overview: MemberTeamWorkspaceOverview = {
 	model_policy_summary: { policy_count: 1, restricted_provider_count: 1 },
 	shared_template_virtual_keys: [{ id: "vk-template", name: "Shared Template", is_active: true, status: "active", expires_at: null }],
 	team_pricing_profile: { team_id: "team-a", mode: "standard", margin_multiplier: 1.2, configured: true },
+	onboarding_pipeline: {
+		active_members: 2,
+		pending_invitations: 3,
+		expiring_soon_invitations: 1,
+		expiring_window_hours: 48,
+		expired_invitations: 2,
+		pending_join_requests: 1,
+	},
 };
 
 describe("TeamWorkspaceOverviewTab", () => {
@@ -105,6 +113,22 @@ describe("TeamWorkspaceOverviewTab", () => {
 		// Safe view never leaks provider key/config metadata fields.
 		expect(shared).not.toContain("provider_configs");
 		expect(shared).not.toContain("config_hash");
+		const pipeline = screen.getByTestId("member-team-overview-onboarding-pipeline");
+		expect(screen.getByTestId("member-team-overview-pipeline-active-members").textContent).toBe("2");
+		expect(screen.getByTestId("member-team-overview-pipeline-pending-invitations").textContent).toBe("3");
+		expect(screen.getByTestId("member-team-overview-pipeline-expiring-invitations").textContent).toBe("1");
+		expect(screen.getByTestId("member-team-overview-pipeline-expired-invitations").textContent).toBe("2");
+		expect(screen.getByTestId("member-team-overview-pipeline-pending-join-requests").textContent).toBe("1");
+		expect(pipeline.textContent).not.toContain("token");
+	});
+
+	it("exposes pipeline navigation actions when a tab callback is provided", () => {
+		const onNavigateTab = vi.fn();
+		render(<TeamWorkspaceOverviewTab overview={overview} onNavigateTab={onNavigateTab} />);
+		fireEvent.click(screen.getByTestId("member-team-overview-open-invitations"));
+		fireEvent.click(screen.getByTestId("member-team-overview-open-requests"));
+		expect(onNavigateTab).toHaveBeenCalledWith("invitations");
+		expect(onNavigateTab).toHaveBeenCalledWith("requests");
 	});
 });
 

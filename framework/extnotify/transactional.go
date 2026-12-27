@@ -296,7 +296,7 @@ func RenderTransactionalEmail(in TransactionalInput) (TransactionalEmail, error)
 	}
 
 	switch in.EventType {
-	case EventInvitationTeamInvite, EventInvitationReminder:
+	case EventInvitationTeamInvite:
 		team := SanitizeUserText(in.TeamName, 160)
 		if team == "" {
 			team = "your team"
@@ -315,6 +315,35 @@ func RenderTransactionalEmail(in TransactionalInput) (TransactionalEmail, error)
 		subject := SanitizeUserText(fmt.Sprintf("[celer-route] Invitation to join %s", team), 300)
 		lines := []string{
 			fmt.Sprintf("%s invited you to join the team \"%s\" on celer-route as %s.", inviter, team, role),
+			"",
+			"Accept the invitation using this link:",
+			link,
+		}
+		if !in.ExpiresAt.IsZero() {
+			lines = append(lines, "", fmt.Sprintf("This invitation expires at %s.", in.ExpiresAt.UTC().Format(time.RFC3339)))
+		}
+		lines = append(lines, "", "If you were not expecting this invitation, you can ignore this email.", "", "This is an automated message from celer-route.")
+		return TransactionalEmail{Subject: subject, Body: strings.Join(lines, "\n"), Link: link, Path: path}, nil
+
+	case EventInvitationReminder:
+		team := SanitizeUserText(in.TeamName, 160)
+		if team == "" {
+			team = "your team"
+		}
+		inviter := SanitizeUserText(in.InviterName, 160)
+		if inviter == "" {
+			inviter = "A team administrator"
+		}
+		role := strings.ToLower(strings.TrimSpace(in.Role))
+		switch role {
+		case tables.TeamMemberRoleOwner, tables.TeamMemberRoleAdmin, tables.TeamMemberRoleMember:
+		default:
+			role = tables.TeamMemberRoleMember
+		}
+		role = SanitizeUserText(role, 32)
+		subject := SanitizeUserText(fmt.Sprintf("[celer-route] Reminder: invitation to join %s", team), 300)
+		lines := []string{
+			fmt.Sprintf("This is a reminder that %s invited you to join the team \"%s\" on celer-route as %s.", inviter, team, role),
 			"",
 			"Accept the invitation using this link:",
 			link,

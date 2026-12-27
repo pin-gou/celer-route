@@ -5,6 +5,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getErrorMessage, useGetMemberTeamOverviewQuery } from "@/lib/store";
 import { Link, useParams } from "@tanstack/react-router";
 import { ArrowLeft, Loader2, RefreshCw, Users } from "lucide-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import TeamWorkspaceAlertsTab from "./teamWorkspaceAlertsTab";
 import TeamWorkspaceAuditTab from "./teamWorkspaceAuditTab";
@@ -25,6 +26,7 @@ export default function MemberTeamWorkspaceView({ teamIDOverride }: Props) {
 	const { t } = useTranslation("governance-ui");
 	const params = useParams({ from: "/member/teams/$teamId" });
 	const teamID = teamIDOverride ?? params.teamId;
+	const [activeTab, setActiveTab] = useState("overview");
 	const { data, isLoading, isFetching, error, refetch } = useGetMemberTeamOverviewQuery(teamID);
 
 	if (isLoading) {
@@ -110,7 +112,7 @@ export default function MemberTeamWorkspaceView({ teamIDOverride }: Props) {
 				</div>
 			</header>
 
-			<Tabs defaultValue="overview" className="space-y-4" data-testid="member-team-workspace-tabs">
+			<Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4" data-testid="member-team-workspace-tabs">
 				<TabsList className="h-auto w-full flex-wrap justify-start">
 					<TabsTrigger value="overview" data-testid="member-team-tab-overview">
 						{t("memberTeamWorkspace.tabs.overview")}
@@ -144,7 +146,7 @@ export default function MemberTeamWorkspaceView({ teamIDOverride }: Props) {
 					</TabsTrigger>
 				</TabsList>
 				<TabsContent value="overview">
-					<TeamWorkspaceOverviewTab overview={overview} />
+					<TeamWorkspaceOverviewTab overview={overview} onNavigateTab={setActiveTab} />
 				</TabsContent>
 				<TabsContent value="members">
 					<TeamWorkspaceMembersTab teamID={teamID} myRole={overview.my_role} />

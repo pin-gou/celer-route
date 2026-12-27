@@ -1,17 +1,27 @@
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { MemberTeamWorkspaceOverview } from "@/lib/store/apis/memberTeamWorkspaceApi";
-import { Building2, Coins, Gauge, KeyRound, ShieldCheck, Users } from "lucide-react";
+import { Building2, ClipboardList, Clock, Coins, Gauge, KeyRound, Mail, ShieldCheck, UserCheck, Users } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 interface Props {
 	overview: MemberTeamWorkspaceOverview;
+	onNavigateTab?: (tab: string) => void;
 }
 
-export default function TeamWorkspaceOverviewTab({ overview }: Props) {
+export default function TeamWorkspaceOverviewTab({ overview, onNavigateTab }: Props) {
 	const { t } = useTranslation("governance-ui");
 	const profile = overview.team_pricing_profile;
+	const pipeline = overview.onboarding_pipeline ?? {
+		active_members: overview.member_count,
+		pending_invitations: overview.invited_count,
+		expiring_soon_invitations: 0,
+		expiring_window_hours: 48,
+		expired_invitations: 0,
+		pending_join_requests: 0,
+	};
 
 	return (
 		<div className="space-y-4" data-testid="member-team-overview">
@@ -111,6 +121,94 @@ export default function TeamWorkspaceOverviewTab({ overview }: Props) {
 					</CardContent>
 				</Card>
 			</div>
+
+			<Card data-testid="member-team-overview-onboarding-pipeline">
+				<CardHeader>
+					<CardTitle className="flex items-center gap-2 text-base">
+						<ClipboardList className="h-4 w-4" />
+						{t("memberTeamWorkspace.overview.pipeline.title")}
+					</CardTitle>
+					<CardDescription>
+						{t("memberTeamWorkspace.overview.pipeline.description", {
+							hours: pipeline.expiring_window_hours ?? 48,
+						})}
+					</CardDescription>
+				</CardHeader>
+				<CardContent className="space-y-4">
+					<div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+						<div className="bg-muted/30 rounded-sm border p-3">
+							<div className="text-muted-foreground flex items-center gap-1 text-xs">
+								<UserCheck className="h-3 w-3" />
+								{t("memberTeamWorkspace.overview.pipeline.activeMembers")}
+							</div>
+							<div className="mt-1 text-xl font-semibold" data-testid="member-team-overview-pipeline-active-members">
+								{pipeline.active_members}
+							</div>
+						</div>
+						<div className="bg-muted/30 rounded-sm border p-3">
+							<div className="text-muted-foreground flex items-center gap-1 text-xs">
+								<Mail className="h-3 w-3" />
+								{t("memberTeamWorkspace.overview.pipeline.pendingInvitations")}
+							</div>
+							<div className="mt-1 text-xl font-semibold" data-testid="member-team-overview-pipeline-pending-invitations">
+								{pipeline.pending_invitations}
+							</div>
+						</div>
+						<div className="bg-muted/30 rounded-sm border p-3">
+							<div className="text-muted-foreground flex items-center gap-1 text-xs">
+								<Clock className="h-3 w-3" />
+								{t("memberTeamWorkspace.overview.pipeline.expiringSoon")}
+							</div>
+							<div className="mt-1 text-xl font-semibold" data-testid="member-team-overview-pipeline-expiring-invitations">
+								{pipeline.expiring_soon_invitations}
+							</div>
+						</div>
+						<div className="bg-muted/30 rounded-sm border p-3">
+							<div className="text-muted-foreground flex items-center gap-1 text-xs">
+								<Mail className="h-3 w-3" />
+								{t("memberTeamWorkspace.overview.pipeline.expiredInvitations")}
+							</div>
+							<div className="mt-1 text-xl font-semibold" data-testid="member-team-overview-pipeline-expired-invitations">
+								{pipeline.expired_invitations}
+							</div>
+						</div>
+						<div className="bg-muted/30 rounded-sm border p-3">
+							<div className="text-muted-foreground flex items-center gap-1 text-xs">
+								<ClipboardList className="h-3 w-3" />
+								{t("memberTeamWorkspace.overview.pipeline.pendingJoinRequests")}
+							</div>
+							<div className="mt-1 text-xl font-semibold" data-testid="member-team-overview-pipeline-pending-join-requests">
+								{pipeline.pending_join_requests}
+							</div>
+						</div>
+					</div>
+					{onNavigateTab ? (
+						<div className="flex flex-wrap gap-2">
+							<Button
+								variant="outline"
+								size="sm"
+								onClick={() => onNavigateTab("invitations")}
+								data-testid="member-team-overview-open-invitations"
+							>
+								<Mail className="mr-1 h-4 w-4" />
+								{t("memberTeamWorkspace.overview.pipeline.openInvitations")}
+							</Button>
+							<Button
+								variant="outline"
+								size="sm"
+								onClick={() => onNavigateTab("requests")}
+								data-testid="member-team-overview-open-requests"
+							>
+								<ClipboardList className="mr-1 h-4 w-4" />
+								{t("memberTeamWorkspace.overview.pipeline.openRequests")}
+							</Button>
+						</div>
+					) : null}
+					<p className="text-muted-foreground text-xs" data-testid="member-team-overview-pipeline-note">
+						{t("memberTeamWorkspace.overview.pipeline.note")}
+					</p>
+				</CardContent>
+			</Card>
 
 			<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
 				<Card>

@@ -59,9 +59,12 @@ sidebar_position: 7
   跨团队与密码重置行统一 404 折叠；复用的接受事务会更新成员关系/角色、取消 pending `join_team`、执行最后 active owner
   守卫（409）并通知团队 owner/admin；active 账号接受**不改密码、不撤会话、不强制重新登录**；过期/重复操作返回 410。
 - 前端页面 `/member/invitations`（成员导航入口）：展示团队、角色、邀请人、过期时间与状态；接受/拒绝均需确认；接受成功
-  后可前往 `/member/setup-guide`、`/member/home`（owner/admin 额外可打开 `/member/teams/{team_id}`）完成密钥与指南配置；
-  不强制跳转。团队 owner/admin 创建/重发邀请且邮箱匹配现有 active 账号时，成员通知铃铛会收到 `invitation.received`
-  并跳转到该固定站内路径（不携带 token/query）。
+  后展示下一步站内入口（`/member/setup-guide`、`/member/keys`、`/member/requests`、`/member/models`、`/member/home`，
+  owner/admin 额外可打开 `/member/teams/{team_id}`）；`/invite/<token>` 接受成功页提供同样固定站内引导清单，
+  链接不携带 token/session/query，不强制跳转。团队 owner/admin 创建/重发邀请且邮箱匹配现有 active 账号时，成员通知铃铛会收到
+  `invitation.received` 并跳转到该固定站内路径；48 小时内即将过期且仍可接受的邀请还会收到一次 `invitation.expiring`
+  提醒（link 同样固定 `/member/invitations`；SMTP 事务邮件启用时另发一次 `invitation.reminder` 邮件，投递行与审计不含 token）。
+- 团队工作台概览展示成员加入管道聚合（`onboarding_pipeline`：已加入/待接受/48h 即将过期/已过期/待审批 join_team，仅计数）。
 - **未配置邮件时的兜底**：SMTP 未启用/缺少 `public_base_url` 时事务邮件不发送；已有 active 账号仍能通过站内通知与
   `/member/invitations` 收件箱接受，全新邮箱则由管理员复制 `/invite/<token>` 链接发送。
 

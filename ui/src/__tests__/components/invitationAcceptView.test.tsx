@@ -218,6 +218,38 @@ describe("InvitationAcceptView", () => {
 		});
 		expect(screen.getByTestId("invite-accept-success").textContent).toContain("inviteAccept.successDescWithEmail");
 		expect(screen.getByTestId("invite-accept-go-member")).toBeTruthy();
+		expect(screen.getByTestId("invite-accept-onboarding")).toBeTruthy();
+		expect(screen.getByTestId("invite-accept-onboarding-setup-guide").getAttribute("href")).toBe("/member/setup-guide");
+		expect(screen.getByTestId("invite-accept-onboarding-keys").getAttribute("href")).toBe("/member/keys");
+		expect(screen.getByTestId("invite-accept-onboarding-requests").getAttribute("href")).toBe("/member/requests");
+		expect(screen.getByTestId("invite-accept-onboarding-models").getAttribute("href")).toBe("/member/models");
+		expect(screen.getByTestId("invite-accept-onboarding-home").getAttribute("href")).toBe("/member/home");
+		expect(screen.queryByTestId("invite-accept-onboarding-team-workspace")).toBeNull();
+		const onboardingText = screen.getByTestId("invite-accept-onboarding").textContent ?? "";
+		expect(onboardingText).not.toContain("tok-1");
+	});
+
+	it("shows the team workspace onboarding link for owner/admin acceptances", async () => {
+		mocks.queryState.data = pendingInvitation;
+		mocks.accept.mockReturnValue({
+			unwrap: () =>
+				Promise.resolve({
+					message: "ok",
+					team_id: "team-1",
+					team_name: "Platform Engineering",
+					role_in_team: "admin",
+					user: { email: "existing@example.com" },
+				}),
+		});
+		render(<InvitationAcceptView token="tok-admin" />);
+		fireEvent.change(screen.getByTestId("invite-accept-password"), { target: { value: "StrongPassword1!" } });
+		fireEvent.change(screen.getByTestId("invite-accept-confirm-password"), { target: { value: "StrongPassword1!" } });
+		fireEvent.click(screen.getByTestId("invite-accept-submit"));
+		await waitFor(() => {
+			expect(screen.getByTestId("invite-accept-success")).toBeTruthy();
+		});
+		expect(screen.getByTestId("invite-accept-onboarding-team-workspace").getAttribute("href")).toBe("/member/teams/team-1");
+		expect(screen.getByTestId("invite-accept-onboarding-identity").textContent).toContain("inviteAccept.onboarding.identity");
 	});
 	it("renders the existing-account flow with current password and session accept (never a new-password form)", async () => {
 		mocks.queryState.data = {

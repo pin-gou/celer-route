@@ -13,6 +13,18 @@ const mocks = vi.hoisted(() => ({
 	createInvitation: vi.fn(),
 	toastSuccess: vi.fn(),
 	toastError: vi.fn(),
+	users: [
+		{
+			id: "u-existing",
+			email: "existing@example.com",
+			display_name: "Existing User",
+			status: "active",
+			role: "member",
+			last_login_at: null,
+			created_at: "2026-01-01T00:00:00Z",
+			updated_at: "2026-01-01T00:00:00Z",
+		},
+	],
 }));
 
 vi.mock("@/lib/store", () => ({
@@ -41,6 +53,13 @@ vi.mock("@/lib/store", () => ({
 	useListTeamInvitationsQuery: () => ({
 		data: { invitations: [], total: 0, limit: 50, offset: 0 },
 		isLoading: false,
+	}),
+	useListUsersQuery: (params?: { search?: string }, options?: { skip?: boolean }) => ({
+		data:
+			options?.skip || !params?.search
+				? { users: [], total: 0, limit: 8, offset: 0 }
+				: { users: mocks.users, total: mocks.users.length, limit: 8, offset: 0 },
+		isFetching: false,
 	}),
 	useCreateTeamInvitationMutation: () => [mocks.createInvitation, { isLoading: false }],
 	useRevokeTeamInvitationMutation: () => [vi.fn(), { isLoading: false }],

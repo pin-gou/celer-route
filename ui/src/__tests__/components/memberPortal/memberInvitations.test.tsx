@@ -162,6 +162,9 @@ describe("MemberInvitationsView", () => {
 			expect(screen.getByTestId("member-invitations-accepted")).toBeTruthy();
 		});
 		expect(screen.getByTestId("member-invitations-accepted-setup-guide").getAttribute("href")).toBe("/member/setup-guide");
+		expect(screen.getByTestId("member-invitations-accepted-keys").getAttribute("href")).toBe("/member/keys");
+		expect(screen.getByTestId("member-invitations-accepted-requests").getAttribute("href")).toBe("/member/requests");
+		expect(screen.getByTestId("member-invitations-accepted-models").getAttribute("href")).toBe("/member/models");
 		expect(screen.getByTestId("member-invitations-accepted-home").getAttribute("href")).toBe("/member/home");
 		expect(screen.getByTestId("member-invitations-accepted-team-workspace").getAttribute("href")).toBe("/member/teams/team-1");
 	});

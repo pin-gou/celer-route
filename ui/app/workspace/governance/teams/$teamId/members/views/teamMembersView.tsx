@@ -30,6 +30,7 @@ import {
 	useGetVirtualKeysQuery,
 	useListTeamInvitationsQuery,
 	useListTeamMembersQuery,
+	useListUsersQuery,
 	useRemoveTeamMemberMutation,
 	useResendTeamInvitationMutation,
 	useRevokeTeamInvitationMutation,
@@ -37,6 +38,7 @@ import {
 } from "@/lib/store";
 import EmailDeliveryStatusView from "@/components/emailDeliveryStatus";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
+import { useDebouncedValue } from "@/hooks/useDebounce";
 import type { EmailDeliveryStatus, TeamMember, TeamRole } from "@/lib/store/apis/teamsApi";
 import { localizeSecurityErrorMessage } from "@/lib/utils/securityErrorMessages";
 import { Link, useParams } from "@tanstack/react-router";
@@ -83,6 +85,7 @@ export default function TeamMembersView() {
 	} | null>(null);
 	const [quotaMember, setQuotaMember] = useState<TeamMember | null>(null);
 	const [resendingID, setResendingID] = useState<string | null>(null);
+	const [invitationStatusFilter, setInvitationStatusFilter] = useState("all");
 
 	const { data: teamResp, isLoading: teamLoading, error: teamError } = useGetTeamQuery(teamId);
 	const team = teamResp?.team;
@@ -92,7 +95,10 @@ export default function TeamMembersView() {
 	const hasSharedKeys = (teamKeysData?.virtual_keys ?? []).some((vk) => vk.team_id === teamId && !vk.user_id);
 	const showSharedKeysBanner = !!teamKeysData && !hasSharedKeys;
 	const { data: membersData, isLoading: membersLoading, refetch: refetchMembers } = useListTeamMembersQuery(teamId);
-	const { data: invitationsData, isLoading: invitationsLoading } = useListTeamInvitationsQuery({ teamID: teamId });
+	const { data: invitationsData, isLoading: invitationsLoading } = useListTeamInvitationsQuery({
+		teamID: teamId,
+		status: invitationStatusFilter === "all" ? undefined : invitationStatusFilter,
+	});
 
 	const [createTeamInvitation, { isLoading: isCreatingInvite }] = useCreateTeamInvitationMutation();
 	const [revokeTeamInvitation] = useRevokeTeamInvitationMutation();
@@ -264,10 +270,25 @@ export default function TeamMembersView() {
 			</section>
 
 			<section>
-				<header className="mb-2 flex items-center gap-2">
+				<header className="mb-2 flex flex-wrap items-center gap-2">
 					<UserPlus className="h-4 w-4" />
 					<h2 className="text-lg font-semibold">{t("teams.invitationsTitle")}</h2>
 					<span className="text-muted-foreground text-sm">({invitations.length})</span>
+					<div className="ml-auto">
+						<Select value={invitationStatusFilter} onValueChange={setInvitationStatusFilter}>
+							<SelectTrigger className="w-36" data-testid="team-invitations-status-filter">
+								<SelectValue placeholder={t("teams.inviteFilterStatus")} />
+							</SelectTrigger>
+							<SelectContent>
+								<SelectItem value="all">{t("teams.inviteFilterAll")}</SelectItem>
+								{["pending", "expired", "accepted", "declined", "revoked"].map((status) => (
+									<SelectItem key={status} value={status}>
+										{t(`teams.inviteStatus_${status}`)}
+									</SelectItem>
+								))}
+							</SelectContent>
+						</Select>
+					</div>
 				</header>
 				<div className="border-border bg-card rounded-sm border">
 					<Table>
@@ -607,11 +628,18 @@ function InviteSheet({
 	const { t } = useTranslation("governance-ui");
 	const [email, setEmail] = useState("");
 	const [role, setRole] = useState<TeamRole>("member");
+	const [userSearch, setUserSearch] = useState("");
+	const debouncedUserSearch = (useDebouncedValue(userSearch, 300) as string) || "";
+	const { data: userResults, isFetching: usersFetching } = useListUsersQuery(
+		{ search: debouncedUserSearch.trim(), status: "active", limit: 8 },
+		{ skip: !open || !debouncedUserSearch.trim() },
+	);
 
 	const [initialized, setInitialized] = useState(false);
 	if (open && !initialized) {
 		setEmail("");
 		setRole("member");
+		setUserSearch("");
 		setInitialized(true);
 	}
 	if (!open && initialized) setInitialized(false);
@@ -632,6 +660,50 @@ function InviteSheet({
 					<SheetDescription>{t("teams.inviteSheetDesc")}</SheetDescription>
 				</SheetHeader>
 				<form onSubmit={handleSubmit} className="space-y-4 px-4 pb-4">
+					<div className="space-y-2">
+						<Label htmlFor="members-invite-user-search">{t("teams.inviteExistingUser")}</Label>
+						<Input
+							id="members-invite-user-search"
+							type="search"
+							value={userSearch}
+							onChange={(e) => setUserSearch(e.target.value)}
+							placeholder={t("teams.inviteExistingUserPlaceholder")}
+							data-testid="team-members-invite-user-search"
+						/>
+						<p className="text-muted-foreground text-xs">{t("teams.inviteExistingUserHint")}</p>
+						{debouncedUserSearch.trim() ? (
+							<div className="border-border bg-card space-y-1 rounded-sm border p-1" data-testid="team-members-invite-user-results">
+								{usersFetching ? (
+									<p className="text-muted-foreground flex items-center gap-1 p-2 text-xs">
+										<Loader2 className="h-3 w-3 animate-spin" />
+										{t("teams.loading")}
+									</p>
+								) : (userResults?.users?.length ?? 0) === 0 ? (
+									<p className="text-muted-foreground p-2 text-xs" data-testid="team-members-invite-user-no-results">
+										{t("teams.inviteExistingUserNoResults")}
+									</p>
+								) : (
+									(userResults?.users ?? []).map((user) => (
+										<Button
+											key={user.id}
+											type="button"
+											variant="ghost"
+											size="sm"
+											className="h-auto w-full flex-col items-start py-1.5 text-left"
+											onClick={() => {
+												setEmail(user.email);
+												setUserSearch("");
+											}}
+											data-testid={`team-members-invite-user-option-${user.id}`}
+										>
+											<span className="text-xs font-medium">{user.display_name || user.email}</span>
+											<span className="text-muted-foreground text-[11px]">{user.email}</span>
+										</Button>
+									))
+								)}
+							</div>
+						) : null}
+					</div>
 					<div className="space-y-2">
 						<Label htmlFor="members-invite-email">{t("teams.col_email")}</Label>
 						<Input

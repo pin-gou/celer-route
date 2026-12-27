@@ -601,9 +601,11 @@ type ConfigStore interface {
 	// GetUserByEmail is the member-login lookup path; emails are stored
 	// lowercased so callers must normalize before calling.
 	GetUserByEmail(ctx context.Context, email string) (*tables.TableUser, error)
-	// ListUsers returns users matching the given status/role filter,
-	// paginated. Used by GET /api/governance/users (Phase 2).
-	ListUsers(ctx context.Context, status, role string, limit, offset int) ([]tables.TableUser, int64, error)
+	// ListUsers returns users matching the optional status/role/search
+	// filters, paginated. search is a case-insensitive substring match against
+	// email/display_name (additive; empty disables the filter). Used by
+	// GET /api/governance/users (admin-only user directory / invite picker).
+	ListUsers(ctx context.Context, status, role, search string, limit, offset int) ([]tables.TableUser, int64, error)
 	CreateUser(ctx context.Context, user *tables.TableUser) error
 	UpdateUser(ctx context.Context, user *tables.TableUser) error
 	// UpdateUserLastLoginAt is a targeted column update so the session
@@ -673,6 +675,16 @@ type ConfigStore interface {
 	// revoked). It returns (rows, filteredTotal, pendingCount, error) where
 	// pendingCount counts usable pending rows regardless of the status filter.
 	ListTeamInvitationsByEmail(ctx context.Context, email, status string, limit, offset int) ([]tables.TableInvitation, int64, int64, error)
+	// ListExpiringTeamInvitations pages usable pending team_invite rows whose
+	// expires_at is in (now, cutoff], keyset-ordered by id ascending (id >
+	// afterID). Security columns only: the token is deliberately not selected.
+	// Used by the invitation expiry reminder sidekiq job.
+	ListExpiringTeamInvitations(ctx context.Context, now, cutoff time.Time, afterID string, limit int) ([]tables.TableInvitation, error)
+	// GetTeamInvitationCounts returns effective team_invite counts for one
+	// team: usable pending, pending expiring within (now, cutoff], and
+	// effective expired (persisted expired + past-expiry pending). Used by the
+	// team workspace onboarding pipeline aggregate.
+	GetTeamInvitationCounts(ctx context.Context, teamID string, now, cutoff time.Time) (pending, expiringSoon, expired int64, err error)
 	UpdateInvitation(ctx context.Context, inv *tables.TableInvitation) error
 	// AcceptInvitationTx applies one TEAM invitation acceptance atomically:
 	// resolve-or-create the user, upsert the team_members row, cancel any
