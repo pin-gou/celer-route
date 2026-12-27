@@ -380,3 +380,51 @@ PostLLMHook 之后的使用量回写用的是同一套顺序（`ProviderConfig �
     - **已有用户搜索与目录边界**：`GET /api/governance/users?search=` additive 仅管理员/RBAC（`users` 域）可用，按 `LOWER(email)/LOWER(display_name)` 子串匹配并以 `ESCAPE '!'` 转义 `%`/`_`/`!`（SQLite/PG 一致），返回仍走 `memberUserView` 无 `password_hash`；团队工作台不暴露用户目录/搜索端点，仅 owner/admin 手动输入邮箱或批量邮箱。
     - **Onboarding 管道与首用引导**：`GET /api/member/teams/{team_id}/overview` additive `onboarding_pipeline` 只含聚合计数（active_members/pending_invitations/expiring_soon_invitations(48h)/expiring_window_hours/expired_invitations/pending_join_requests），查询失败降级 0 并告警；不返回邀请 token/link/email/原始 creator；授权沿用 D1/D2（owner/admin 200，member 403，非成员/跨团队/未知团队 404）。`/api/invitations/{token}/accept` 响应 additive `team_name`/`role_in_team`（`/api/member/invitations/{id}/accept` 已有）；`/invite/$token` 与 `/member/invitations` 成功态只提供固定站内链接（`/member/setup-guide`、`/member/keys`、`/member/requests`、`/member/models`、`/member/home`、owner/admin `/member/teams/{id}`），不携带 token/session/query。
     - **边界**：不做 J5 公开自助注册/发现入口/自助加入；不改公开 token 接受安全语义、J1 已有账号不接管/最后 owner 守卫、J2 投递行为与 J4 收件箱投影；不新增表/迁移/配置/必需环境变量，不改 `core/`；SMTP/外部网络默认关闭（仅显式启用事务邮件后才可能出现 `invitation.reminder` 投递行）；不新增邀请过期落库清理任务；批量接口不是全有或全无事务（逐项结果设计），调用方需按逐项结果展示/重试失败项。
+
+## 7. 侧边栏导航与信息架构（N1 收口，2026-12-27）
+
+> 导航 UX 分阶段计划 N1→N5 串行推进；本节只记录 **N1 已完成** 的导航数据模型与 IA 收口。N2–N5 不在本轮实现（边界见本节末尾）。
+
+### 7.1 单一导航注册表与解析
+
+- **注册表位置**：`ui/lib/navigation/registry.ts`（`NAV_SECTIONS` 为唯一树数据源；`resolveNavRegistry()` 纯解析函数、`buildNavAccessContext()` 权限域推导）；类型在 `ui/lib/navigation/types.ts`（`NavItemDef` / `NavSectionDef` / `NavAccessContext` / `SidebarItem` / `SidebarSection`、`isNavRouteActive()` 共用匹配逻辑）；图标 `ui/lib/navigation/icons.tsx`（`MCPIcon`，`useNavItems` 继续 re-export 兼容旧导入）。
+- **动态判定入口**：`ui/hooks/useNavItems.tsx` 仅保留 React 侧读取——`useRbac(...)`、`coreConfig.admin_access.permissions`、`config.is_db_connected`，构造 `NavAccessContext` 后交给注册表解析。返回契约兼容并扩展：`{ items, accessibleItems, sections, accessibleSections }`；`items` 仍为跨 section 展平后的顶级项，`reportsNav.test.tsx` / `alertingNav.test.tsx` 旧契约保持。
+- **字段约定**：每个 item 有稳定且与语言/标题无关的 `id`、`url`、`titleKey`、`descriptionKey`、`icon`、`access`/`roleHidden`（声明式谓词）、可选 `subItems`/`group`/`aliases`/`isExternal`/`hidden`；每个 section 有稳定 `id`、`titleKey`。`title/description` 在解析时由 i18n key 翻译，`descriptionKey` 同时保留在 `SidebarItem` 上供 N3 搜索使用；搜索别名从 `search.ts` 硬编码 URL 表迁移到注册表 item `aliases`（`search.ts` 仅保留 matcher）。
+- **共享方式**：`sidebar.tsx`、`commandPalette.tsx`、`search.ts` 均消费同一份注册表解析结果，不再各自维护树/别名/文案。侧栏 section 标题为不可点击的 `<div>`（`data-testid="sidebar-section-<id>"`、`data-nav-id="<id>"`、`data-nav-section-id`），页面/子项补充稳定 `data-nav-id`，并保留原有 `data-testid`（slug 标题）与 `data-nav-url`、`data-nav-subitem`、`data-nav-section-link` 兼容 E2E。
+- **高亮/重复入口修复**：父级有子项激活时自身不再同时高亮（`isRowActive = isActive && !anySubItemActive`）；父项 label 指向自身 URL（不再强制跳首个子项）；当父项 URL 与某个可访问子项相同（告警→告警规则 `/workspace/alerting`、MCP 网关→MCP 目录 `/workspace/mcp-registry`）父项 label 只做非链接分组标签，避免同一目标出现两个链接；旧 `accessControl` 重复分组与「报表/成员/团队/成员申请/告警」重复顶级入口全部移除。
+
+### 7.2 最终 section / IA 结构
+
+| section id | 标题（zh / en） | 页面项（括号内为子项 / 条件） |
+| --- | --- | --- |
+| `workspace` | 工作台 / Workspace | 概览 `/workspace/home` |
+| `routing` | 接入与路由 / Setup & Routing | 模型提供商 `/workspace/providers`、模型目录 `/workspace/model-catalog`、接入 AI 客户端 `/workspace/agent-setup`、路由规则 `/workspace/routing-rules`、复杂度路由 `/workspace/complexity-router`、模型限额 `/workspace/model-limits`、自定义定价 `/workspace/custom-pricing`（子项：定价覆盖 `/workspace/custom-pricing/overrides`） |
+| `observability` | 可观测性与告警 / Observability & Alerting | 仪表板 `/workspace/dashboard`、LLM 日志 `/workspace/logs`、时间线 `/workspace/logs/timeline`、MCP 日志 `/workspace/mcp-logs`、连接器 `/workspace/observability`、报表 `/workspace/reports`（现有 7 个报表子项不变）、告警 `/workspace/alerting`（子项：告警规则 `/workspace/alerting`、事件中心 `/workspace/alerting/events`） |
+| `extensions` | 扩展 / Extensions | 插件 `/workspace/plugins`、MCP 网关 `/workspace/mcp-registry`（子项：MCP 目录 `/workspace/mcp-registry`、MCP 库 `/workspace/mcp-registry/library`、认证会话 `/workspace/mcp-sessions`、OAuth 授权 `/workspace/oauth-grants`、MCP 设置 `/workspace/mcp-settings`）、Webhooks `/workspace/webhooks`、提示词仓库 `/workspace/prompt-repo`（DB 条件）、技能仓库 `/workspace/skills-repo`（DB 条件） |
+| `organization` | 组织与访问 / Organization & Access | 虚拟密钥 `/workspace/config/api-keys`、成员 `/workspace/governance/users`、团队 `/workspace/governance/teams`、成员申请 `/workspace/governance/key-requests`、审计日志 `/workspace/audit`、管理员账号 `/workspace/admin-users`、安全与会话 `/workspace/sessions`（按 RBAC / DB 条件显示，沿用原 `roleHidden` 与 `hasAccess` 语义） |
+| `system` | 系统设置 / System Settings | 系统设置 `/workspace/config`（子项按原 settings bands 分组）：访问与安全（安全 `/workspace/config/security`、通知通道 `/workspace/config/notifications`）；运行时（日志设置 `/workspace/config/logging`、性能调优 `/workspace/config/performance-tuning`、缓存设置 `/workspace/config/caching`、可观测性配置 `/workspace/config/observability`、功能开关 `/workspace/config/feature-flags`）；客户端（客户端设置 `/workspace/config/client-settings`、兼容性 `/workspace/config/compatibility`） |
+
+- **虚拟密钥统一**：唯一入口在「组织与访问」→ `/workspace/config/api-keys`；zh-CN 文案统一为「虚拟密钥」（en `Virtual Keys`）；`/workspace/virtual-keys`、`/workspace/governance/virtual-keys`、`/workspace/governance` 仍 redirect 到规范 URL。设置区不再重复放虚拟密钥；隐藏的 `accessControl` 分组不再恢复。
+- **MCP / Webhooks / 提示词与技能仓库曝光**：不再区分 OSS/付费而隐藏任何已上线能力。MCP 网关整套（目录/库/认证会话/OAuth 授权/MCP 设置）、Webhooks、提示词仓库、技能仓库、MCP 日志、连接器（`/workspace/observability`）全部正式进入导航；权限沿用 `RbacResource` + admin 域（MCPGateway/Settings/Governance/Observability/PromptRepository/SkillsRepository 等）与 DB 条件。`/workspace/config/mcp-gateway` 与 `/workspace/mcp-settings` 同视图去重，规范入口 `/workspace/mcp-settings`，旧路径 redirect。
+- **其它配置页归位**：`model-limits` 归入「接入与路由」；`config/caching`、`config/observability`、`config/feature-flags` 归入系统设置「运行时」；`config/pricing-config` 与 `custom-pricing` 同视图去重，规范入口 `/workspace/custom-pricing`（含子项定价覆盖），旧 `/workspace/config/pricing-config` redirect；`/workspace/providers/model-limits`、`/workspace/providers/routing-rules`、`/workspace/logs/connectors` 与 `/workspace/config/large-payload` 均为 redirect 别名并保留可达。
+
+### 7.3 路由盘点（注册 / allowlist / 隐藏）
+
+- **已注册导航**：上表所有页面项/子项（由 `NAV_SECTIONS` 派生，`collectRegisteredNavUrls()` 可枚举）。
+- **详情/回调/redirect/首用页 allowlist**：完整清单在 `ui/lib/navigation/routeInventory.ts` 的 `NAV_ROUTE_ALLOWLIST`，并已按其分类记录原因：
+  - `redirect`：`/workspace`、`/workspace/config`、`/workspace/config/large-payload`、`/workspace/config/pricing-config`、`/workspace/config/mcp-gateway`、`/workspace/governance`、`/workspace/governance/virtual-keys`、`/workspace/virtual-keys`、`/workspace/logs/mcp-logs`、`/workspace/logs/connectors`、`/workspace/providers/model-limits`、`/workspace/providers/routing-rules`、`/workspace/prompt-repo/prompts`。
+  - `detail`：provider/log/alert rule/alert event/team workspace+members/user/reconciliation batch/routing tree 详情路由；`subroute`：`plugins/rtk/*` 各管理标签；`callback`：`mcp-registry/oauth-callback`、`mcp-sessions/auth*`；`first-run`：`/workspace/onboarding`；`help`：`/workspace/docs`（页内入口/页脚文档链接，不强行塞主导航）。
+- **明确隐藏/未上线**：工作区页面无新增隐藏项；`NAV_HIDDEN_SURFACES` 仅记录注册表里保留 `hidden: true` 的外部 `evals` 链接（`https://www.getmaxim.ai`，非本产品已上线页面）。所有已实现工作区路由均可通过导航或 allowlist 追溯，不再出现「已上线但无入口且无记录」。
+
+### 7.4 i18n 与测试兼容
+
+- `ui/locales/{en,zh-CN}/common.json` 同步新增 `nav.sections.*` 与 `nav.descriptions.*`（所有导航项 `titleKey`/`descriptionKey` 两侧齐全），修复 zh-CN `nav.virtualKeys` → 「虚拟密钥」、`nav.webhooks` → 「Webhook 回调」，新增 `modelLimits`/`customPricing`/`pricingOverrides`/`caching`/`observabilityConfig`；`npm run i18n:check` 通过。
+- 命令面板从 `accessibleSections` 生成条目，`key`/`value`/testid 使用稳定 `nav-<kind>:<item.id>`（不再用标题/URL 身份），跳过重复 URL 的父项与 redirect-only 父项，权限继续按 `accessibleSections` 与 `hasAccess` 过滤；`reportsNav` / `alertingNav` 回归保持，新增 `src/__tests__/components/navigation/navRegistry.test.tsx` 覆盖 section/唯一 id/i18n key/去重/DB 与权限域门禁/别名搜索/路由 allowlist。E2E 导航相关断言（sidebar/commandPalette/i18n）已同步到新 IA（section 标题非链接、旧 testid 保留 + `data-nav-id` 稳定定位）。
+- 未改任何后端 Go / `core/`、未删除任何可用路由；旧深链与 redirect 保持可达；无 provider-harness 变更。
+
+### 7.5 N2–N5 待办边界（本轮不做）
+
+- **N2**：默认展开态策略、当前项/父级高亮细分、折叠 rail flyout 体验、页脚个人区（`/workspace/sessions` 是否迁入页脚）、移动端导航抽屉/响应式；本轮仅保留现有展开持久化（key 仍为 item URL）与现有 flyout/键盘/时间筛选/promo 能力。
+- **N3**：搜索与命令面板升级（全量搜索描述/别名/对象、排序与分组优化、i18n key 搜索索引利用 `descriptionKey`/`aliases`）；本轮仅把 description 迁为 i18n key、别名迁入注册表并修复重复项/稳定 key。
+- **N4**：面包屑、成员门户与管理员导航统一、跨页信息架构互链；本轮不改成员门户导航。
+- **N5**：验收文档/官网文档统一整理与最终 IA 验收；本轮只更新 `docs/team/status.md`，不大改官网。

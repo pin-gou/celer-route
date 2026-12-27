@@ -15,8 +15,8 @@ import { waitForNetworkIdle } from "../../core/utils/test-helpers";
  * i18n suite). `data-nav-url` is stable across locales.
  */
 test.describe("Sidebar navigation", () => {
-  /** A child entry: the link inside a section. */
-  const navLink = (url: string) => `a[data-nav-subitem][data-nav-url="${url}"]`;
+  /** Any navigable page link in a section (leaf, parent landing, or sub-item). */
+  const navLink = (url: string) => `a[data-nav-url="${url}"]`;
 
   test("lists the settings pages that still have an entry", async ({ page }) => {
     await page.goto("/workspace/providers");
@@ -25,17 +25,39 @@ test.describe("Sidebar navigation", () => {
     await expect(page.locator(navLink("/workspace/config/performance-tuning"))).toBeVisible();
   });
 
-  test("does not list the pages that were dropped from the menu", async ({ page }) => {
+  test("exposes implemented pages and keeps only canonical entries", async ({ page }) => {
     await page.goto("/workspace/providers");
     await waitForNetworkIdle(page);
 
-    // These four were deliberately taken off the menu (the pages themselves
-    // still exist and resolve by url) — the sidebar must not resurrect them.
+    // N1 exposes every implemented page (previously hidden or dropped) with a
+    // stable navigation entry: model limits, caching, custom pricing/overrides,
+    // the MCP gateway suite, webhooks and the prompt/skills repositories.
     for (const url of [
       "/workspace/model-limits",
       "/workspace/config/caching",
-      "/workspace/config/pricing-config",
+      "/workspace/custom-pricing",
       "/workspace/custom-pricing/overrides",
+      "/workspace/mcp-registry",
+      "/workspace/mcp-settings",
+      "/workspace/webhooks",
+      "/workspace/prompt-repo",
+      "/workspace/skills-repo",
+      "/workspace/reports",
+      "/workspace/alerting",
+    ]) {
+      await expect(page.locator(navLink(url))).toHaveCount(1);
+    }
+
+    // Duplicate/alias URLs redirect and are not separate navigation entries.
+    for (const url of [
+      "/workspace/config/pricing-config",
+      "/workspace/config/mcp-gateway",
+      "/workspace/providers/model-limits",
+      "/workspace/providers/routing-rules",
+      "/workspace/logs/connectors",
+      "/workspace/virtual-keys",
+      "/workspace/governance/virtual-keys",
+      "/workspace/governance",
     ]) {
       await expect(page.locator(navLink(url))).toHaveCount(0);
     }
@@ -74,10 +96,9 @@ test.describe("Sidebar navigation", () => {
     await page.goto("/workspace/providers");
     await waitForNetworkIdle(page);
 
-    // Collapse a section that is *not* the current route: the active section is
-    // re-expanded on purpose, so it cannot prove persistence.
-    // The Observability section points at the dashboard, its first child.
-    const toggle = page.locator('button[data-nav-url="/workspace/dashboard"]');
+    // Collapse an expandable item that is *not* the current route: the active
+    // item is re-expanded on purpose, so it cannot prove persistence.
+    const toggle = page.locator('button[data-nav-url="/workspace/reports"]');
     await expect(toggle).toBeVisible();
     if ((await toggle.getAttribute("aria-expanded")) === "true") {
       await toggle.click();
@@ -86,17 +107,21 @@ test.describe("Sidebar navigation", () => {
 
     await page.reload();
     await waitForNetworkIdle(page);
-    await expect(page.locator('button[data-nav-url="/workspace/dashboard"]')).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator('button[data-nav-url="/workspace/reports"]')).toHaveAttribute("aria-expanded", "false");
   });
 
-  test("navigates when the section label is clicked", async ({ page }) => {
+  test("renders non-clickable section headings and navigates from expandable labels", async ({ page }) => {
     await page.goto("/workspace/dashboard");
     await waitForNetworkIdle(page);
 
-    // The label is a link; only the chevron toggles the sub-tree.
-    // `data-nav-section-link` marks the section label, so it stays unambiguous
-    // even when a section and its first child share the same url.
-    await page.locator('a[data-nav-section-link][data-nav-url="/workspace/routing-rules"]').click();
-    await expect(page).toHaveURL(/\/workspace\/routing-rules/);
+    // Top-level section headings are grouping labels, never links/buttons.
+    const routingHeading = page.getByTestId("sidebar-section-routing");
+    await expect(routingHeading).toBeVisible();
+    await expect(routingHeading.locator("a,button")).toHaveCount(0);
+
+    // Expandable item labels still navigate to their own landing route; only
+    // the trailing chevron toggles the sub-tree.
+    await page.locator('a[data-nav-section-link][data-nav-url="/workspace/custom-pricing"]').click();
+    await expect(page).toHaveURL(/\/workspace\/custom-pricing$/);
   });
 });

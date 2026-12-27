@@ -48,19 +48,10 @@ test.describe("i18n Language Switching", () => {
     });
     await expect(dashboardLink).toBeVisible({ timeout: 10000 });
 
-    // Sections are now split into two controls: the label is a <Link> to the
-    // section's first page, and only the trailing chevron is the expand/collapse
-    // <button> (its accessible name carries the localized section title).
-    // Locale-independent selector: the test ids are slugged from the localized
-    // label, so a zh-CN run needs the Chinese slug. The toggle instead carries
-    // the section's own url, which is the same in every locale.
-    const setupSection = sidebarPage.page.locator('button[data-nav-url="/workspace/providers"]');
-    await expect(setupSection).toBeVisible({ timeout: 5000 });
-    // Expansion state is persisted in localStorage and survives page loads, so
-    // only click when the section is actually collapsed.
-    if ((await setupSection.getAttribute("aria-expanded")) !== "true") {
-      await setupSection.click();
-    }
+    // "接入与路由" is now a non-clickable section heading and Model Providers
+    // is a direct page item under it, so it is visible without toggling a
+    // parent row. Section headings carry stable test ids/data-nav-id.
+    await expect(sidebarPage.page.getByTestId("sidebar-section-routing")).toBeVisible({ timeout: 5000 });
 
     const providersLink = sidebarPage.page.getByRole("link", {
       name: /模型提供商/,
@@ -114,14 +105,9 @@ test.describe("i18n Language Switching", () => {
     });
     await expect(dashboardLink).toBeVisible({ timeout: 10000 });
 
-    // Expand the "Setup" section so "Model Providers" sub-item becomes visible.
-    // The toggle is located by the section's url, not by its label: labels are
-    // translated, urls are not.
-    const setupSection = sidebarPage.page.locator('button[data-nav-url="/workspace/providers"]');
-    await expect(setupSection).toBeVisible({ timeout: 5000 });
-    if ((await setupSection.getAttribute("aria-expanded")) !== "true") {
-      await setupSection.click();
-    }
+    // "Setup & Routing" is a non-clickable section heading; Model Providers is
+    // a direct page item under it and stays visible without expanding a parent.
+    await expect(sidebarPage.page.getByTestId("sidebar-section-routing")).toBeVisible({ timeout: 5000 });
 
     const providersLink = sidebarPage.page.getByRole("link", {
       name: /model providers/i,

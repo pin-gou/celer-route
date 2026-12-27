@@ -38,7 +38,7 @@ test.describe("Command palette", () => {
     // ("Performance Tuning") does not contain it.
     await input.fill("性能");
     await expect(page.getByTestId("command-palette-group-navigation")).toBeVisible();
-    await expect(page.getByTestId("command-palette-item-nav-page-workspace-config-performance-tuning")).toBeVisible();
+    await expect(page.getByTestId("command-palette-item-nav-page-performance-tuning")).toBeVisible();
   });
 
   test("finds a provider and opens it", async ({ page }) => {
@@ -83,7 +83,7 @@ test.describe("Command palette", () => {
 
     const input = page.getByTestId("command-palette-input");
     await input.fill("routing");
-    await expect(page.getByTestId("command-palette-item-nav-page-workspace-routing-rules")).toBeVisible();
+    await expect(page.getByTestId("command-palette-item-nav-page-routing-rules")).toBeVisible();
 
     // cmdk keeps the first match selected; pressing Enter runs it.
     await page.keyboard.press("Enter");

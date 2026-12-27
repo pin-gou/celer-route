@@ -22,7 +22,14 @@ import { useWebSocket } from "@/hooks/useWebSocket";
 import { useBranding } from "@/lib/hooks/useBranding";
 import { openCommandPalette } from "@/lib/navigation/commandPalette";
 import { normalizeSearchText, sidebarItemMatches } from "@/lib/navigation/search";
-import { getSidebarItemHref, groupKeyOf, type SettingsGroupKey, type SidebarItem } from "@/lib/navigation/types";
+import {
+	getSidebarItemHref,
+	groupKeyOf,
+	isNavRouteActive,
+	type SettingsGroupKey,
+	type SidebarItem,
+	type SidebarSection,
+} from "@/lib/navigation/types";
 import { useGetCoreConfigQuery, useGetLatestReleaseQuery, useGetVersionQuery, useLogoutMutation } from "@/lib/store";
 import { GithubLogoIcon } from "@phosphor-icons/react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
@@ -127,27 +134,25 @@ const SidebarItemView = ({
 		};
 	}, []);
 	const hasSubItems = "subItems" in item && item.subItems && item.subItems.length > 0;
-	const isRouteMatch = (url: string) => {
-		// Exact-match base paths that have sibling tab routes nested under them, so the base
-		// tab isn't also highlighted when a child tab (e.g. /settings) is active.
-		if (url === "/workspace/custom-pricing" || url === "/workspace/adaptive-routing") return pathname === url;
-		// Avoid double-highlighting with "/workspace/mcp-registry/library"
-		if (url === "/workspace/mcp-registry") return !pathname.startsWith("/workspace/mcp-registry/library") && pathname.startsWith(url);
-		// Avoid double-highlighting LLM Logs when Timeline sub-route is active
-		if (url === "/workspace/logs") return !pathname.startsWith("/workspace/logs/timeline") && pathname.startsWith(url);
-		return pathname.startsWith(url);
-	};
+	const isRouteMatch = (url: string) => isNavRouteActive(url, pathname);
 	const isAnySubItemActive =
 		hasSubItems &&
 		item.subItems?.some((subItem) => {
 			return isRouteMatch(subItem.url);
 		});
+	// A parent row is only itself active when none of its children is active.
+	// This avoids double-highlighting when the parent landing and a child share
+	// the same URL (e.g. Alerting → Alert rules) or when a child route is open.
+	const isRowActive = hasSubItems ? isActive && !isAnySubItemActive : isActive;
+	// When a parent landing URL is also one of its children's URL (Alerting →
+	// Alert rules, MCP Gateway → MCP Catalog), only the child is a link: the
+	// parent label acts as a non-navigating group label to avoid a duplicate
+	// entry pointing at the same route.
+	const sharesSubItemUrl = hasSubItems && !!item.subItems?.some((sub) => sub.hasAccess !== false && getSidebarItemHref(sub) === item.url);
 	// Parents are real destinations too: clicking the label navigates to the
-	// section's first sub-route (or the parent URL), while the chevron on the
-	// right is the only thing that toggles the sub-tree. Previously the whole
-	// row was a toggle, so users who expected "click parent → open section
-	// overview" got nothing.
-	const parentHref = item.subItems?.find((sub) => sub.hasAccess !== false)?.url ?? item.url;
+	// parent's own URL (its landing page), while the chevron on the right is
+	// the only thing that toggles the sub-tree.
+	const parentHref = item.url;
 	const clickTimeExpanded = useRef(isExpanded);
 	clickTimeExpanded.current = isExpanded;
 	const handleToggleClick = (e: React.MouseEvent) => {
@@ -171,7 +176,7 @@ const SidebarItemView = ({
 	const buttonClassName = `group/nav-item relative h-7.5 cursor-pointer rounded-sm border px-3 transition-all duration-200 ${
 		isHighlighted
 			? "bg-sidebar-accent text-accent-foreground border-primary/20"
-			: isActive || isAnySubItemActive
+			: isRowActive
 				? "bg-sidebar-accent text-primary border-primary/20"
 				: item.hasAccess
 					? "hover:bg-sidebar-accent hover:text-accent-foreground border-transparent text-slate-500 dark:text-zinc-400"
@@ -205,10 +210,11 @@ const SidebarItemView = ({
 			</div>
 		);
 		return (
-			<div key={subItem.title} data-testid={`sidebar-flyout-subitem-${subSlug}`} onClick={() => setFlyoutOpen(false)}>
+			<div key={subItem.id} data-testid={`sidebar-flyout-subitem-${subSlug}`} onClick={() => setFlyoutOpen(false)}>
 				{subItem.hasAccess === false ? (
 					<div
 						data-testid={`sidebar-subitem-disabled-${subSlug}`}
+						data-nav-id={subItem.id}
 						title={notPermittedLabel}
 						className="text-muted-foreground hover:bg-destructive/5 flex h-7 cursor-not-allowed items-center rounded-sm px-2 opacity-60"
 					>
@@ -220,6 +226,7 @@ const SidebarItemView = ({
 						preload="intent"
 						data-testid={`sidebar-subitem-link-${subSlug}`}
 						data-nav-url={href}
+						data-nav-id={subItem.id}
 						data-nav-subitem="true"
 						className={`flex h-7 items-center rounded-sm px-2 ${isSubItemActive ? "bg-sidebar-accent" : "hover:bg-sidebar-accent"}`}
 					>
@@ -242,8 +249,8 @@ const SidebarItemView = ({
 	const innerContent = (
 		<div className="flex w-full items-center justify-between">
 			<div className="flex w-full items-center gap-2">
-				<item.icon className={`h-4 w-4 shrink-0 ${isActive ? "text-primary" : "text-muted-foreground"}`} />
-				<span className={`text-sm group-data-[collapsible=icon]:hidden ${isActive ? "font-medium" : "font-normal"}`}>{item.title}</span>
+				<item.icon className={`h-4 w-4 shrink-0 ${isRowActive ? "text-primary" : "text-muted-foreground"}`} />
+				<span className={`text-sm group-data-[collapsible=icon]:hidden ${isRowActive ? "font-medium" : "font-normal"}`}>{item.title}</span>
 				{item.tag && (
 					<Badge variant="secondary" className="text-muted-foreground ml-auto text-xs group-data-[collapsible=icon]:hidden">
 						{item.tag}
@@ -270,11 +277,12 @@ const SidebarItemView = ({
 				role="presentation"
 				className={parentRowClassName}
 				data-testid={`sidebar-item-btn-${slug(item.title)}`}
+				data-nav-id={item.id}
 				// Popovers/tooltips key off the surrounding menu button normally;
 				// this row is a plain container now, so pass the label explicitly.
 				aria-label={item.title}
 			>
-				{item.hasAccess ? (
+				{item.hasAccess && !sharesSubItemUrl ? (
 					<Link
 						to={parentHref}
 						preload="intent"
@@ -292,13 +300,21 @@ const SidebarItemView = ({
 							if (clickTimeExpanded.current && parentHref === pathname) onToggleParent(item.url);
 						}}
 					>
-						<item.icon className={`h-4 w-4 shrink-0 ${isActive || isAnySubItemActive ? "text-primary" : "text-muted-foreground"}`} />
-						<span
-							className={`text-sm group-data-[collapsible=icon]:hidden ${isActive || isAnySubItemActive ? "font-medium" : "font-normal"}`}
-						>
+						<item.icon className={`h-4 w-4 shrink-0 ${isRowActive ? "text-primary" : "text-muted-foreground"}`} />
+						<span className={`text-sm group-data-[collapsible=icon]:hidden ${isRowActive ? "font-medium" : "font-normal"}`}>
 							{item.title}
 						</span>
 					</Link>
+				) : item.hasAccess ? (
+					<span
+						title={isSidebarCollapsed ? item.title : undefined}
+						className="flex min-w-0 flex-1 items-center gap-2 group-data-[collapsible=icon]:justify-center"
+					>
+						<item.icon className={`h-4 w-4 shrink-0 ${isRowActive ? "text-primary" : "text-muted-foreground"}`} />
+						<span className={`text-sm group-data-[collapsible=icon]:hidden ${isRowActive ? "font-medium" : "font-normal"}`}>
+							{item.title}
+						</span>
+					</span>
 				) : (
 					<span className="flex min-w-0 flex-1 items-center gap-2 group-data-[collapsible=icon]:justify-center">
 						<item.icon className="text-muted-foreground h-4 w-4 shrink-0" />
@@ -330,7 +346,7 @@ const SidebarItemView = ({
 		);
 	} else if (!item.hasAccess) {
 		menuButton = (
-			<SidebarMenuButton tooltip={notPermittedLabel} data-nav-url={item.url} className={buttonClassName}>
+			<SidebarMenuButton tooltip={notPermittedLabel} data-nav-url={item.url} data-nav-id={item.id} className={buttonClassName}>
 				{innerContent}
 			</SidebarMenuButton>
 		);
@@ -342,6 +358,7 @@ const SidebarItemView = ({
 					target="_blank"
 					rel="noopener noreferrer"
 					data-nav-url={item.url}
+					data-nav-id={item.id}
 					onClick={isSidebarCollapsed ? (e: React.MouseEvent) => e.stopPropagation() : undefined}
 				>
 					{innerContent}
@@ -355,6 +372,8 @@ const SidebarItemView = ({
 					to={item.url}
 					preload="intent"
 					data-nav-url={item.url}
+					data-nav-id={item.id}
+					data-nav-subitem="true"
 					onClick={isSidebarCollapsed ? (e: React.MouseEvent) => e.stopPropagation() : undefined}
 				>
 					{innerContent}
@@ -364,7 +383,7 @@ const SidebarItemView = ({
 	}
 
 	return (
-		<SidebarMenuItem key={item.title}>
+		<SidebarMenuItem key={item.id}>
 			{isSidebarCollapsed && hasSubItems && item.hasAccess ? (
 				<Popover open={flyoutOpen} onOpenChange={setFlyoutOpen}>
 					<PopoverTrigger asChild onMouseEnter={openFlyout} onMouseLeave={closeFlyout}>
@@ -379,16 +398,20 @@ const SidebarItemView = ({
 						onMouseLeave={closeFlyout}
 						data-testid={`sidebar-flyout-content-${slug(item.title)}`}
 					>
-						<Link
-							to={parentHref}
-							preload="intent"
-							onClick={() => setFlyoutOpen(false)}
-							className="text-muted-foreground hover:text-foreground block rounded-sm px-2 py-1.5 text-xs font-medium"
-						>
-							{item.title}
-						</Link>
+						{sharesSubItemUrl ? (
+							<div className="text-muted-foreground block rounded-sm px-2 py-1.5 text-xs font-medium">{item.title}</div>
+						) : (
+							<Link
+								to={parentHref}
+								preload="intent"
+								onClick={() => setFlyoutOpen(false)}
+								className="text-muted-foreground hover:text-foreground block rounded-sm px-2 py-1.5 text-xs font-medium"
+							>
+								{item.title}
+							</Link>
+						)}
 						{item.subItems?.map((subItem, index) => (
-							<Fragment key={subItem.title}>
+							<Fragment key={subItem.id}>
 								{groupHeadingKey(subItem, index) && (
 									<div
 										data-testid={`sidebar-flyout-group-${groupHeadingKey(subItem, index)}`}
@@ -435,7 +458,7 @@ const SidebarItemView = ({
 							</div>
 						);
 						return (
-							<Fragment key={subItem.title}>
+							<Fragment key={subItem.id}>
 								{groupHeadingKey(subItem, index) && (
 									<li
 										data-testid={`sidebar-subitem-group-${groupHeadingKey(subItem, index)}`}
@@ -448,6 +471,7 @@ const SidebarItemView = ({
 									{subItem.hasAccess === false ? (
 										<SidebarMenuSubButton
 											data-nav-url={subItemHref}
+											data-nav-id={subItem.id}
 											data-nav-subitem="true"
 											data-testid={`sidebar-subitem-disabled-${slug(subItem.title)}`}
 											title={notPermittedLabel}
@@ -461,6 +485,7 @@ const SidebarItemView = ({
 												to={subItemHref}
 												preload="intent"
 												data-nav-url={subItemHref}
+												data-nav-id={subItem.id}
 												data-nav-subitem="true"
 												data-testid={`sidebar-subitem-link-${slug(subItem.title)}`}
 											>
@@ -567,42 +592,56 @@ export default function AppSidebar() {
 
 	// The navigation tree is shared with the global command palette so both
 	// surfaces describe the same pages, in the same words.
-	const { items, accessibleItems } = useNavItems();
+	const { items, sections, accessibleSections } = useNavItems();
 
-	const filteredItems: SidebarItem[] = useMemo(() => {
+	const filteredSections: SidebarSection[] = useMemo(() => {
 		const query = normalizeSearchText(searchQuery);
-		if (!query) return accessibleItems;
+		if (!query) return accessibleSections;
 
-		const matched: SidebarItem[] = [];
-		for (const item of accessibleItems) {
-			if (sidebarItemMatches(item, query)) {
-				matched.push(item);
-				continue;
+		const matched: SidebarSection[] = [];
+		for (const section of accessibleSections) {
+			const sectionItems: SidebarItem[] = [];
+			for (const item of section.items) {
+				if (sidebarItemMatches(item, query)) {
+					sectionItems.push(item);
+					continue;
+				}
+				if (!item.subItems) continue;
+				const matchingSubItems = item.subItems.filter((sub) => sidebarItemMatches(sub, query));
+				if (matchingSubItems.length > 0) sectionItems.push({ ...item, subItems: matchingSubItems });
 			}
-			if (!item.subItems) continue;
-			const matchingSubItems = item.subItems.filter((sub) => sidebarItemMatches(sub, query));
-			if (matchingSubItems.length > 0) matched.push({ ...item, subItems: matchingSubItems });
+			if (sectionItems.length > 0) matched.push({ ...section, items: sectionItems });
 		}
 
 		// No match at all: reveal the denied entries whose label matched, so a
 		// search tells the user "this exists, you just lack the permission"
 		// instead of returning a blank sidebar.
 		if (matched.length === 0) {
-			for (const item of items) {
-				if (item.hidden) continue;
-				const deniedSubItems = (item.subItems ?? []).filter(
-					(sub) => !sub.hidden && sub.hasAccess === false && sidebarItemMatches(sub, query),
-				);
-				if (deniedSubItems.length > 0) {
-					matched.push({ ...item, hasAccess: true, subItems: deniedSubItems.map((sub) => ({ ...sub, hasAccess: false })) });
-				} else if (item.hasAccess === false && !item.subItems?.length && sidebarItemMatches(item, query)) {
-					matched.push(item);
+			for (const section of sections) {
+				const fallbackItems: SidebarItem[] = [];
+				for (const item of section.items) {
+					if (item.hidden) continue;
+					const deniedSubItems = (item.subItems ?? []).filter(
+						(sub) => !sub.hidden && sub.hasAccess === false && sidebarItemMatches(sub, query),
+					);
+					if (deniedSubItems.length > 0) {
+						fallbackItems.push({
+							...item,
+							hasAccess: true,
+							subItems: deniedSubItems.map((sub) => ({ ...sub, hasAccess: false })),
+						});
+					} else if (item.hasAccess === false && !item.subItems?.length && sidebarItemMatches(item, query)) {
+						fallbackItems.push(item);
+					}
 				}
+				if (fallbackItems.length > 0) matched.push({ ...section, items: fallbackItems });
 			}
 		}
 
 		return matched;
-	}, [accessibleItems, items, searchQuery]);
+	}, [accessibleSections, sections, searchQuery]);
+
+	const filteredItems: SidebarItem[] = useMemo(() => filteredSections.flatMap((section) => section.items), [filteredSections]);
 
 	const { data: version } = useGetVersionQuery();
 	const { resolvedTheme } = useTheme();
@@ -670,16 +709,8 @@ export default function AppSidebar() {
 	// Auto-expand items when their subitems are active
 	useEffect(() => {
 		const newExpandedItems = new Set<string>();
-		const isRouteMatch = (url: string) => {
-			if (url === "/workspace/custom-pricing" || url === "/workspace/adaptive-routing") return pathname === url;
-			// Avoid double-highlighting with "/workspace/mcp-registry/library"
-			if (url === "/workspace/mcp-registry") return !pathname.startsWith("/workspace/mcp-registry/library") && pathname.startsWith(url);
-			// Avoid double-highlighting LLM Logs when Timeline sub-route is active
-			if (url === "/workspace/logs") return !pathname.startsWith("/workspace/logs/timeline") && pathname.startsWith(url);
-			return pathname.startsWith(url);
-		};
 		items.forEach((item) => {
-			if (item.subItems?.some((subItem) => isRouteMatch(subItem.url))) {
+			if (item.subItems?.some((subItem) => isNavRouteActive(subItem.url, pathname))) {
 				newExpandedItems.add(item.url);
 			}
 		});
@@ -713,18 +744,25 @@ export default function AppSidebar() {
 	// Bulk expand/collapse — the answer to "everything is open and I only care
 	// about one section".
 	const allSectionsExpanded = useMemo(
-		() => filteredItems.filter((item) => item.subItems?.length).every((item) => expandedItems.has(item.url)),
-		[filteredItems, expandedItems],
+		() =>
+			filteredSections
+				.flatMap((section) => section.items)
+				.filter((item) => item.subItems?.length)
+				.every((item) => expandedItems.has(item.url)),
+		[filteredSections, expandedItems],
 	);
 	const toggleAllSections = useCallback(() => {
-		const sectionKeys = filteredItems.filter((item) => item.subItems?.length).map((item) => item.url);
+		const sectionKeys = filteredSections
+			.flatMap((section) => section.items)
+			.filter((item) => item.subItems?.length)
+			.map((item) => item.url);
 		setExpandedItems((prev) => {
 			const allOpen = sectionKeys.every((key) => prev.has(key));
 			const next = new Set(prev);
 			sectionKeys.forEach((key) => (allOpen ? next.delete(key) : next.add(key)));
 			return next;
 		});
-	}, [filteredItems]);
+	}, [filteredSections]);
 
 	// ⌘K / Ctrl+K opens the global command palette (owned by the palette
 	// component itself, so the shortcut also works on pages that render
@@ -820,22 +858,7 @@ export default function AppSidebar() {
 		});
 	};
 
-	const configExceptions = ["/workspace/config/logging"];
-
-	const isActiveRoute = (url: string) => {
-		if (url === "/" && pathname === "/") return true;
-		// Avoid double-highlighting with "/workspace/custom-pricing/overrides"
-		if (url === "/workspace/custom-pricing") return pathname === url;
-		// Avoid double-highlighting LLM Logs when Timeline sub-route is active
-		if (url === "/workspace/logs") return !pathname.startsWith("/workspace/logs/timeline") && pathname.startsWith(url);
-		if (url !== "/" && pathname.startsWith(url)) {
-			if (url === "/workspace/config" && configExceptions.some((e) => pathname.startsWith(e))) {
-				return false;
-			}
-			return true;
-		}
-		return false;
-	};
+	const isActiveRoute = (url: string) => isNavRouteActive(url, pathname);
 
 	// Always render the light theme version for SSR to avoid hydration mismatch.
 	// On a custom branding deployment useBranding returns the customer's assets
@@ -1065,30 +1088,45 @@ export default function AppSidebar() {
 							</div>
 						)}
 						<SidebarMenu className="space-y-0.5">
-							{filteredItems.map((item) => {
-								const isActive = isActiveRoute(item.url);
-
+							{filteredSections.map((section) => {
 								const highlightedUrl = focusedIndex >= 0 ? navigableItems[focusedIndex]?.url : undefined;
 								return (
-									<SidebarItemView
-										key={item.title}
-										item={item}
-										isActive={isActive}
-										isExternal={item.isExternal ?? false}
-										isWebSocketConnected={isWebSocketConnected}
-										isExpanded={expandedItems.has(item.url)}
-										onToggle={() => toggleItem(item.url)}
-										pathname={pathname}
-										search={search}
-										isSidebarCollapsed={sidebarState === "collapsed"}
-										expandSidebar={() => setSidebarOpen(true)}
-										highlightedUrl={highlightedUrl}
-										onToggleParent={toggleItem}
-									/>
+									<SidebarMenuItem key={section.id} className="list-none p-0">
+										<div
+											data-testid={`sidebar-section-${section.id}`}
+											data-nav-id={section.id}
+											data-nav-section-id={section.id}
+											className="text-muted-foreground/70 px-2 pt-2 pb-1 text-[11px] font-medium tracking-wide uppercase group-data-[collapsible=icon]:hidden"
+										>
+											{section.title}
+										</div>
+										<SidebarMenu className="space-y-0.5">
+											{section.items.map((item) => {
+												const isActive = isActiveRoute(item.url);
+												return (
+													<SidebarItemView
+														key={item.id}
+														item={item}
+														isActive={isActive}
+														isExternal={item.isExternal ?? false}
+														isWebSocketConnected={isWebSocketConnected}
+														isExpanded={expandedItems.has(item.url)}
+														onToggle={() => toggleItem(item.url)}
+														pathname={pathname}
+														search={search}
+														isSidebarCollapsed={sidebarState === "collapsed"}
+														expandSidebar={() => setSidebarOpen(true)}
+														highlightedUrl={highlightedUrl}
+														onToggleParent={toggleItem}
+													/>
+												);
+											})}
+										</SidebarMenu>
+									</SidebarMenuItem>
 								);
 							})}
 						</SidebarMenu>
-						{searchQuery.trim() && filteredItems.length === 0 && (
+						{searchQuery.trim() && filteredSections.length === 0 && (
 							<div
 								className="text-muted-foreground flex flex-col items-center gap-1 px-3 py-6 text-center"
 								data-testid="sidebar-search-empty"

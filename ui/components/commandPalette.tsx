@@ -46,7 +46,7 @@ export default function CommandPalette() {
 	const [open, setOpen] = useState(false);
 	const [query, setQuery] = useState("");
 	const navigate = useNavigate();
-	const { accessibleItems } = useNavItems();
+	const { accessibleSections } = useNavItems();
 
 	// ── Permissions ────────────────────────────────────────────────────────
 	// Entries the user may not open are not listed at all: a palette that
@@ -103,11 +103,14 @@ export default function CommandPalette() {
 	// ── Navigation entries ─────────────────────────────────────────────────
 	const navEntries = useMemo<NavEntry[]>(() => {
 		const entries: NavEntry[] = [];
+		// Parent rows whose own URL is only a redirect into one of their children
+		// are not added as a separate palette entry (the child is the destination).
+		const redirectOnlyParentUrls = new Set(["/workspace/config"]);
 		const push = (item: SidebarItem, href: string, kind: "section" | "page") => {
 			entries.push({
-				// A section label and its first child can share a url, so the
-				// kind is part of the identity.
-				id: `nav-${kind}:${href}`,
+				// Stable registry id + kind (not the translated title or URL):
+				// a parent landing and a child can legitimately share a URL.
+				id: `nav-${kind}:${item.id}`,
 				label: item.title,
 				item,
 				onSelect: () => {
@@ -120,22 +123,28 @@ export default function CommandPalette() {
 			});
 		};
 
-		for (const item of accessibleItems) {
-			if (item.hasAccess === false) continue;
-			const subItems = (item.subItems ?? []).filter((sub) => sub.hasAccess !== false);
-			if (subItems.length > 0) {
-				// The section label points at the first page it contains, the
-				// same way the sidebar's section label does.
-				push(item, getSidebarItemHref(subItems[0] ?? item), "section");
-				for (const sub of subItems) {
-					push(sub, getSidebarItemHref(sub), "page");
+		for (const section of accessibleSections) {
+			for (const item of section.items) {
+				if (item.hasAccess === false) continue;
+				const subItems = (item.subItems ?? []).filter((sub) => sub.hasAccess !== false);
+				if (subItems.length > 0) {
+					const href = getSidebarItemHref(item);
+					const childHrefs = new Set(subItems.map((sub) => getSidebarItemHref(sub)));
+					// Add the parent landing only when it is its own page and not
+					// the same destination as one of its children (no duplicates).
+					if (!redirectOnlyParentUrls.has(item.url) && !childHrefs.has(href)) {
+						push(item, href, "section");
+					}
+					for (const sub of subItems) {
+						push(sub, getSidebarItemHref(sub), "page");
+					}
+					continue;
 				}
-				continue;
+				push(item, getSidebarItemHref(item), "page");
 			}
-			push(item, item.url, "page");
 		}
 		return entries;
-	}, [accessibleItems, navigate]);
+	}, [accessibleSections, navigate]);
 
 	const filteredNavEntries = useMemo(() => {
 		if (!normalizedQuery) return navEntries;
