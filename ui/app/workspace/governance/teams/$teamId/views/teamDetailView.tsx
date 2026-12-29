@@ -1,6 +1,6 @@
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
 	DropdownMenu,
@@ -9,6 +9,7 @@ import {
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdownMenu";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
@@ -23,7 +24,7 @@ import {
 } from "@/lib/store";
 import { TeamDeleteConfirmDialog, TeamFormDialog } from "@/app/workspace/governance/teams/views/teamDialogs";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { AlertTriangle, ArrowLeft, ArrowRight, Check, Copy, Info, KeyRound, Loader2, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, Copy, Info, KeyRound, MoreHorizontal, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { parseAsString, useQueryState } from "nuqs";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -33,6 +34,7 @@ import TeamMemberUsageSection from "./teamMemberUsageSection";
 import TeamModelPoliciesSection from "./teamModelPoliciesSection";
 import TeamOverviewSection from "./teamOverviewSection";
 import TeamPricingProfileSection from "./teamPricingProfileSection";
+import { TeamErrorPage, TeamSectionEmptyState, TeamSectionErrorState, TeamSectionSkeleton } from "./teamSectionStates";
 
 export const TEAM_DETAIL_TABS = ["overview", "model-policies", "budget", "shared-keys", "pricing-profile"] as const;
 export type TeamDetailTab = (typeof TEAM_DETAIL_TABS)[number];
@@ -102,37 +104,43 @@ function TeamSharedKeysSection({ teamId }: { teamId: string }) {
 	return (
 		<Card data-testid="team-shared-keys">
 			<CardHeader>
-				<div className="flex flex-wrap items-start justify-between gap-2">
-					<div className="space-y-1">
-						<CardTitle className="flex items-center gap-2 text-base">
+				<div className="flex flex-wrap items-start justify-between gap-3">
+					<div className="min-w-0 space-y-1">
+						<h2 className="flex items-center gap-2 text-base leading-none font-semibold">
 							<KeyRound className="h-4 w-4" />
 							{t("teams.sharedKeys.title")}
-						</CardTitle>
+						</h2>
 						<CardDescription>{t("teams.sharedKeys.description")}</CardDescription>
-						<p className="text-muted-foreground inline-flex items-start gap-1.5 text-xs" data-testid="team-shared-keys-budget-notice">
-							<Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-							<span>{t("teams.sharedKeys.budgetNotice")}</span>
-						</p>
+						<div
+							className="border-border bg-muted/40 flex items-start gap-2 rounded-sm border px-3 py-2"
+							data-testid="team-shared-keys-budget-notice"
+						>
+							<Info className="text-muted-foreground mt-0.5 h-4 w-4 shrink-0" />
+							<p className="text-muted-foreground text-sm">{t("teams.sharedKeys.budgetNotice")}</p>
+						</div>
 					</div>
-					{sharedKeys.length > 0 && !isLoading && !isError ? (
-						<Button asChild variant="outline" size="sm" data-testid="team-shared-keys-new">
-							<Link to="/workspace/config/api-keys" search={{ create: "1", owner: "team", team_id: teamId, scope_team_id: teamId }}>
-								{t("teams.sharedKeys.create")}
-								<ArrowRight className="ml-1 h-3 w-3" />
-							</Link>
-						</Button>
-					) : null}
+					<div className="flex flex-wrap items-center gap-2">
+						{sharedKeys.length > 0 && !isLoading && !isError ? (
+							<Button asChild variant="outline" size="sm" data-testid="team-shared-keys-new">
+								<Link to="/workspace/config/api-keys" search={{ create: "1", owner: "team", team_id: teamId, scope_team_id: teamId }}>
+									{t("teams.sharedKeys.create")}
+									<ArrowRight className="h-3 w-3" />
+								</Link>
+							</Button>
+						) : null}
+					</div>
 				</div>
 			</CardHeader>
 			<CardContent className="space-y-3">
 				{unsafeLoading ? (
-					<div className="text-muted-foreground flex items-center gap-2 text-xs" data-testid="team-shared-keys-unsafe-loading">
-						<Loader2 className="h-3.5 w-3.5 animate-spin" />
-						{t("teams.sharedKeys.unsafeLoading")}
+					<div className="flex items-center gap-2" data-testid="team-shared-keys-unsafe-loading">
+						<Skeleton className="h-4 w-48" aria-hidden="true" />
+						<span className="sr-only">{t("teams.sharedKeys.unsafeLoading")}</span>
 					</div>
 				) : unsafeIsError ? (
 					<div
-						className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-xs"
+						role="alert"
+						className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-sm"
 						data-testid="team-shared-keys-unsafe-error"
 					>
 						<span>{t("teams.sharedKeys.unsafeError")}</span>
@@ -155,7 +163,7 @@ function TeamSharedKeysSection({ teamId }: { teamId: string }) {
 							<AlertTriangle className="h-4 w-4 text-amber-500" />
 							{t("teams.sharedKeys.unsafeNoticeTitle", { count: unsafeTotal })}
 						</div>
-						<p className="text-muted-foreground text-xs">{t("teams.sharedKeys.unsafeNoticeDesc")}</p>
+						<p className="text-muted-foreground text-sm">{t("teams.sharedKeys.unsafeNoticeDesc")}</p>
 						<ul className="space-y-1">
 							{unsafeKeys.map((vk) => (
 								<li key={vk.virtual_key_id} className="flex flex-wrap items-center justify-between gap-2">
@@ -176,31 +184,28 @@ function TeamSharedKeysSection({ teamId }: { teamId: string }) {
 					</div>
 				) : null}
 				{isLoading ? (
-					<div className="text-muted-foreground flex items-center gap-2 text-sm">
-						<Loader2 className="h-4 w-4 animate-spin" />
-						{t("teams.loading")}
-					</div>
+					<TeamSectionSkeleton rows={3} testId="team-shared-keys-loading" />
 				) : isError ? (
-					<div
-						className="border-border flex flex-wrap items-center justify-between gap-2 rounded-sm border border-dashed p-3"
-						data-testid="team-shared-keys-error"
-					>
-						<p className="text-muted-foreground text-sm">{getErrorMessage(error)}</p>
-						<Button type="button" variant="outline" size="sm" onClick={() => void refetch?.()} data-testid="team-shared-keys-retry">
-							{t("common:action.retry")}
-						</Button>
-					</div>
+					<TeamSectionErrorState
+						testId="team-shared-keys-error"
+						message={getErrorMessage(error)}
+						onRetry={() => void refetch?.()}
+						retryTestId="team-shared-keys-retry"
+					/>
 				) : sharedKeys.length === 0 ? (
-					<div className="border-border bg-muted/40 space-y-3 rounded-sm border border-dashed p-4" data-testid="team-shared-keys-empty">
-						<p className="text-sm">{t("teams.sharedKeys.empty")}</p>
-						<p className="text-muted-foreground text-xs">{t("teams.sharedKeys.emptyHint")}</p>
-						<Button asChild size="sm" data-testid="team-shared-keys-create">
-							<Link to="/workspace/config/api-keys" search={{ create: "1", owner: "team", team_id: teamId, scope_team_id: teamId }}>
-								{t("teams.sharedKeys.create")}
-								<ArrowRight className="ml-1 h-3 w-3" />
-							</Link>
-						</Button>
-					</div>
+					<TeamSectionEmptyState
+						testId="team-shared-keys-empty"
+						title={t("teams.sharedKeys.empty")}
+						description={t("teams.sharedKeys.emptyHint")}
+						action={
+							<Button asChild size="sm" data-testid="team-shared-keys-create">
+								<Link to="/workspace/config/api-keys" search={{ create: "1", owner: "team", team_id: teamId, scope_team_id: teamId }}>
+									{t("teams.sharedKeys.create")}
+									<ArrowRight className="h-3 w-3" />
+								</Link>
+							</Button>
+						}
+					/>
 				) : (
 					<ul className="divide-border divide-y">
 						{sharedKeys.map((vk) => (
@@ -235,7 +240,13 @@ export default function TeamDetailView() {
 	const hasUpdateAccess = useRbac(RbacResource.Governance, RbacOperation.Update);
 	const hasDeleteAccess = useRbac(RbacResource.Governance, RbacOperation.Delete);
 
-	const { data: teamResp, isLoading: teamLoading, error: teamError } = useGetTeamQuery(teamId);
+	const {
+		data: teamResp,
+		isLoading: teamLoading,
+		error: teamError,
+		isFetching: teamFetching,
+		refetch: refetchTeam,
+	} = useGetTeamQuery(teamId);
 	const team = teamResp?.team;
 	const { data: pendingRequestsData } = useListAllKeyRequestsQuery({ team_id: teamId, status: "pending", limit: 1 });
 	const pendingRequestCount = pendingRequestsData?.total ?? pendingRequestsData?.key_requests?.length ?? 0;
@@ -345,29 +356,57 @@ export default function TeamDetailView() {
 
 	if (teamLoading) {
 		return (
-			<div className="flex min-h-[40vh] items-center justify-center" data-testid="team-detail-loading">
-				<Loader2 className="text-muted-foreground h-6 w-6 animate-spin" />
+			<div className="mx-auto flex h-full w-full max-w-6xl flex-col gap-6 p-6 md:p-8" data-testid="team-detail-loading" aria-busy="true">
+				<span className="sr-only">{t("teams.loading")}</span>
+				<div className="flex flex-wrap items-start justify-between gap-3">
+					<div className="flex min-w-0 items-center gap-3">
+						<Skeleton className="h-9 w-9 shrink-0" />
+						<div className="min-w-0 space-y-2">
+							<Skeleton className="h-7 w-48 max-w-full" />
+							<Skeleton className="h-3 w-64 max-w-full" />
+						</div>
+					</div>
+					<div className="flex flex-wrap items-center gap-2">
+						<Skeleton className="h-7 w-24" />
+						<Skeleton className="h-8 w-28" />
+						<Skeleton className="h-9 w-9" />
+					</div>
+				</div>
+				<div className="flex flex-wrap gap-2">
+					{Array.from({ length: 6 }, (_, index) => (
+						<Skeleton key={index} className="h-8 w-24" />
+					))}
+				</div>
+				<Skeleton className="h-56 w-full" />
+				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+					{Array.from({ length: 6 }, (_, index) => (
+						<Skeleton key={index} className="h-28 w-full" />
+					))}
+				</div>
+				<Skeleton className="h-40 w-full" />
 			</div>
 		);
 	}
 
 	if (teamError || !team) {
 		return (
-			<div className="p-8">
-				<Card>
-					<CardHeader>
-						<CardTitle>{t("teams.loadFailed")}</CardTitle>
-						<CardDescription>{teamError ? getErrorMessage(teamError) : t("teams.teamNotFound")}</CardDescription>
-					</CardHeader>
-					<CardContent>
-						<Button asChild variant="outline">
-							<Link to="/workspace/governance/teams" data-testid="team-detail-back-redirect">
-								{t("teams.back")}
-							</Link>
-						</Button>
-					</CardContent>
-				</Card>
-			</div>
+			<TeamErrorPage
+				testId="team-detail-error"
+				title={teamError ? t("teams.loadFailed") : t("teams.teamNotFound")}
+				description={teamError ? getErrorMessage(teamError) : t("teams.teamNotFoundDesc")}
+			>
+				<Button asChild variant="outline">
+					<Link to="/workspace/governance/teams" data-testid="team-detail-back-redirect">
+						{t("teams.back")}
+					</Link>
+				</Button>
+				{teamError ? (
+					<Button type="button" onClick={() => void refetchTeam?.()} isLoading={teamFetching} data-testid="team-detail-retry">
+						{!teamFetching && <RefreshCw className="h-4 w-4" />}
+						{t("common:action.retry")}
+					</Button>
+				) : null}
+			</TeamErrorPage>
 		);
 	}
 
@@ -379,25 +418,25 @@ export default function TeamDetailView() {
 	});
 
 	return (
-		<div ref={rootRef} className="flex h-full flex-col gap-4 p-6" data-testid={`team-detail-${teamId}`}>
+		<div ref={rootRef} className="mx-auto flex h-full w-full max-w-6xl flex-col gap-6 p-6 md:p-8" data-testid={`team-detail-${teamId}`}>
 			<header className="flex flex-wrap items-start justify-between gap-3">
-				<div className="flex items-center gap-3">
-					<Button asChild variant="ghost" size="icon">
+				<div className="flex min-w-0 items-start gap-3">
+					<Button asChild variant="ghost" size="icon" className="shrink-0">
 						<Link to="/workspace/governance/teams" data-testid="team-detail-back" aria-label={t("teams.back")} title={t("teams.back")}>
 							<ArrowLeft className="h-4 w-4" />
 						</Link>
 					</Button>
-					<div>
-						<h1 className="text-foreground text-2xl font-semibold">{team.name}</h1>
+					<div className="min-w-0">
+						<h1 className="text-foreground text-2xl font-semibold break-words">{team.name}</h1>
 						<div className="mt-1 flex flex-wrap items-center gap-1">
-							<span className="text-muted-foreground font-mono text-xs">{team.id}</span>
+							<span className="text-muted-foreground font-mono text-xs break-all">{team.id}</span>
 							<button
 								type="button"
 								onClick={() => void copy(team.id)}
 								aria-label={t("teams.copyTeamId")}
 								title={t("teams.copyTeamId")}
 								data-testid="team-detail-copy-id"
-								className="text-muted-foreground hover:text-foreground hover:bg-muted inline-flex size-6 cursor-pointer items-center justify-center rounded transition-colors"
+								className="text-muted-foreground hover:text-foreground hover:bg-muted focus-visible:ring-ring inline-flex size-6 cursor-pointer items-center justify-center rounded transition-colors focus-visible:ring-2"
 							>
 								{copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
 							</button>
@@ -447,8 +486,8 @@ export default function TeamDetailView() {
 				</div>
 			</header>
 
-			<Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-4" data-testid="team-detail-tabs">
-				<TabsList className="h-auto w-full flex-wrap justify-start">
+			<Tabs value={activeTab} onValueChange={handleTabChange} className="flex flex-col gap-4" data-testid="team-detail-tabs">
+				<TabsList className="h-auto w-full flex-wrap justify-start" aria-label={t("teams.tabs.label")}>
 					<TabsTrigger value="overview" data-testid="team-detail-tab-overview">
 						{t("teams.tabs.overview")}
 					</TabsTrigger>
@@ -480,8 +519,8 @@ export default function TeamDetailView() {
 					</TabsTrigger>
 				</TabsList>
 
-				<TabsContent value="overview" className="mt-4" data-testid="team-detail-tab-content-overview">
-					<div className="space-y-4">
+				<TabsContent value="overview" data-testid="team-detail-tab-content-overview">
+					<div className="space-y-6">
 						<TeamOverviewSection team={team} teamId={teamId} />
 						<div id="team-member-usage" className="scroll-mt-4">
 							<TeamMemberUsageSection teamId={teamId} />
@@ -489,25 +528,25 @@ export default function TeamDetailView() {
 					</div>
 				</TabsContent>
 
-				<TabsContent value="model-policies" className="mt-4" data-testid="team-detail-tab-content-model-policies">
+				<TabsContent value="model-policies" data-testid="team-detail-tab-content-model-policies">
 					<div id="team-model-policies" className="scroll-mt-4">
 						<TeamModelPoliciesSection teamID={teamId} onDirtyChange={setModelPoliciesDirty} />
 					</div>
 				</TabsContent>
 
-				<TabsContent value="budget" className="mt-4" data-testid="team-detail-tab-content-budget">
+				<TabsContent value="budget" data-testid="team-detail-tab-content-budget">
 					<div id="team-budget-section" className="scroll-mt-4">
 						<TeamBudgetSection team={team} />
 					</div>
 				</TabsContent>
 
-				<TabsContent value="shared-keys" className="mt-4" data-testid="team-detail-tab-content-shared-keys">
+				<TabsContent value="shared-keys" data-testid="team-detail-tab-content-shared-keys">
 					<div id="team-shared-keys" className="scroll-mt-4">
 						<TeamSharedKeysSection teamId={teamId} />
 					</div>
 				</TabsContent>
 
-				<TabsContent value="pricing-profile" className="mt-4" data-testid="team-detail-tab-content-pricing-profile">
+				<TabsContent value="pricing-profile" data-testid="team-detail-tab-content-pricing-profile">
 					<div id="team-pricing-profile" className="scroll-mt-4">
 						<TeamPricingProfileSection teamId={teamId} />
 					</div>

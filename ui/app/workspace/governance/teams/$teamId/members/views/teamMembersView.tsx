@@ -10,7 +10,7 @@ import {
 	AlertDialogTitle,
 } from "@/components/ui/alertDialog";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
@@ -22,7 +22,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
 	getErrorMessage,
 	useCreateTeamInvitationMutation,
@@ -49,7 +50,6 @@ import {
 	Gauge,
 	Loader2,
 	MoreHorizontal,
-	Plus,
 	RefreshCw,
 	Shield,
 	Trash2,
@@ -60,6 +60,7 @@ import {
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { TeamErrorPage } from "../../views/teamSectionStates";
 import MemberQuotaSheet from "./memberQuotaSheet";
 
 // TeamMembersView — the dedicated /workspace/governance/teams/$teamId/members
@@ -87,15 +88,33 @@ export default function TeamMembersView() {
 	const [resendingID, setResendingID] = useState<string | null>(null);
 	const [invitationStatusFilter, setInvitationStatusFilter] = useState("all");
 
-	const { data: teamResp, isLoading: teamLoading, error: teamError } = useGetTeamQuery(teamId);
+	const {
+		data: teamResp,
+		isLoading: teamLoading,
+		error: teamError,
+		isFetching: teamFetching,
+		refetch: refetchTeam,
+	} = useGetTeamQuery(teamId);
 	const team = teamResp?.team;
 	const { data: teamKeysData } = useGetVirtualKeysQuery({ team_id: teamId, limit: 100 });
 	// Same query/key as the team-detail guide, so RTK Query reuses one cache
 	// entry instead of firing a second request when both pages mount.
 	const hasSharedKeys = (teamKeysData?.virtual_keys ?? []).some((vk) => vk.team_id === teamId && !vk.user_id);
 	const showSharedKeysBanner = !!teamKeysData && !hasSharedKeys;
-	const { data: membersData, isLoading: membersLoading, refetch: refetchMembers } = useListTeamMembersQuery(teamId);
-	const { data: invitationsData, isLoading: invitationsLoading } = useListTeamInvitationsQuery({
+	const {
+		data: membersData,
+		isLoading: membersLoading,
+		isError: membersError,
+		error: membersErrorObj,
+		refetch: refetchMembers,
+	} = useListTeamMembersQuery(teamId);
+	const {
+		data: invitationsData,
+		isLoading: invitationsLoading,
+		isError: invitationsError,
+		error: invitationsErrorObj,
+		refetch: refetchInvitations,
+	} = useListTeamInvitationsQuery({
 		teamID: teamId,
 		status: invitationStatusFilter === "all" ? undefined : invitationStatusFilter,
 	});
@@ -162,37 +181,51 @@ export default function TeamMembersView() {
 
 	if (teamLoading) {
 		return (
-			<div className="flex min-h-[40vh] items-center justify-center" data-testid="team-members-loading">
-				<Loader2 className="text-muted-foreground h-6 w-6 animate-spin" />
+			<div className="mx-auto flex h-full w-full max-w-6xl flex-col gap-6 p-6 md:p-8" data-testid="team-members-loading" aria-busy="true">
+				<span className="sr-only">{t("teams.loading")}</span>
+				<div className="flex flex-wrap items-start justify-between gap-3">
+					<div className="flex min-w-0 items-center gap-3">
+						<Skeleton className="h-9 w-9 shrink-0" />
+						<div className="min-w-0 space-y-2">
+							<Skeleton className="h-7 w-32 max-w-full" />
+							<Skeleton className="h-3 w-48 max-w-full" />
+						</div>
+					</div>
+					<Skeleton className="h-8 w-28" />
+				</div>
+				<Skeleton className="h-64 w-full" />
+				<Skeleton className="h-48 w-full" />
 			</div>
 		);
 	}
 
 	if (teamError || !team) {
 		return (
-			<div className="p-8" data-testid="team-members-not-found">
-				<Card>
-					<CardHeader>
-						<CardTitle>{t("teams.loadFailed")}</CardTitle>
-						<CardDescription>{teamError ? getErrorMessage(teamError) : t("teams.teamNotFound")}</CardDescription>
-					</CardHeader>
-					<CardContent>
-						<Button asChild variant="outline">
-							<Link to="/workspace/governance/teams/$teamId" params={{ teamId }} data-testid="team-members-back-not-found">
-								{t("teams.back")}
-							</Link>
-						</Button>
-					</CardContent>
-				</Card>
-			</div>
+			<TeamErrorPage
+				testId="team-members-not-found"
+				title={teamError ? t("teams.loadFailed") : t("teams.teamNotFound")}
+				description={teamError ? getErrorMessage(teamError) : t("teams.teamNotFoundDesc")}
+			>
+				<Button asChild variant="outline">
+					<Link to="/workspace/governance/teams/$teamId" params={{ teamId }} data-testid="team-members-back-not-found">
+						{t("teams.back")}
+					</Link>
+				</Button>
+				{teamError ? (
+					<Button type="button" onClick={() => void refetchTeam?.()} isLoading={teamFetching} data-testid="team-members-retry">
+						{!teamFetching && <RefreshCw className="h-4 w-4" />}
+						{t("common:action.retry")}
+					</Button>
+				) : null}
+			</TeamErrorPage>
 		);
 	}
 
 	return (
-		<div className="flex h-full flex-col gap-4 p-6" data-testid={`team-members-${teamId}`}>
-			<header className="flex flex-wrap items-end justify-between gap-3">
-				<div className="flex items-center gap-3">
-					<Button asChild variant="ghost" size="icon">
+		<div className="mx-auto flex h-full w-full max-w-6xl flex-col gap-6 p-6 md:p-8" data-testid={`team-members-${teamId}`}>
+			<header className="flex flex-wrap items-start justify-between gap-3">
+				<div className="flex min-w-0 items-start gap-3">
+					<Button asChild variant="ghost" size="icon" className="shrink-0">
 						<Link
 							to="/workspace/governance/teams/$teamId"
 							params={{ teamId }}
@@ -203,28 +236,29 @@ export default function TeamMembersView() {
 							<ArrowLeft className="h-4 w-4" />
 						</Link>
 					</Button>
-					<div>
+					<div className="min-w-0">
 						<h1 className="text-foreground text-2xl font-semibold">{t("teams.membersTitle")}</h1>
-						<p className="text-muted-foreground mt-1 font-mono text-xs">{team.name}</p>
+						<p className="text-muted-foreground mt-1 font-mono text-xs break-all">{team.name}</p>
 					</div>
 				</div>
-				<div className="flex items-center gap-2">
+				<div className="flex flex-wrap items-center gap-2">
 					<Button onClick={() => setInviteSheetOpen(true)} data-testid="team-members-invite">
-						<UserPlus className="mr-1 h-4 w-4" /> {t("teams.invite")}
+						<UserPlus className="h-4 w-4" /> {t("teams.invite")}
 					</Button>
 				</div>
 			</header>
 
 			{showSharedKeysBanner && (
 				<div
-					className="border-border bg-muted/40 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-dashed px-4 py-3"
+					className="flex flex-wrap items-start justify-between gap-3 rounded-md border border-amber-500/50 bg-amber-500/10 p-4"
 					data-testid="team-members-shared-keys-banner"
+					role="status"
 				>
-					<div className="flex items-start gap-2">
-						<AlertTriangle className="text-muted-foreground mt-0.5 h-4 w-4 shrink-0" />
-						<div>
-							<p className="text-sm font-medium">{t("teams.sharedKeys.bannerTitle")}</p>
-							<p className="text-muted-foreground text-xs">{t("teams.sharedKeys.bannerDesc")}</p>
+					<div className="flex min-w-0 items-start gap-2">
+						<AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+						<div className="space-y-1">
+							<p className="text-sm font-semibold">{t("teams.sharedKeys.bannerTitle")}</p>
+							<p className="text-muted-foreground text-sm">{t("teams.sharedKeys.bannerDesc")}</p>
 						</div>
 					</div>
 					<Button asChild variant="outline" size="sm" data-testid="team-members-shared-keys-banner-link">
@@ -235,14 +269,18 @@ export default function TeamMembersView() {
 				</div>
 			)}
 
-			<section>
-				<header className="mb-2 flex items-center gap-2">
+			<section aria-labelledby="team-members-heading">
+				<header className="mb-2 flex flex-wrap items-center gap-2">
 					<Users className="h-4 w-4" />
-					<h2 className="text-lg font-semibold">{t("teams.membersTitle")}</h2>
+					<h2 id="team-members-heading" className="text-lg font-semibold">
+						{t("teams.membersTitle")}
+					</h2>
 					<span className="text-muted-foreground text-sm">({members.length})</span>
 				</header>
+				<p className="text-muted-foreground mb-2 text-xs md:hidden">{t("teams.tableScrollHint")}</p>
 				<div className="border-border bg-card rounded-sm border">
 					<Table>
+						<TableCaption className="sr-only">{t("teams.membersTitle")}</TableCaption>
 						<TableHeader>
 							<TableRow>
 								<TableHead>{t("teams.col_email")}</TableHead>
@@ -256,15 +294,45 @@ export default function TeamMembersView() {
 						</TableHeader>
 						<TableBody>
 							{membersLoading ? (
+								<TableSkeletonRows columns={7} testIdPrefix="team-members-table-loading" />
+							) : membersError ? (
 								<TableRow>
-									<TableCell colSpan={7} className="text-muted-foreground py-8 text-center text-sm">
-										<Loader2 className="mr-2 inline h-4 w-4 animate-spin" /> {t("teams.loading")}
+									<TableCell colSpan={7} className="py-6">
+										<div
+											role="alert"
+											className="text-muted-foreground flex flex-wrap items-center justify-center gap-3 text-sm"
+											data-testid="team-members-error"
+										>
+											<span>{getErrorMessage(membersErrorObj) || t("teams.membersLoadFailed")}</span>
+											<Button
+												type="button"
+												variant="outline"
+												size="sm"
+												onClick={() => void refetchMembers?.()}
+												data-testid="team-members-list-retry"
+											>
+												<RefreshCw className="h-3.5 w-3.5" />
+												{t("common:action.retry")}
+											</Button>
+										</div>
 									</TableCell>
 								</TableRow>
 							) : members.length === 0 ? (
 								<TableRow>
-									<TableCell colSpan={7} className="text-muted-foreground py-8 text-center text-sm">
-										{t("teams.noMembers")}
+									<TableCell colSpan={7} className="py-6">
+										<div className="flex flex-col items-center gap-3 text-center text-sm">
+											<p className="text-muted-foreground">{t("teams.noMembers")}</p>
+											<Button
+												type="button"
+												size="sm"
+												variant="outline"
+												onClick={() => setInviteSheetOpen(true)}
+												data-testid="team-members-empty-invite"
+											>
+												<UserPlus className="h-3.5 w-3.5" />
+												{t("teams.invite")}
+											</Button>
+										</div>
 									</TableCell>
 								</TableRow>
 							) : (
@@ -275,14 +343,16 @@ export default function TeamMembersView() {
 				</div>
 			</section>
 
-			<section>
+			<section aria-labelledby="team-invitations-heading">
 				<header className="mb-2 flex flex-wrap items-center gap-2">
 					<UserPlus className="h-4 w-4" />
-					<h2 className="text-lg font-semibold">{t("teams.invitationsTitle")}</h2>
+					<h2 id="team-invitations-heading" className="text-lg font-semibold">
+						{t("teams.invitationsTitle")}
+					</h2>
 					<span className="text-muted-foreground text-sm">({invitations.length})</span>
 					<div className="ml-auto">
 						<Select value={invitationStatusFilter} onValueChange={setInvitationStatusFilter}>
-							<SelectTrigger className="w-36" data-testid="team-invitations-status-filter">
+							<SelectTrigger className="w-36" aria-label={t("teams.inviteFilterStatus")} data-testid="team-invitations-status-filter">
 								<SelectValue placeholder={t("teams.inviteFilterStatus")} />
 							</SelectTrigger>
 							<SelectContent>
@@ -296,8 +366,10 @@ export default function TeamMembersView() {
 						</Select>
 					</div>
 				</header>
+				<p className="text-muted-foreground mb-2 text-xs md:hidden">{t("teams.tableScrollHint")}</p>
 				<div className="border-border bg-card rounded-sm border">
 					<Table>
+						<TableCaption className="sr-only">{t("teams.invitationsTitle")}</TableCaption>
 						<TableHeader>
 							<TableRow>
 								<TableHead>{t("teams.col_email")}</TableHead>
@@ -310,15 +382,45 @@ export default function TeamMembersView() {
 						</TableHeader>
 						<TableBody>
 							{invitationsLoading ? (
+								<TableSkeletonRows columns={6} testIdPrefix="team-invitations-table-loading" />
+							) : invitationsError ? (
 								<TableRow>
-									<TableCell colSpan={6} className="text-muted-foreground py-8 text-center text-sm">
-										<Loader2 className="mr-2 inline h-4 w-4 animate-spin" /> {t("teams.loading")}
+									<TableCell colSpan={6} className="py-6">
+										<div
+											role="alert"
+											className="text-muted-foreground flex flex-wrap items-center justify-center gap-3 text-sm"
+											data-testid="team-invitations-error"
+										>
+											<span>{getErrorMessage(invitationsErrorObj) || t("teams.invitationsLoadFailed")}</span>
+											<Button
+												type="button"
+												variant="outline"
+												size="sm"
+												onClick={() => void refetchInvitations?.()}
+												data-testid="team-invitations-list-retry"
+											>
+												<RefreshCw className="h-3.5 w-3.5" />
+												{t("common:action.retry")}
+											</Button>
+										</div>
 									</TableCell>
 								</TableRow>
 							) : invitations.length === 0 ? (
 								<TableRow>
-									<TableCell colSpan={6} className="text-muted-foreground py-8 text-center text-sm">
-										{t("teams.noInvitations")}
+									<TableCell colSpan={6} className="py-6">
+										<div className="flex flex-col items-center gap-3 text-center text-sm">
+											<p className="text-muted-foreground">{t("teams.noInvitations")}</p>
+											<Button
+												type="button"
+												size="sm"
+												variant="outline"
+												onClick={() => setInviteSheetOpen(true)}
+												data-testid="team-invitations-empty-invite"
+											>
+												<UserPlus className="h-3.5 w-3.5" />
+												{t("teams.invite")}
+											</Button>
+										</div>
 									</TableCell>
 								</TableRow>
 							) : (
@@ -391,11 +493,13 @@ export default function TeamMembersView() {
 			{pendingRevoke && (
 				<Card data-testid="team-members-revoke-confirm">
 					<CardHeader>
-						<CardTitle className="text-base">{t("teams.revokeConfirmTitle")}</CardTitle>
-						<CardDescription>{t("teams.revokeConfirmDesc")}</CardDescription>
+						<div className="min-w-0 space-y-1">
+							<h2 className="text-base leading-none font-semibold">{t("teams.revokeConfirmTitle")}</h2>
+							<CardDescription>{t("teams.revokeConfirmDesc")}</CardDescription>
+						</div>
 					</CardHeader>
-					<CardContent className="flex gap-2">
-						<Button onClick={() => onRevoke(pendingRevoke)} data-testid="team-members-revoke-confirm-action">
+					<CardContent className="flex flex-wrap gap-2">
+						<Button variant="destructive" onClick={() => onRevoke(pendingRevoke)} data-testid="team-members-revoke-confirm-action">
 							{t("teams.confirmRevoke")}
 						</Button>
 						<Button variant="outline" onClick={() => setPendingRevoke(null)}>
@@ -408,8 +512,10 @@ export default function TeamMembersView() {
 			{inviteLink && (
 				<Card data-testid="team-members-invite-link">
 					<CardHeader>
-						<CardTitle className="text-base">{t("teams.inviteLinkTitle", { email: inviteLink.email })}</CardTitle>
-						<CardDescription>{t("teams.inviteLinkDesc")}</CardDescription>
+						<div className="min-w-0 space-y-1">
+							<h2 className="text-base leading-none font-semibold">{t("teams.inviteLinkTitle", { email: inviteLink.email })}</h2>
+							<CardDescription>{t("teams.inviteLinkDesc")}</CardDescription>
+						</div>
 					</CardHeader>
 					<CardContent className="space-y-3">
 						<EmailDeliveryStatusView
@@ -421,7 +527,14 @@ export default function TeamMembersView() {
 							<code className="flex-1 break-all" data-testid="team-members-invite-token">
 								{inviteLink.token}
 							</code>
-							<Button variant="ghost" size="icon" onClick={() => copy(inviteLink.token)} data-testid="team-members-invite-token-copy">
+							<Button
+								variant="ghost"
+								size="icon"
+								onClick={() => copy(inviteLink.token)}
+								title={t("teams.copyInviteToken")}
+								aria-label={t("teams.copyInviteToken")}
+								data-testid="team-members-invite-token-copy"
+							>
 								<CopyGlyph className="h-4 w-4" />
 							</Button>
 						</div>
@@ -430,7 +543,7 @@ export default function TeamMembersView() {
 							const fullLink = `${origin}${inviteLink.link}`;
 							return (
 								<div className="space-y-2">
-									<p className="text-muted-foreground text-xs">{t("teams.inviteLinkUrl", { link: inviteLink.link })}</p>
+									<p className="text-muted-foreground text-sm">{t("teams.inviteLinkUrl", { link: inviteLink.link })}</p>
 									<div className="bg-muted flex items-center gap-2 rounded-sm p-3 font-mono text-xs">
 										<a
 											href={fullLink}
@@ -475,6 +588,22 @@ export default function TeamMembersView() {
 }
 
 const TEAM_ROLES: TeamRole[] = ["owner", "admin", "member"];
+
+function TableSkeletonRows({ columns, rows = 3, testIdPrefix }: { columns: number; rows?: number; testIdPrefix: string }) {
+	return (
+		<>
+			{Array.from({ length: rows }, (_, rowIndex) => (
+				<TableRow key={`loading-row-${rowIndex}`} data-testid={`${testIdPrefix}-row-${rowIndex}`}>
+					{Array.from({ length: columns }, (_, cellIndex) => (
+						<TableCell key={`loading-cell-${cellIndex}`}>
+							<Skeleton className="h-5 w-full" />
+						</TableCell>
+					))}
+				</TableRow>
+			))}
+		</>
+	);
+}
 
 function errorStatus(error: unknown): number | undefined {
 	if (typeof error === "object" && error && "status" in error) {
@@ -553,6 +682,8 @@ function MemberRow({ teamID, member, onConfigureQuota }: { teamID: string; membe
 								variant="ghost"
 								size="icon"
 								disabled={isUpdatingRole || isRemoving}
+								aria-label={t("teams.memberAction.actionsAria", { name: memberLabel })}
+								title={t("teams.memberAction.actionsAria", { name: memberLabel })}
 								data-testid={`team-member-actions-${member.user_id}`}
 							>
 								<MoreHorizontal className="h-4 w-4" />
@@ -660,9 +791,7 @@ function InviteSheet({
 		<Sheet open={open} onOpenChange={onOpenChange}>
 			<SheetContent className="w-full sm:max-w-md" data-testid="team-members-invite-sheet">
 				<SheetHeader>
-					<SheetTitle className="flex items-center gap-2">
-						<Plus className="h-4 w-4" /> {t("teams.invite")}
-					</SheetTitle>
+					<SheetTitle>{t("teams.invite")}</SheetTitle>
 					<SheetDescription>{t("teams.inviteSheetDesc")}</SheetDescription>
 				</SheetHeader>
 				<form onSubmit={handleSubmit} className="space-y-4 px-4 pb-4">
@@ -674,18 +803,25 @@ function InviteSheet({
 							value={userSearch}
 							onChange={(e) => setUserSearch(e.target.value)}
 							placeholder={t("teams.inviteExistingUserPlaceholder")}
+							aria-describedby="members-invite-user-search-hint"
 							data-testid="team-members-invite-user-search"
 						/>
-						<p className="text-muted-foreground text-xs">{t("teams.inviteExistingUserHint")}</p>
+						<p id="members-invite-user-search-hint" className="text-muted-foreground text-sm">
+							{t("teams.inviteExistingUserHint")}
+						</p>
 						{debouncedUserSearch.trim() ? (
-							<div className="border-border bg-card space-y-1 rounded-sm border p-1" data-testid="team-members-invite-user-results">
+							<div
+								className="border-border bg-card space-y-1 rounded-sm border p-1"
+								data-testid="team-members-invite-user-results"
+								aria-live="polite"
+							>
 								{usersFetching ? (
 									<p className="text-muted-foreground flex items-center gap-1 p-2 text-xs">
 										<Loader2 className="h-3 w-3 animate-spin" />
 										{t("teams.loading")}
 									</p>
 								) : (userResults?.users?.length ?? 0) === 0 ? (
-									<p className="text-muted-foreground p-2 text-xs" data-testid="team-members-invite-user-no-results">
+									<p className="text-muted-foreground p-2 text-sm" data-testid="team-members-invite-user-no-results">
 										{t("teams.inviteExistingUserNoResults")}
 									</p>
 								) : (
@@ -703,7 +839,7 @@ function InviteSheet({
 											data-testid={`team-members-invite-user-option-${user.id}`}
 										>
 											<span className="text-xs font-medium">{user.display_name || user.email}</span>
-											<span className="text-muted-foreground text-[11px]">{user.email}</span>
+											<span className="text-muted-foreground text-xs">{user.email}</span>
 										</Button>
 									))
 								)}
@@ -722,9 +858,9 @@ function InviteSheet({
 						/>
 					</div>
 					<div className="space-y-2">
-						<Label>{t("teams.col_role")}</Label>
+						<Label htmlFor="members-invite-role">{t("teams.col_role")}</Label>
 						<Select value={role} onValueChange={(v) => setRole(v as TeamRole)}>
-							<SelectTrigger data-testid="team-members-invite-role">
+							<SelectTrigger id="members-invite-role" data-testid="team-members-invite-role">
 								<SelectValue />
 							</SelectTrigger>
 							<SelectContent>

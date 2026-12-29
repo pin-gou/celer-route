@@ -13,6 +13,8 @@ import type { ReactNode } from "react";
 
 const state = vi.hoisted(() => ({
 	teamError: undefined as string | undefined,
+	teamLoading: false,
+	teamRefetch: vi.fn(),
 	tabParam: null as string | null,
 	setTab: vi.fn(),
 	navigate: vi.fn(),
@@ -58,9 +60,11 @@ const state = vi.hoisted(() => ({
 
 vi.mock("@/lib/store", () => ({
 	useGetTeamQuery: () => ({
-		data: state.teamError ? undefined : { team: { id: "team-1", name: "Team One" } },
-		isLoading: false,
+		data: state.teamLoading || state.teamError ? undefined : { team: { id: "team-1", name: "Team One" } },
+		isLoading: state.teamLoading,
+		isFetching: false,
 		error: state.teamError,
+		refetch: state.teamRefetch,
 	}),
 	useGetVirtualKeysQuery: () => state.sharedKeys,
 	useGetUnsafeTeamVirtualKeysQuery: () => ({ refetch: vi.fn(), ...state.unsafe }),
@@ -179,6 +183,8 @@ import TeamDetailView, { TEAM_DETAIL_HASH_TO_TAB, legacyHashToTab } from "@/app/
 describe("TeamDetailView — shared key deep link", () => {
 	beforeEach(() => {
 		state.teamError = undefined;
+		state.teamLoading = false;
+		state.teamRefetch.mockReset();
 		state.tabParam = null;
 		state.setTab.mockClear();
 		state.navigate.mockClear();
@@ -307,6 +313,48 @@ describe("TeamDetailView — shared key deep link", () => {
 		const copyButton = screen.getByTestId("team-detail-copy-id");
 		expect(copyButton.tagName).toBe("BUTTON");
 		expect(copyButton.getAttribute("aria-label")).toBe("teams.copyTeamId");
+		expect(screen.getByTestId("team-detail-more-actions").getAttribute("aria-label")).toBe("teams.moreActions");
+		expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Team One");
+		expect(screen.getByRole("tablist").getAttribute("aria-label")).toBe("teams.tabs.label");
+	});
+
+	it("renders a page-shaped skeleton while the team is loading", () => {
+		state.teamLoading = true;
+		render(<TeamDetailView />);
+		const loading = screen.getByTestId("team-detail-loading");
+		expect(loading.getAttribute("aria-busy")).toBe("true");
+		expect(loading.querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(0);
+	});
+
+	it("uses the shared error page with a working retry button when the team fails to load", () => {
+		state.teamError = "boom";
+		render(<TeamDetailView />);
+		expect(screen.getByTestId("team-detail-error")).toBeTruthy();
+		expect(screen.getByTestId("team-detail-back-redirect").getAttribute("href")).toBe("/workspace/governance/teams");
+		fireEvent.click(screen.getByTestId("team-detail-retry"));
+		expect(state.teamRefetch).toHaveBeenCalledTimes(1);
+	});
+
+	it("uses the shared team workspace width and wraps header/tabs on narrow screens", () => {
+		render(<TeamDetailView />);
+		const root = screen.getByTestId("team-detail-team-1");
+		expect(root.className).toContain("max-w-6xl");
+		expect(root.className).toContain("p-6 md:p-8");
+		expect(screen.getByTestId("team-detail-tabs").querySelector('[data-slot="tabs-list"]')?.className).toContain("flex-wrap");
+	});
+
+	it("renders the shared-keys loading skeleton in the shared keys tab", () => {
+		state.tabParam = "shared-keys";
+		state.sharedKeys = {
+			data: undefined,
+			isLoading: true,
+			isError: false,
+			error: undefined,
+			refetch: vi.fn(),
+		};
+		render(<TeamDetailView />);
+		const loading = screen.getByTestId("team-shared-keys-loading");
+		expect(loading.querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(0);
 	});
 
 	it("writes the active tab to the tab search param and swaps the visible section", () => {

@@ -1,7 +1,8 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
 	getErrorMessage,
 	useGetCostByMemberQuery,
@@ -23,10 +24,11 @@ import {
 	BellRing,
 	CheckCircle2,
 	Circle,
+	ClipboardList,
 	Coins,
 	FileText,
 	KeyRound,
-	Loader2,
+	ScrollText,
 	ShieldCheck,
 	TrendingDown,
 	UserPlus,
@@ -152,11 +154,11 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 		modelPoliciesCount === 0 &&
 		!pricingProfile;
 
-	const createSharedKeyLink = (testId: string) => (
-		<Button asChild size="sm" data-testid={testId}>
+	const createSharedKeyLink = (testId: string, variant: "default" | "outline" = "default") => (
+		<Button asChild size="sm" variant={variant} data-testid={testId}>
 			<Link to="/workspace/config/api-keys" search={{ create: "1", owner: "team", team_id: teamId, scope_team_id: teamId }}>
 				{t("teams.overview.blocker.create")}
-				<ArrowRight className="ml-1 h-3 w-3" />
+				<ArrowRight className="h-3 w-3" />
 			</Link>
 		</Button>
 	);
@@ -198,7 +200,7 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 				reasonKey: "teams.overview.readiness.sharedKeysBlocked",
 				actions: (
 					<div className="flex flex-wrap items-center gap-2">
-						{createSharedKeyLink("team-readiness-shared-key-create")}
+						{createSharedKeyLink("team-readiness-shared-key-create", "outline")}
 						{sharedKeysOpenTabLink("team-readiness-shared-key-tab")}
 					</div>
 				),
@@ -257,10 +259,10 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 			done: false,
 			reasonKey: activeMemberCount === 0 ? "teams.overview.readiness.membersNoActive" : "teams.overview.readiness.membersNoInvitations",
 			actions: (
-				<Button asChild size="sm" data-testid="team-readiness-members-link">
+				<Button asChild size="sm" variant="outline" data-testid="team-readiness-members-link">
 					<Link to="/workspace/governance/teams/$teamId/members" params={{ teamId }}>
 						{t("teams.overview.readiness.membersInvite")}
-						<ArrowRight className="ml-1 h-3 w-3" />
+						<ArrowRight className="h-3 w-3" />
 					</Link>
 				</Button>
 			),
@@ -310,10 +312,10 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 			done: false,
 			reasonKey: "teams.overview.readiness.modelPoliciesPending",
 			actions: (
-				<Button asChild size="sm" data-testid="team-readiness-model-policies-link">
+				<Button asChild size="sm" variant="outline" data-testid="team-readiness-model-policies-link">
 					<Link to="/workspace/governance/teams/$teamId" params={{ teamId }} search={{ tab: "model-policies" }}>
 						{t("teams.overview.readiness.modelPoliciesAction")}
-						<ArrowRight className="ml-1 h-3 w-3" />
+						<ArrowRight className="h-3 w-3" />
 					</Link>
 				</Button>
 			),
@@ -337,10 +339,10 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 			done: false,
 			reasonKey: "teams.overview.readiness.budgetPending",
 			actions: (
-				<Button asChild size="sm" data-testid="team-readiness-budget-link">
+				<Button asChild size="sm" variant="outline" data-testid="team-readiness-budget-link">
 					<Link to="/workspace/governance/teams/$teamId" params={{ teamId }} search={{ tab: "budget" }}>
 						{t("teams.overview.readiness.budgetAction")}
-						<ArrowRight className="ml-1 h-3 w-3" />
+						<ArrowRight className="h-3 w-3" />
 					</Link>
 				</Button>
 			),
@@ -409,16 +411,19 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 	const openSteps = [...openRequiredSteps, ...openOptionalSteps];
 
 	const renderStepIcon = (step: ReadinessStep) => {
-		if (step.state === "loading") return <Loader2 className="text-muted-foreground h-4 w-4 animate-spin" />;
+		if (step.state === "loading") return <Skeleton className="h-4 w-4 rounded-full" aria-hidden="true" />;
 		if (step.state === "blocked" || step.state === "error") return <AlertTriangle className="h-4 w-4 text-amber-600" />;
 		if (step.optional) return <Circle className="text-muted-foreground h-4 w-4" />;
 		return <Circle className="text-muted-foreground h-4 w-4" />;
 	};
 
 	const stepTestId = (step: ReadinessStep) => `team-readiness-item-${step.id}`;
+	const metricLinkClass =
+		"block h-full rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
 
 	return (
-		<div className="space-y-4" data-testid="team-overview">
+		<div className="space-y-6" data-testid="team-overview">
+			<h2 className="sr-only">{t("teams.tabs.overview")}</h2>
 			{sharedKeysMissing && (
 				<div
 					className="rounded-md border border-amber-500/50 bg-amber-500/10 p-4"
@@ -429,7 +434,7 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 						<div className="flex min-w-0 items-start gap-2">
 							<AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
 							<div className="space-y-1">
-								<p className="text-foreground text-sm font-semibold">{t("teams.overview.blocker.title")}</p>
+								<h2 className="text-foreground text-sm font-semibold">{t("teams.overview.blocker.title")}</h2>
 								<p className="text-muted-foreground text-sm">{t("teams.overview.blocker.desc")}</p>
 							</div>
 						</div>
@@ -442,13 +447,17 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 			)}
 
 			{sharedKeysError && (
-				<div className="rounded-md border border-amber-500/40 bg-amber-500/5 p-3" data-testid="team-overview-shared-keys-check-error">
+				<div
+					role="alert"
+					className="rounded-md border border-amber-500/40 bg-amber-500/5 p-3"
+					data-testid="team-overview-shared-keys-check-error"
+				>
 					<div className="flex flex-wrap items-center justify-between gap-2">
 						<div className="flex items-start gap-2">
 							<AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-							<div>
+							<div className="space-y-1">
 								<p className="text-sm font-medium">{t("teams.overview.blocker.errorTitle")}</p>
-								<p className="text-muted-foreground text-xs">{t("teams.overview.blocker.errorDesc")}</p>
+								<p className="text-muted-foreground text-sm">{t("teams.overview.blocker.errorDesc")}</p>
 							</div>
 						</div>
 						{sharedKeysOpenTabLink("team-overview-open-shared-keys-tab")}
@@ -458,12 +467,12 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 
 			<Card data-testid="team-readiness">
 				<CardHeader>
-					<div className="flex flex-wrap items-start justify-between gap-2">
-						<div>
-							<CardTitle className="flex items-center gap-2 text-base">
+					<div className="flex flex-wrap items-start justify-between gap-3">
+						<div className="min-w-0 space-y-1">
+							<h2 className="flex items-center gap-2 text-base leading-none font-semibold">
 								<CheckCircle2 className="h-4 w-4" />
 								{t("teams.overview.readiness.title")}
-							</CardTitle>
+							</h2>
 							<CardDescription>{t("teams.overview.readiness.description")}</CardDescription>
 						</div>
 						<div className="flex flex-wrap items-center gap-2">
@@ -510,12 +519,19 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 													<div className="flex flex-wrap items-center gap-2">
 														<p className={blocked ? "text-sm font-semibold" : "text-sm font-medium"}>{t(step.titleKey)}</p>
 														{step.optional && (
-															<Badge variant="outline" className="text-[10px]">
+															<Badge variant="outline" className="text-xs">
 																{t("teams.overview.readiness.optional")}
 															</Badge>
 														)}
 													</div>
-													<p className="text-muted-foreground text-xs">{t(step.reasonKey, step.reasonParams)}</p>
+													{step.state === "loading" ? (
+														<>
+															<Skeleton className="h-3 w-48 max-w-full" aria-hidden="true" />
+															<span className="sr-only">{t(step.reasonKey, step.reasonParams)}</span>
+														</>
+													) : (
+														<p className="text-muted-foreground text-sm">{t(step.reasonKey, step.reasonParams)}</p>
+													)}
 												</div>
 											</div>
 											{step.actions && <div className="shrink-0">{step.actions}</div>}
@@ -527,13 +543,13 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 					) : null}
 					{completedSteps.length > 0 && (
 						<details className="rounded-sm border px-3 py-2" data-testid="team-readiness-completed">
-							<summary className="text-muted-foreground cursor-pointer text-xs font-medium">
+							<summary className="text-muted-foreground cursor-pointer text-sm font-medium">
 								{t("teams.overview.readiness.completedTitle", { count: completedSteps.length })}
 							</summary>
 							<ul className="mt-2 space-y-1.5">
 								{completedSteps.map((step) => (
-									<li key={step.id} className="flex items-start gap-2 text-xs" data-testid={stepTestId(step)} data-state="done">
-										<CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+									<li key={step.id} className="flex items-start gap-2 text-sm" data-testid={stepTestId(step)} data-state="done">
+										<CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
 										<div>
 											<p className="text-foreground font-medium">
 												{t(step.titleKey)}
@@ -553,21 +569,24 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 				<Link
 					to="/workspace/governance/teams/$teamId/members"
 					params={{ teamId }}
-					className="block h-full"
+					className={metricLinkClass}
 					data-testid="team-overview-metric-members"
 				>
 					<Card className="hover:bg-muted/30 h-full transition-colors">
 						<CardHeader className="pb-2">
-							<CardDescription className="flex items-center gap-1.5 text-xs">
+							<h3 className="text-muted-foreground flex items-center gap-1.5 text-xs font-medium">
 								<Users className="h-3.5 w-3.5" />
 								{t("teams.overview.metrics.members")}
-							</CardDescription>
+							</h3>
 						</CardHeader>
 						<CardContent>
 							{membersQuery.isLoading ? (
-								<p className="text-muted-foreground text-sm" data-testid="team-overview-metric-members-value">
-									{t("teams.loading")}
-								</p>
+								<div className="space-y-2">
+									<Skeleton className="h-8 w-16" aria-hidden="true" />
+									<p className="sr-only" data-testid="team-overview-metric-members-value">
+										{t("teams.loading")}
+									</p>
+								</div>
 							) : membersQuery.isError ? (
 								<p className="text-muted-foreground text-sm" data-testid="team-overview-metric-members-value">
 									{t("teams.overview.metrics.membersUnavailable")}
@@ -590,21 +609,24 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 				<Link
 					to="/workspace/governance/teams/$teamId/members"
 					params={{ teamId }}
-					className="block h-full"
+					className={metricLinkClass}
 					data-testid="team-overview-metric-invitations"
 				>
 					<Card className="hover:bg-muted/30 h-full transition-colors">
 						<CardHeader className="pb-2">
-							<CardDescription className="flex items-center gap-1.5 text-xs">
+							<h3 className="text-muted-foreground flex items-center gap-1.5 text-xs font-medium">
 								<UserPlus className="h-3.5 w-3.5" />
 								{t("teams.overview.metrics.invitations")}
-							</CardDescription>
+							</h3>
 						</CardHeader>
 						<CardContent>
 							{pendingInvitationsQuery.isLoading ? (
-								<p className="text-muted-foreground text-sm" data-testid="team-overview-metric-invitations-value">
-									{t("teams.loading")}
-								</p>
+								<div className="space-y-2">
+									<Skeleton className="h-8 w-12" aria-hidden="true" />
+									<p className="sr-only" data-testid="team-overview-metric-invitations-value">
+										{t("teams.loading")}
+									</p>
+								</div>
 							) : pendingInvitationsQuery.isError ? (
 								<p className="text-muted-foreground text-sm" data-testid="team-overview-metric-invitations-value">
 									{t("teams.overview.metrics.invitationsUnavailable")}
@@ -624,21 +646,24 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 				<Link
 					to="/workspace/governance/key-requests"
 					search={{ team_id: teamId, status: "pending" }}
-					className="block h-full"
+					className={metricLinkClass}
 					data-testid="team-overview-metric-key-requests"
 				>
 					<Card className="hover:bg-muted/30 h-full transition-colors">
 						<CardHeader className="pb-2">
-							<CardDescription className="flex items-center gap-1.5 text-xs">
+							<h3 className="text-muted-foreground flex items-center gap-1.5 text-xs font-medium">
 								<FileText className="h-3.5 w-3.5" />
 								{t("teams.overview.metrics.keyRequests")}
-							</CardDescription>
+							</h3>
 						</CardHeader>
 						<CardContent>
 							{pendingKeyRequestsQuery.isLoading ? (
-								<p className="text-muted-foreground text-sm" data-testid="team-overview-metric-key-requests-value">
-									{t("teams.loading")}
-								</p>
+								<div className="space-y-2">
+									<Skeleton className="h-8 w-12" aria-hidden="true" />
+									<p className="sr-only" data-testid="team-overview-metric-key-requests-value">
+										{t("teams.loading")}
+									</p>
+								</div>
 							) : pendingKeyRequestsQuery.isError ? (
 								<p className="text-muted-foreground text-sm" data-testid="team-overview-metric-key-requests-value">
 									{t("teams.overview.metrics.keyRequestsUnavailable")}
@@ -658,53 +683,56 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 				<Link
 					to="/workspace/logs"
 					search={{ team_ids: [teamId] }}
-					className="block h-full sm:col-span-2"
+					className={`${metricLinkClass} sm:col-span-2`}
 					data-testid="team-overview-metric-usage"
 				>
 					<Card className="hover:bg-muted/30 h-full transition-colors">
 						<CardHeader className="pb-2">
-							<CardDescription className="flex items-center gap-1.5 text-xs">
+							<h3 className="text-muted-foreground flex items-center gap-1.5 text-xs font-medium">
 								<Coins className="h-3.5 w-3.5" />
 								{t("teams.overview.metrics.usage")}
-							</CardDescription>
+							</h3>
 						</CardHeader>
 						<CardContent>
 							{usageQuery.isLoading ? (
-								<p className="text-muted-foreground text-sm" data-testid="team-overview-metric-usage-value">
-									{t("teams.loading")}
-								</p>
+								<div className="space-y-2">
+									<Skeleton className="h-8 w-full" aria-hidden="true" />
+									<p className="sr-only" data-testid="team-overview-metric-usage-value">
+										{t("teams.loading")}
+									</p>
+								</div>
 							) : usageQuery.isError ? (
 								<p className="text-muted-foreground text-sm" data-testid="team-overview-metric-usage-value">
 									{t("teams.overview.metrics.usageUnavailable")}
 								</p>
 							) : (
 								<>
-									<div className="grid grid-cols-3 gap-3">
+									<div className="grid grid-cols-3 gap-2 sm:gap-3">
 										<div>
-											<p className="text-muted-foreground text-[11px]">{t("teams.overview.metrics.usageRequests")}</p>
+											<p className="text-muted-foreground text-xs">{t("teams.overview.metrics.usageRequests")}</p>
 											<p className="text-lg font-semibold tabular-nums" data-testid="team-overview-usage-requests">
 												{formatCompactNumber(usageSummary.requests)}
 											</p>
 										</div>
 										<div>
-											<p className="text-muted-foreground text-[11px]">{t("teams.overview.metrics.usageTokens")}</p>
+											<p className="text-muted-foreground text-xs">{t("teams.overview.metrics.usageTokens")}</p>
 											<p className="text-lg font-semibold tabular-nums" data-testid="team-overview-usage-tokens">
 												{formatTokensAdaptive(usageSummary.tokens)}
 											</p>
 										</div>
 										<div>
-											<p className="text-muted-foreground text-[11px]">{t("teams.overview.metrics.usageCost")}</p>
+											<p className="text-muted-foreground text-xs">{t("teams.overview.metrics.usageCost")}</p>
 											<p className="text-lg font-semibold tabular-nums" data-testid="team-overview-usage-cost">
 												{formatUSDSummary(usageSummary.cost)}
 											</p>
 										</div>
 									</div>
 									{usageSummary.requests === 0 && usageSummary.cost === 0 ? (
-										<p className="text-muted-foreground mt-2 text-xs" data-testid="team-overview-usage-empty">
+										<p className="text-muted-foreground mt-2 text-sm" data-testid="team-overview-usage-empty">
 											{t("teams.overview.metrics.usageEmpty")}
 										</p>
 									) : null}
-									<p className="text-muted-foreground mt-2 text-[11px]">{t("teams.overview.metrics.usageWindow")}</p>
+									<p className="text-muted-foreground mt-2 text-xs">{t("teams.overview.metrics.usageWindow")}</p>
 								</>
 							)}
 						</CardContent>
@@ -715,15 +743,15 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 					to="/workspace/governance/teams/$teamId"
 					params={{ teamId }}
 					search={{ tab: "budget" }}
-					className="block h-full"
+					className={metricLinkClass}
 					data-testid="team-overview-metric-budget"
 				>
 					<Card className="hover:bg-muted/30 h-full transition-colors">
 						<CardHeader className="pb-2">
-							<CardDescription className="flex items-center gap-1.5 text-xs">
+							<h3 className="text-muted-foreground flex items-center gap-1.5 text-xs font-medium">
 								<Wallet className="h-3.5 w-3.5" />
 								{t("teams.overview.metrics.budget")}
-							</CardDescription>
+							</h3>
 						</CardHeader>
 						<CardContent className="space-y-2">
 							{!hasBudgetConfig ? (
@@ -731,7 +759,7 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 									<p className="text-muted-foreground text-sm" data-testid="team-overview-budget-empty">
 										{t("teams.overview.metrics.budgetEmpty")}
 									</p>
-									<p className="text-muted-foreground text-xs">{t("teams.overview.metrics.budgetEmptyHint")}</p>
+									<p className="text-muted-foreground text-sm">{t("teams.overview.metrics.budgetEmptyHint")}</p>
 								</>
 							) : (
 								<>
@@ -792,7 +820,7 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 					to="/workspace/governance/teams/$teamId"
 					params={{ teamId }}
 					search={{ tab: "shared-keys" }}
-					className="block h-full"
+					className={metricLinkClass}
 					data-testid="team-overview-metric-shared-keys"
 				>
 					<Card
@@ -803,16 +831,19 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 						}
 					>
 						<CardHeader className="pb-2">
-							<CardDescription className="flex items-center gap-1.5 text-xs">
+							<h3 className="text-muted-foreground flex items-center gap-1.5 text-xs font-medium">
 								<KeyRound className="h-3.5 w-3.5" />
 								{t("teams.overview.metrics.sharedKeys")}
-							</CardDescription>
+							</h3>
 						</CardHeader>
 						<CardContent>
 							{sharedKeysQuery.isLoading ? (
-								<p className="text-muted-foreground text-sm" data-testid="team-overview-metric-shared-keys-value">
-									{t("teams.overview.metrics.sharedKeysLoading")}
-								</p>
+								<div className="space-y-2">
+									<Skeleton className="h-5 w-32" aria-hidden="true" />
+									<p className="sr-only" data-testid="team-overview-metric-shared-keys-value">
+										{t("teams.overview.metrics.sharedKeysLoading")}
+									</p>
+								</div>
 							) : sharedKeysError ? (
 								<p className="text-muted-foreground text-sm" data-testid="team-overview-metric-shared-keys-value">
 									{t("teams.overview.metrics.sharedKeysUnavailable")}
@@ -837,21 +868,24 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 					to="/workspace/governance/teams/$teamId"
 					params={{ teamId }}
 					search={{ tab: "model-policies" }}
-					className="block h-full"
+					className={metricLinkClass}
 					data-testid="team-overview-metric-model-policies"
 				>
 					<Card className="hover:bg-muted/30 h-full transition-colors">
 						<CardHeader className="pb-2">
-							<CardDescription className="flex items-center gap-1.5 text-xs">
+							<h3 className="text-muted-foreground flex items-center gap-1.5 text-xs font-medium">
 								<ShieldCheck className="h-3.5 w-3.5" />
 								{t("teams.overview.metrics.modelPolicies")}
-							</CardDescription>
+							</h3>
 						</CardHeader>
 						<CardContent>
 							{modelPoliciesQuery.isLoading ? (
-								<p className="text-muted-foreground text-sm" data-testid="team-overview-metric-model-policies-value">
-									{t("teams.overview.metrics.modelPoliciesLoading")}
-								</p>
+								<div className="space-y-2">
+									<Skeleton className="h-5 w-32" aria-hidden="true" />
+									<p className="sr-only" data-testid="team-overview-metric-model-policies-value">
+										{t("teams.overview.metrics.modelPoliciesLoading")}
+									</p>
+								</div>
 							) : modelPoliciesQuery.isError ? (
 								<p className="text-muted-foreground text-sm" data-testid="team-overview-metric-model-policies-value">
 									{t("teams.overview.metrics.modelPoliciesUnavailable")}
@@ -872,50 +906,52 @@ export default function TeamOverviewSection({ team, teamId }: TeamOverviewSectio
 
 			<Card data-testid="team-overview-links">
 				<CardHeader className="pb-2">
-					<CardTitle className="text-base">{t("teams.overview.links.title")}</CardTitle>
-					<CardDescription>{t("teams.overview.links.description")}</CardDescription>
+					<div className="min-w-0 space-y-1">
+						<h2 className="text-base leading-none font-semibold">{t("teams.overview.links.title")}</h2>
+						<CardDescription>{t("teams.overview.links.description")}</CardDescription>
+					</div>
 				</CardHeader>
 				<CardContent>
 					<div className="flex flex-wrap gap-2">
 						<Button asChild variant="outline" size="sm" data-testid="team-overview-link-members">
 							<Link to="/workspace/governance/teams/$teamId/members" params={{ teamId }}>
-								<Users className="mr-1 h-3.5 w-3.5" />
+								<Users className="h-3.5 w-3.5" />
 								{t("teams.overview.links.members")}
 							</Link>
 						</Button>
 						<Button asChild variant="outline" size="sm" data-testid="team-overview-link-key-requests">
 							<Link to="/workspace/governance/key-requests" search={{ team_id: teamId, status: "pending" }}>
-								<FileText className="mr-1 h-3.5 w-3.5" />
+								<FileText className="h-3.5 w-3.5" />
 								{t("teams.overview.links.keyRequests")}
 							</Link>
 						</Button>
 						<Button asChild variant="outline" size="sm" data-testid="team-overview-link-logs">
 							<Link to="/workspace/logs" search={{ team_ids: [teamId] }}>
-								<Coins className="mr-1 h-3.5 w-3.5" />
+								<ScrollText className="h-3.5 w-3.5" />
 								{t("teams.overview.links.logs")}
 							</Link>
 						</Button>
 						<Button asChild variant="outline" size="sm" data-testid="team-overview-link-audit">
 							<Link to="/workspace/audit" search={{ team_id: teamId }}>
-								<FileText className="mr-1 h-3.5 w-3.5" />
+								<ClipboardList className="h-3.5 w-3.5" />
 								{t("teams.overview.links.audit")}
 							</Link>
 						</Button>
 						<Button asChild variant="outline" size="sm" data-testid="team-overview-link-alerts">
 							<Link to="/workspace/alerting/events" search={{ scope_type: "team", scope_id: teamId }}>
-								<BellRing className="mr-1 h-3.5 w-3.5" />
+								<BellRing className="h-3.5 w-3.5" />
 								{t("teams.overview.links.alerts")}
 							</Link>
 						</Button>
 						<Button asChild variant="outline" size="sm" data-testid="team-overview-link-budget-forecast">
 							<Link to="/workspace/reports/budget-forecast" search={{ team_id: teamId }}>
-								<TrendingDown className="mr-1 h-3.5 w-3.5" />
+								<TrendingDown className="h-3.5 w-3.5" />
 								{t("teams.overview.links.budgetForecast")}
 							</Link>
 						</Button>
 						<Button asChild variant="outline" size="sm" data-testid="team-overview-link-cost-report">
 							<Link to="/workspace/reports/cost">
-								<Coins className="mr-1 h-3.5 w-3.5" />
+								<Coins className="h-3.5 w-3.5" />
 								{t("teams.overview.links.costReport")}
 							</Link>
 						</Button>

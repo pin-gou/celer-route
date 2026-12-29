@@ -76,8 +76,13 @@ describe("TeamBudgetSection — actual-cost boundary", () => {
 		const emptyTeam = { id: "team-1", name: "Team One" } as unknown as Team;
 		render(<TeamBudgetSection team={emptyTeam} />);
 
-		expect(screen.getByTestId("team-budget-empty")).toBeTruthy();
+		expect(screen.getByRole("heading", { level: 2 }).textContent).toContain("teams.budget.title");
+		const empty = screen.getByTestId("team-budget-empty");
+		expect(empty.textContent).toContain("teams.budget.emptyHint");
+		expect(screen.getByTestId("team-budget-empty-edit").className).toContain("bg-primary");
+		expect(screen.getByTestId("team-budget-actual-boundary").parentElement?.className).toContain("text-sm");
 		fireEvent.click(screen.getByTestId("team-budget-empty-edit"));
-		expect(screen.getByTestId("team-budget-sheet")).toBeTruthy();
+		expect(screen.getByTestId("team-budget-sheet").className).toContain("w-full");
+		expect(screen.getByTestId("team-budget-sheet").querySelector('[data-testid="team-budget-save"]')).toBeTruthy();
 	});
 });

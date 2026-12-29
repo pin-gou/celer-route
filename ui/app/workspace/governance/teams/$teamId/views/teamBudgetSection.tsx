@@ -1,5 +1,5 @@
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import MultiBudgetLines, { type BudgetLineEntry } from "@/components/ui/multibudgets";
 import NumberAndSelect from "@/components/ui/numberAndSelect";
 import { Progress } from "@/components/ui/progress";
@@ -15,6 +15,7 @@ import { BellRing, Info, Loader2, Pencil, TrendingDown, Wallet } from "lucide-re
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { TeamSectionEmptyState } from "./teamSectionStates";
 
 // TeamBudgetSection — the team-wide spend/rate governance surface. The team
 // CRUD handlers have accepted `budgets` / `rate_limit` since the governance
@@ -36,36 +37,37 @@ export default function TeamBudgetSection({ team }: { team: Team }) {
 	return (
 		<Card data-testid="team-budget-section">
 			<CardHeader>
-				<div className="flex flex-wrap items-start justify-between gap-2">
-					<div>
-						<CardTitle className="flex items-center gap-2 text-base">
+				<div className="flex flex-wrap items-start justify-between gap-3">
+					<div className="min-w-0 space-y-1">
+						<h2 className="flex items-center gap-2 text-base leading-none font-semibold">
 							<Wallet className="h-4 w-4" />
 							{t("teams.budget.title")}
-						</CardTitle>
+						</h2>
 						<CardDescription>{t("teams.budget.description")}</CardDescription>
 					</div>
 					<Button size="sm" variant="outline" onClick={() => setOpen(true)} data-testid="team-budget-edit">
-						<Pencil className="mr-1 h-3.5 w-3.5" />
+						<Pencil className="h-3.5 w-3.5" />
 						{t("teams.budget.edit")}
 					</Button>
 				</div>
 			</CardHeader>
 			<CardContent className="space-y-4">
-				<div className="text-muted-foreground flex items-start gap-1.5 text-xs">
-					<Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+				<div className="border-border bg-muted/40 text-muted-foreground flex items-start gap-2 rounded-sm border px-3 py-2 text-sm">
+					<Info className="mt-0.5 h-4 w-4 shrink-0" />
 					<p data-testid="team-budget-actual-boundary">{t("teams.budget.actualCostBoundary")}</p>
 				</div>
 				{!hasAnyConfig ? (
-					<div className="border-border bg-muted/40 space-y-3 rounded-sm border border-dashed p-4 text-sm" data-testid="team-budget-empty">
-						<div>
-							<p>{t("teams.budget.empty")}</p>
-							<p className="text-muted-foreground mt-1 text-xs">{t("teams.budget.emptyHint")}</p>
-						</div>
-						<Button size="sm" variant="outline" onClick={() => setOpen(true)} data-testid="team-budget-empty-edit">
-							<Pencil className="mr-1 h-3.5 w-3.5" />
-							{t("teams.budget.edit")}
-						</Button>
-					</div>
+					<TeamSectionEmptyState
+						testId="team-budget-empty"
+						title={t("teams.budget.empty")}
+						description={t("teams.budget.emptyHint")}
+						action={
+							<Button size="sm" onClick={() => setOpen(true)} data-testid="team-budget-empty-edit">
+								<Pencil className="h-3.5 w-3.5" />
+								{t("teams.budget.edit")}
+							</Button>
+						}
+					/>
 				) : (
 					<div className="space-y-4">
 						{budgets.length > 0 && (
@@ -114,7 +116,7 @@ function BudgetUsageRow({ teamId, budget }: { teamId: string; budget: Budget }) 
 					data-testid={`team-budget-row-${budget.id}-alerts`}
 				>
 					<BellRing className="h-3 w-3" />
-					{t("teams.budget.viewAlerts")} →
+					{t("teams.budget.viewAlerts")}
 				</Link>
 				<Link
 					to="/workspace/reports/budget-forecast"
@@ -123,7 +125,7 @@ function BudgetUsageRow({ teamId, budget }: { teamId: string; budget: Budget }) 
 					data-testid={`team-budget-row-${budget.id}-forecast`}
 				>
 					<TrendingDown className="h-3 w-3" />
-					{t("teams.budget.viewForecast")} →
+					{t("teams.budget.viewForecast")}
 				</Link>
 			</div>
 		</div>
@@ -292,9 +294,17 @@ function TeamBudgetSheet({ team, open, onOpenChange }: { team: Team; open: boole
 						<div className="flex items-center justify-between gap-4 rounded-sm border px-3 py-2">
 							<div className="space-y-0.5">
 								<p className="text-sm font-normal">{t("teams.budget.calendarAligned")}</p>
-								<p className="text-muted-foreground text-xs">{t("teams.budget.calendarAlignedDesc")}</p>
+								<p id="team-budget-calendar-aligned-desc" className="text-muted-foreground text-sm">
+									{t("teams.budget.calendarAlignedDesc")}
+								</p>
 							</div>
-							<Switch checked={calendarAligned} onCheckedChange={setCalendarAligned} data-testid="team-budget-calendar-aligned" />
+							<Switch
+								checked={calendarAligned}
+								onCheckedChange={setCalendarAligned}
+								aria-label={t("teams.budget.calendarAligned")}
+								aria-describedby="team-budget-calendar-aligned-desc"
+								data-testid="team-budget-calendar-aligned"
+							/>
 						</div>
 					)}
 				</div>

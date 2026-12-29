@@ -10,10 +10,10 @@ import {
 } from "@/components/ui/alertDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
 	getErrorMessage,
 	useDeleteTeamModelPolicyMutation,
@@ -28,6 +28,7 @@ import { Info, Loader2, Plus, Save, ShieldCheck, Trash2, X } from "lucide-react"
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { TeamSectionEmptyState, TeamSectionErrorState, TeamSectionSkeleton } from "./teamSectionStates";
 
 interface TeamModelPoliciesSectionProps {
 	teamID: string;
@@ -155,7 +156,7 @@ function ModelChipInput({
 			<label htmlFor={id} className="sr-only">
 				{label}
 			</label>
-			<span id={descriptionId} className={showDescription ? "text-muted-foreground block text-xs" : "sr-only"}>
+			<span id={descriptionId} className={showDescription ? "text-muted-foreground block text-sm" : "sr-only"}>
 				{description}
 			</span>
 			<div
@@ -447,6 +448,13 @@ export default function TeamModelPoliciesSection({ teamID, onDirtyChange }: Team
 		}
 	};
 
+	const focusAddProvider = () => {
+		if (typeof document === "undefined") return;
+		const trigger = document.getElementById("team-policy-add-provider");
+		trigger?.scrollIntoView?.({ block: "nearest" });
+		(trigger as HTMLElement | null)?.focus?.();
+	};
+
 	const onCreate = async () => {
 		if (!chosenProvider || creating) return;
 		const body: UpsertTeamModelPolicyRequest = {
@@ -467,151 +475,179 @@ export default function TeamModelPoliciesSection({ teamID, onDirtyChange }: Team
 	};
 
 	return (
-		<section data-testid="team-model-policies">
-			<header className="mb-2 flex items-center gap-2">
+		<section data-testid="team-model-policies" className="space-y-4">
+			<header className="flex flex-wrap items-center gap-2">
 				<ShieldCheck className="h-4 w-4" />
 				<h2 className="text-lg font-semibold">{t("teams.teamPolicies.title")}</h2>
 				<span className="text-muted-foreground text-sm">({policies.length})</span>
 			</header>
-			<div className="text-muted-foreground mb-3 flex items-start gap-1.5 text-xs" data-testid="team-model-policies-hint" role="note">
-				<Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+			<div
+				className="border-border bg-muted/40 text-muted-foreground flex items-start gap-2 rounded-sm border px-3 py-2 text-sm"
+				data-testid="team-model-policies-hint"
+				role="note"
+			>
+				<Info className="mt-0.5 h-4 w-4 shrink-0" />
 				<p>{t("teams.teamPolicies.d6Hint")}</p>
 			</div>
 			<Card>
 				<CardHeader className="pb-2">
-					<CardTitle className="text-sm">{t("teams.teamPolicies.subtitle")}</CardTitle>
-					<CardDescription>{t("teams.teamPolicies.subtitleDesc")}</CardDescription>
+					<div className="min-w-0 space-y-1">
+						<h3 className="text-sm leading-none font-semibold">{t("teams.teamPolicies.subtitle")}</h3>
+						<CardDescription>{t("teams.teamPolicies.subtitleDesc")}</CardDescription>
+					</div>
 				</CardHeader>
 				<CardContent>
 					{error ? (
-						<p className="text-destructive text-sm">{getErrorMessage(error)}</p>
+						<TeamSectionErrorState
+							testId="team-model-policies-error"
+							message={getErrorMessage(error)}
+							onRetry={() => void refetch?.()}
+							retryTestId="team-model-policies-retry"
+						/>
 					) : isLoading ? (
-						<p className="text-muted-foreground text-sm">{t("common:state.loading")}</p>
+						<TeamSectionSkeleton rows={3} testId="team-model-policies-loading" />
 					) : policies.length === 0 ? (
-						<p className="text-muted-foreground text-sm" data-testid="team-model-policies-empty">
-							{t("teams.teamPolicies.empty")}
-						</p>
+						<TeamSectionEmptyState
+							testId="team-model-policies-empty"
+							title={t("teams.teamPolicies.empty")}
+							action={
+								<Button type="button" variant="outline" size="sm" onClick={focusAddProvider} data-testid="team-model-policies-empty-add">
+									<Plus className="h-3.5 w-3.5" />
+									{t("teams.teamPolicies.addRule")}
+								</Button>
+							}
+						/>
 					) : (
-						<Table>
-							<TableHeader>
-								<TableRow>
-									<TableHead className="w-32">{t("teams.teamPolicies.colProvider")}</TableHead>
-									<TableHead className="min-w-[220px]">
-										<span className="block">{t("teams.teamPolicies.colAllowed")}</span>
-										<span className="text-muted-foreground block text-xs font-normal">{t("teams.teamPolicies.allowedDesc")}</span>
-									</TableHead>
-									<TableHead className="min-w-[220px]">
-										<span className="block">{t("teams.teamPolicies.colBlacklisted")}</span>
-										<span className="text-muted-foreground block text-xs font-normal">{t("teams.teamPolicies.blacklistedDesc")}</span>
-									</TableHead>
-									<TableHead className="w-40 text-right">{t("teams.col_actions")}</TableHead>
-								</TableRow>
-							</TableHeader>
-							<TableBody>
-								{policies.map((p) => {
-									const draft = getRowDraft(p);
-									const dirty = isRowDirty(p, draft);
-									const rowError = rowErrors[p.id];
-									const rowSuggestions = suggestionsForProvider(modelsByProvider, p.provider);
-									return (
-										<Fragment key={p.id}>
-											<TableRow data-testid={`team-policy-row-${p.provider}`} data-dirty={dirty ? "true" : "false"}>
-												<TableCell className="align-top font-mono text-xs">{p.provider}</TableCell>
-												<TableCell className="align-top">
-													<ModelChipInput
-														id={`team-policy-allowed-input-${p.id}`}
-														testId={`team-policy-allowed-${p.provider}`}
-														label={t("teams.teamPolicies.allowedLabel")}
-														description={t("teams.teamPolicies.allowedDesc")}
-														placeholder={t("teams.teamPolicies.allowedPlaceholder")}
-														value={draft.allowed}
-														draft={draft.allowedDraft}
-														onValueChange={(next) => setRowDraft(p, { allowed: next })}
-														onDraftChange={(next) => setRowDraft(p, { allowedDraft: next })}
-														suggestions={rowSuggestions}
-														showDescription={false}
-													/>
-												</TableCell>
-												<TableCell className="align-top">
-													<ModelChipInput
-														id={`team-policy-blacklisted-input-${p.id}`}
-														testId={`team-policy-blacklisted-${p.provider}`}
-														label={t("teams.teamPolicies.blacklistedLabel")}
-														description={t("teams.teamPolicies.blacklistedDesc")}
-														placeholder={t("teams.teamPolicies.blacklistedPlaceholder")}
-														value={draft.blacklisted}
-														draft={draft.blacklistedDraft}
-														onValueChange={(next) => setRowDraft(p, { blacklisted: next })}
-														onDraftChange={(next) => setRowDraft(p, { blacklistedDraft: next })}
-														suggestions={rowSuggestions}
-														showDescription={false}
-													/>
-												</TableCell>
-												<TableCell className="text-right align-top">
-													<div className="flex items-center justify-end gap-1">
-														{dirty ? (
-															<span
-																className="text-muted-foreground hidden text-xs sm:inline"
-																data-testid={`team-policy-dirty-${p.provider}`}
+						<>
+							<p className="text-muted-foreground mb-2 text-xs md:hidden">{t("teams.tableScrollHint")}</p>
+							<Table>
+								<TableCaption className="sr-only">{t("teams.teamPolicies.title")}</TableCaption>
+								<TableHeader>
+									<TableRow>
+										<TableHead className="w-32">{t("teams.teamPolicies.colProvider")}</TableHead>
+										<TableHead className="min-w-[220px]">
+											<span className="block">{t("teams.teamPolicies.colAllowed")}</span>
+											<span className="text-muted-foreground block text-xs font-normal">{t("teams.teamPolicies.allowedDesc")}</span>
+										</TableHead>
+										<TableHead className="min-w-[220px]">
+											<span className="block">{t("teams.teamPolicies.colBlacklisted")}</span>
+											<span className="text-muted-foreground block text-xs font-normal">{t("teams.teamPolicies.blacklistedDesc")}</span>
+										</TableHead>
+										<TableHead className="w-40 text-right">{t("teams.col_actions")}</TableHead>
+									</TableRow>
+								</TableHeader>
+								<TableBody>
+									{policies.map((p) => {
+										const draft = getRowDraft(p);
+										const dirty = isRowDirty(p, draft);
+										const rowError = rowErrors[p.id];
+										const rowSuggestions = suggestionsForProvider(modelsByProvider, p.provider);
+										return (
+											<Fragment key={p.id}>
+												<TableRow data-testid={`team-policy-row-${p.provider}`} data-dirty={dirty ? "true" : "false"}>
+													<TableCell className="align-top font-mono text-xs">{p.provider}</TableCell>
+													<TableCell className="align-top">
+														<ModelChipInput
+															id={`team-policy-allowed-input-${p.id}`}
+															testId={`team-policy-allowed-${p.provider}`}
+															label={t("teams.teamPolicies.allowedLabel")}
+															description={t("teams.teamPolicies.allowedDesc")}
+															placeholder={t("teams.teamPolicies.allowedPlaceholder")}
+															value={draft.allowed}
+															draft={draft.allowedDraft}
+															onValueChange={(next) => setRowDraft(p, { allowed: next })}
+															onDraftChange={(next) => setRowDraft(p, { allowedDraft: next })}
+															suggestions={rowSuggestions}
+															showDescription={false}
+														/>
+													</TableCell>
+													<TableCell className="align-top">
+														<ModelChipInput
+															id={`team-policy-blacklisted-input-${p.id}`}
+															testId={`team-policy-blacklisted-${p.provider}`}
+															label={t("teams.teamPolicies.blacklistedLabel")}
+															description={t("teams.teamPolicies.blacklistedDesc")}
+															placeholder={t("teams.teamPolicies.blacklistedPlaceholder")}
+															value={draft.blacklisted}
+															draft={draft.blacklistedDraft}
+															onValueChange={(next) => setRowDraft(p, { blacklisted: next })}
+															onDraftChange={(next) => setRowDraft(p, { blacklistedDraft: next })}
+															suggestions={rowSuggestions}
+															showDescription={false}
+														/>
+													</TableCell>
+													<TableCell className="text-right align-top">
+														<div className="flex items-center justify-end gap-1">
+															{dirty ? (
+																<span
+																	className="text-muted-foreground hidden text-xs sm:inline"
+																	data-testid={`team-policy-dirty-${p.provider}`}
+																>
+																	{t("teams.teamPolicies.unsavedChanges")}
+																</span>
+															) : null}
+															<Button
+																variant="ghost"
+																size="icon"
+																disabled={!dirty || savingRow === p.id}
+																onClick={() => void onSave(p)}
+																aria-label={t("teams.teamPolicies.saveAria", { provider: p.provider })}
+																title={t("teams.teamPolicies.saveAria", { provider: p.provider })}
+																data-testid={`team-policy-save-${p.provider}`}
 															>
-																{t("teams.teamPolicies.unsavedChanges")}
-															</span>
-														) : null}
-														<Button
-															variant="ghost"
-															size="icon"
-															disabled={!dirty || savingRow === p.id}
-															onClick={() => void onSave(p)}
-															aria-label={t("teams.teamPolicies.saveAria", { provider: p.provider })}
-															title={t("teams.teamPolicies.saveAria", { provider: p.provider })}
-															data-testid={`team-policy-save-${p.provider}`}
-														>
-															{savingRow === p.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-														</Button>
-														<Button
-															variant="ghost"
-															size="icon"
-															disabled={!editing[p.id]}
-															onClick={() => onCancel(p)}
-															aria-label={t("teams.teamPolicies.cancelAria", { provider: p.provider })}
-															title={t("teams.teamPolicies.cancelAria", { provider: p.provider })}
-															data-testid={`team-policy-cancel-${p.provider}`}
-														>
-															<X className="h-4 w-4" />
-														</Button>
-														<Button
-															variant="ghost"
-															size="icon"
-															onClick={() => setPendingDelete(p)}
-															aria-label={t("teams.teamPolicies.deleteAria", { provider: p.provider })}
-															title={t("teams.teamPolicies.deleteAria", { provider: p.provider })}
-															data-testid={`team-policy-delete-${p.provider}`}
-														>
-															<Trash2 className="h-4 w-4" />
-														</Button>
-													</div>
-												</TableCell>
-											</TableRow>
-											{rowError ? (
-												<TableRow data-testid={`team-policy-error-row-${p.provider}`}>
-													<TableCell colSpan={4} className="text-destructive pt-0 text-xs">
-														<p data-testid={`team-policy-error-${p.provider}`}>{rowError}</p>
+																{savingRow === p.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+															</Button>
+															<Button
+																variant="ghost"
+																size="icon"
+																disabled={!editing[p.id]}
+																onClick={() => onCancel(p)}
+																aria-label={t("teams.teamPolicies.cancelAria", { provider: p.provider })}
+																title={t("teams.teamPolicies.cancelAria", { provider: p.provider })}
+																data-testid={`team-policy-cancel-${p.provider}`}
+															>
+																<X className="h-4 w-4" />
+															</Button>
+															<Button
+																variant="ghost"
+																size="icon"
+																onClick={() => setPendingDelete(p)}
+																aria-label={t("teams.teamPolicies.deleteAria", { provider: p.provider })}
+																title={t("teams.teamPolicies.deleteAria", { provider: p.provider })}
+																data-testid={`team-policy-delete-${p.provider}`}
+															>
+																<Trash2 className="h-4 w-4" />
+															</Button>
+														</div>
 													</TableCell>
 												</TableRow>
-											) : null}
-										</Fragment>
-									);
-								})}
-							</TableBody>
-						</Table>
+												{rowError ? (
+													<TableRow data-testid={`team-policy-error-row-${p.provider}`}>
+														<TableCell colSpan={4} className="text-destructive pt-0 text-sm">
+															<p role="alert" data-testid={`team-policy-error-${p.provider}`}>
+																{rowError}
+															</p>
+														</TableCell>
+													</TableRow>
+												) : null}
+											</Fragment>
+										);
+									})}
+								</TableBody>
+							</Table>
+						</>
 					)}
 
-					<div className="border-border mt-4 space-y-3 rounded-sm border border-dashed p-3" data-testid="team-policy-add">
-						<p className="text-sm font-medium">{t("teams.teamPolicies.addSectionTitle")}</p>
+					<div className="border-border mt-4 space-y-3 rounded-sm border border-dashed p-4" data-testid="team-policy-add">
+						<h3 className="text-sm font-medium">{t("teams.teamPolicies.addSectionTitle")}</h3>
 						<div className="flex flex-wrap items-end gap-2">
 							<div className="min-w-[160px] flex-1">
 								<Select value={newProvider} onValueChange={setNewProvider}>
-									<SelectTrigger aria-label={t("teams.teamPolicies.providerLabel")} data-testid="team-policy-add-provider">
+									<SelectTrigger
+										id="team-policy-add-provider"
+										aria-label={t("teams.teamPolicies.providerLabel")}
+										data-testid="team-policy-add-provider"
+									>
 										<SelectValue placeholder={t("teams.teamPolicies.addPlaceholder")} />
 									</SelectTrigger>
 									<SelectContent>
@@ -661,7 +697,7 @@ export default function TeamModelPoliciesSection({ teamID, onDirtyChange }: Team
 						</div>
 						<div className="flex justify-end">
 							<Button onClick={() => void onCreate()} disabled={!chosenProvider || creating} data-testid="team-policy-add-submit">
-								{creating ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Plus className="mr-1 h-4 w-4" />}
+								{creating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
 								{t("teams.teamPolicies.addRule")}
 							</Button>
 						</div>

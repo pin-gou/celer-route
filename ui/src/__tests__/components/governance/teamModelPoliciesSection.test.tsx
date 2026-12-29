@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => ({
 	toastSuccess: vi.fn(),
 	toastError: vi.fn(),
 	toastWarning: vi.fn(),
+	queryLoading: false,
+	queryError: undefined as unknown,
 	policies: [] as Array<{
 		id: string;
 		team_id: string;
@@ -36,9 +38,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/store", () => ({
 	useListTeamModelPoliciesQuery: () => ({
-		data: mocks.policies,
-		isLoading: false,
-		error: undefined,
+		data: mocks.queryError ? undefined : mocks.policies,
+		isLoading: mocks.queryLoading,
+		error: mocks.queryError,
 		refetch: mocks.refetch,
 	}),
 	useUpsertTeamModelPolicyMutation: () => [mocks.upsertPolicy],
@@ -157,6 +159,8 @@ describe("TeamModelPoliciesSection — provider candidates, save/delete, D6 toas
 		mocks.toastSuccess.mockReset();
 		mocks.toastError.mockReset();
 		mocks.toastWarning.mockReset();
+		mocks.queryLoading = false;
+		mocks.queryError = undefined;
 		mocks.policies = [];
 		mocks.providers = [];
 		mocks.models = [];
@@ -393,6 +397,42 @@ describe("TeamModelPoliciesSection — provider candidates, save/delete, D6 toas
 		expect(mocks.toastSuccess).toHaveBeenCalledWith("teams.teamPolicies.deleteSuccess");
 	});
 
+	it("T4: shows a skeleton while loading, an error state with retry, and an empty state CTA that focuses the add form", () => {
+		mocks.queryLoading = true;
+		const { unmount } = render(<TeamModelPoliciesSection teamID="team-1" />);
+		expect(screen.getByTestId("team-model-policies-loading").querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(0);
+		unmount();
+
+		mocks.queryLoading = false;
+		mocks.queryError = new Error("boom");
+		render(<TeamModelPoliciesSection teamID="team-1" />);
+		expect(screen.getByTestId("team-model-policies-error").getAttribute("role")).toBe("alert");
+		fireEvent.click(screen.getByTestId("team-model-policies-retry"));
+		expect(mocks.refetch).toHaveBeenCalledTimes(1);
+	});
+
+	it("T4: empty model policies offers a clear next-step CTA and semantic headings", () => {
+		render(<TeamModelPoliciesSection teamID="team-1" />);
+		expect(screen.getByRole("heading", { level: 2 }).textContent).toContain("teams.teamPolicies.title");
+		expect(
+			screen.getAllByRole("heading", { level: 3 }).some((heading) => heading.textContent?.includes("teams.teamPolicies.subtitle")),
+		).toBe(true);
+		const empty = screen.getByTestId("team-model-policies-empty");
+		expect(empty.textContent).toContain("teams.teamPolicies.empty");
+		const cta = screen.getByTestId("team-model-policies-empty-add");
+		fireEvent.click(cta);
+		expect(document.activeElement).toBe(screen.getByTestId("team-policy-add-provider"));
+		expect(screen.getByTestId("team-model-policies-hint").className).toContain("text-sm");
+	});
+
+	it("T4: policy tables expose an accessible caption and a narrow-screen scroll hint", () => {
+		mocks.policies = [policy("openai", ["gpt-4o"])];
+		render(<TeamModelPoliciesSection teamID="team-1" />);
+		expect(document.querySelector("caption")?.textContent).toBe("teams.teamPolicies.title");
+		expect(document.body.textContent).toContain("teams.tableScrollHint");
+		expect((screen.getByTestId("team-policy-allowed-openai") as HTMLInputElement).id).toBeTruthy();
+	});
+
 	it("V1: D6 fallback warning uses the localized message rather than the raw i18n key", async () => {
 		mocks.policies = [policy("openai", ["gpt-4o"])];
 		mocks.upsertPolicy.mockReturnValue({ unwrap: () => Promise.resolve(policy("openai", ["*"], ["o1"])) });
@@ -468,5 +508,27 @@ describe("governance-ui team copy — V2 / R10 semantics", () => {
 		expect(enLocale.teams.pricingProfile.edit).toBe("Edit");
 		expect(zhLocale.teams.budget.edit).toBe("编辑");
 		expect(zhLocale.teams.pricingProfile.edit).toBe("编辑");
+	});
+
+	it("T4: unifies shared-key terminology and removes template/derived-key jargon", () => {
+		expect(enLocale.teams.sharedKeys.budgetNotice).not.toMatch(/template key|member-derived/i);
+		expect(zhLocale.teams.sharedKeys.budgetNotice).not.toMatch(/模板密钥|派生密钥/);
+		expect(enLocale.teams.sharedKeys.budgetNotice).toMatch(/shared key/i);
+		expect(zhLocale.teams.sharedKeys.budgetNotice).toContain("共享密钥");
+		expect(enLocale.teams.teamPolicies.subtitleDesc).not.toMatch(/virtual key/i);
+		expect(zhLocale.teams.teamPolicies.subtitleDesc).not.toContain("虚拟密钥");
+	});
+
+	it("T4: adds the same new team-detail keys to both locales", () => {
+		expect(enLocale.teams.tabs.label).toBe("Team detail navigation");
+		expect(zhLocale.teams.tabs.label).toBe("团队详情导航");
+		expect(enLocale.teams.tableScrollHint).toMatch(/scroll/i);
+		expect(zhLocale.teams.tableScrollHint).toContain("横向滚动");
+		expect(enLocale.teams.copyInviteToken).toMatch(/token/i);
+		expect(zhLocale.teams.copyInviteToken).toContain("令牌");
+		expect(enLocale.teams.memberAction.actionsAria).toContain("{{name}}");
+		expect(zhLocale.teams.memberAction.actionsAria).toContain("{{name}}");
+		expect(enLocale.teams.membersLoadFailed.length).toBeGreaterThan(0);
+		expect(zhLocale.teams.invitationsLoadFailed.length).toBeGreaterThan(0);
 	});
 });

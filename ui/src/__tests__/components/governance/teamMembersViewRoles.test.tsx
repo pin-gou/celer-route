@@ -13,6 +13,29 @@ const mocks = vi.hoisted(() => ({
 	createInvitation: vi.fn(),
 	toastSuccess: vi.fn(),
 	toastError: vi.fn(),
+	teamLoading: false,
+	teamError: undefined as unknown,
+	teamFetching: false,
+	teamRefetch: vi.fn(),
+	membersLoading: false,
+	membersError: undefined as unknown,
+	refetchMembers: vi.fn(),
+	invitationsError: undefined as unknown,
+	refetchInvitations: vi.fn(),
+	membersList: [
+		{
+			id: "m-1",
+			team_id: "team-1",
+			user_id: "u-1",
+			role_in_team: "member",
+			status: "active",
+			joined_at: "2026-01-01T00:00:00Z",
+			email: "member@example.com",
+			display_name: "Member One",
+			user_status: "active",
+		},
+	],
+	invitationsList: [] as Array<Record<string, unknown>>,
 	users: [
 		{
 			id: "u-existing",
@@ -28,31 +51,29 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/store", () => ({
-	useGetTeamQuery: () => ({ data: { team: { id: "team-1", name: "Team One" } }, isLoading: false, error: undefined }),
+	useGetTeamQuery: () => ({
+		data: mocks.teamLoading || mocks.teamError ? undefined : { team: { id: "team-1", name: "Team One" } },
+		isLoading: mocks.teamLoading,
+		isFetching: mocks.teamFetching,
+		error: mocks.teamError,
+		refetch: mocks.teamRefetch,
+	}),
 	useGetVirtualKeysQuery: () => ({ data: { virtual_keys: [] } }),
 	useListTeamMembersQuery: () => ({
-		data: {
-			members: [
-				{
-					id: "m-1",
-					team_id: "team-1",
-					user_id: "u-1",
-					role_in_team: "member",
-					status: "active",
-					joined_at: "2026-01-01T00:00:00Z",
-					email: "member@example.com",
-					display_name: "Member One",
-					user_status: "active",
-				},
-			],
-			total: 1,
-		},
-		isLoading: false,
-		refetch: vi.fn(),
+		data: mocks.membersError ? undefined : { members: mocks.membersList, total: mocks.membersList.length },
+		isLoading: mocks.membersLoading,
+		isError: !!mocks.membersError,
+		error: mocks.membersError,
+		refetch: mocks.refetchMembers,
 	}),
 	useListTeamInvitationsQuery: () => ({
-		data: { invitations: [], total: 0, limit: 50, offset: 0 },
+		data: mocks.invitationsError
+			? undefined
+			: { invitations: mocks.invitationsList, total: mocks.invitationsList.length, limit: 50, offset: 0 },
 		isLoading: false,
+		isError: !!mocks.invitationsError,
+		error: mocks.invitationsError,
+		refetch: mocks.refetchInvitations,
 	}),
 	useListUsersQuery: (params?: { search?: string }, options?: { skip?: boolean }) => ({
 		data:
@@ -160,6 +181,29 @@ describe("TeamMembersView — role assignment", () => {
 		mocks.removeMember.mockReset();
 		mocks.toastSuccess.mockReset();
 		mocks.toastError.mockReset();
+		mocks.teamLoading = false;
+		mocks.teamError = undefined;
+		mocks.teamFetching = false;
+		mocks.teamRefetch.mockReset();
+		mocks.membersLoading = false;
+		mocks.membersError = undefined;
+		mocks.refetchMembers.mockReset();
+		mocks.invitationsError = undefined;
+		mocks.refetchInvitations.mockReset();
+		mocks.membersList = [
+			{
+				id: "m-1",
+				team_id: "team-1",
+				user_id: "u-1",
+				role_in_team: "member",
+				status: "active",
+				joined_at: "2026-01-01T00:00:00Z",
+				email: "member@example.com",
+				display_name: "Member One",
+				user_status: "active",
+			},
+		];
+		mocks.invitationsList = [];
 	});
 
 	it("offers owner/admin/member and PUTs role_in_team=owner on selection", async () => {
@@ -220,5 +264,99 @@ describe("TeamMembersView — role assignment", () => {
 		await waitFor(() => {
 			expect(mocks.toastError).toHaveBeenCalledWith("Cannot demote the last active owner");
 		});
+	});
+});
+
+describe("TeamMembersView — T4 states, accessibility and responsive structure", () => {
+	beforeEach(() => {
+		mocks.teamLoading = false;
+		mocks.teamError = undefined;
+		mocks.teamFetching = false;
+		mocks.teamRefetch.mockReset();
+		mocks.membersLoading = false;
+		mocks.membersError = undefined;
+		mocks.refetchMembers.mockReset();
+		mocks.invitationsError = undefined;
+		mocks.refetchInvitations.mockReset();
+		mocks.membersList = [
+			{
+				id: "m-1",
+				team_id: "team-1",
+				user_id: "u-1",
+				role_in_team: "member",
+				status: "active",
+				joined_at: "2026-01-01T00:00:00Z",
+				email: "member@example.com",
+				display_name: "Member One",
+				user_status: "active",
+			},
+		];
+		mocks.invitationsList = [];
+	});
+
+	it("uses semantic headings, accessible icon labels, and table captions", () => {
+		render(<TeamMembersView />);
+		expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("teams.membersTitle");
+		expect(screen.getAllByRole("heading", { level: 2 }).length).toBeGreaterThanOrEqual(2);
+		expect(screen.getByTestId("team-member-actions-u-1").getAttribute("aria-label")).toBe("teams.memberAction.actionsAria");
+		expect(screen.getByTestId("team-member-actions-u-1").getAttribute("title")).toBe("teams.memberAction.actionsAria");
+		expect(document.querySelectorAll("caption").length).toBe(2);
+	});
+
+	it("labels invite sheet controls and exposes full-width mobile sheets", () => {
+		render(<TeamMembersView />);
+		fireEvent.click(screen.getByTestId("team-members-invite"));
+		const sheet = screen.getByTestId("team-members-invite-sheet");
+		expect(sheet.className).toContain("w-full");
+		expect(screen.getByTestId("team-members-invite-user-search").getAttribute("aria-describedby")).toBe("members-invite-user-search-hint");
+		expect(screen.getByTestId("team-members-invite-role").getAttribute("id")).toBe("members-invite-role");
+		const roleLabel = document.querySelector('label[for="members-invite-role"]');
+		expect(roleLabel).toBeTruthy();
+	});
+
+	it("renders a page-shaped skeleton while the team is loading", () => {
+		mocks.teamLoading = true;
+		render(<TeamMembersView />);
+		const loading = screen.getByTestId("team-members-loading");
+		expect(loading.getAttribute("aria-busy")).toBe("true");
+		expect(loading.querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(0);
+	});
+
+	it("uses the shared error page with a working retry button when the team fails to load", () => {
+		mocks.teamError = new Error("boom");
+		render(<TeamMembersView />);
+		expect(screen.getByTestId("team-members-not-found")).toBeTruthy();
+		fireEvent.click(screen.getByTestId("team-members-retry"));
+		expect(mocks.teamRefetch).toHaveBeenCalledTimes(1);
+		expect(screen.getByTestId("team-members-back-not-found").getAttribute("href")).toBe("/workspace/governance/teams/team-1");
+	});
+
+	it("renders unified member/invitation error rows with retry", () => {
+		mocks.membersError = new Error("members boom");
+		mocks.invitationsError = new Error("invitations boom");
+		render(<TeamMembersView />);
+		expect(screen.getByTestId("team-members-error").getAttribute("role")).toBe("alert");
+		expect(screen.getByTestId("team-invitations-error").getAttribute("role")).toBe("alert");
+		fireEvent.click(screen.getByTestId("team-members-list-retry"));
+		fireEvent.click(screen.getByTestId("team-invitations-list-retry"));
+		expect(mocks.refetchMembers).toHaveBeenCalledTimes(1);
+		expect(mocks.refetchInvitations).toHaveBeenCalledTimes(1);
+	});
+
+	it("offers clear invite CTAs from the empty member and invitation tables", () => {
+		mocks.membersList = [];
+		render(<TeamMembersView />);
+		expect(screen.getByTestId("team-members-empty-invite")).toBeTruthy();
+		fireEvent.click(screen.getByTestId("team-invitations-empty-invite"));
+		expect(screen.getByTestId("team-members-invite-sheet")).toBeTruthy();
+	});
+
+	it("uses the shared workspace width and wraps header actions on narrow screens", () => {
+		render(<TeamMembersView />);
+		const root = screen.getByTestId("team-members-team-1");
+		expect(root.className).toContain("max-w-6xl");
+		expect(root.className).toContain("p-6 md:p-8");
+		expect(root.querySelector("header")?.className).toContain("flex-wrap");
+		expect(document.body.textContent).toContain("teams.tableScrollHint");
 	});
 });

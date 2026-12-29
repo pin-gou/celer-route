@@ -18,14 +18,15 @@ const mocks = vi.hoisted(() => ({
 	}>,
 	rows: [] as Array<{ id: string; name?: string; requests?: number; tokens?: number; cost?: number }>,
 	isError: false,
+	isLoading: false,
 	refetch: vi.fn(),
 }));
 
 vi.mock("@/lib/store", () => ({
 	useListTeamMembersQuery: () => ({ data: { members: mocks.members } }),
 	useGetCostByMemberQuery: () => ({
-		data: mocks.isError ? undefined : { rows: mocks.rows },
-		isLoading: false,
+		data: mocks.isError || mocks.isLoading ? undefined : { rows: mocks.rows },
+		isLoading: mocks.isLoading,
 		isError: mocks.isError,
 		error: undefined,
 		refetch: mocks.refetch,
@@ -80,6 +81,7 @@ function resetMocks() {
 	mocks.members = [{ user_id: "user-1", display_name: "Alice", email: "alice@example.com", role_in_team: "member" }];
 	mocks.rows = [{ id: "user-1", requests: 2, tokens: 1500, cost: 5 }];
 	mocks.isError = false;
+	mocks.isLoading = false;
 	mocks.refetch.mockReset();
 }
 
@@ -137,8 +139,31 @@ describe("TeamMemberUsageSection — actual-cost boundary", () => {
 		mocks.isError = true;
 		render(<TeamMemberUsageSection teamId="team-1" />);
 
-		expect(screen.getByTestId("team-member-usage-unavailable")).toBeTruthy();
+		const errorState = screen.getByTestId("team-member-usage-unavailable");
+		expect(errorState.getAttribute("role")).toBe("alert");
 		fireEvent.click(screen.getByTestId("team-member-usage-retry"));
 		expect(mocks.refetch).toHaveBeenCalledTimes(1);
+	});
+
+	it("T4: shows a skeleton while loading and an empty state with a next-step CTA", () => {
+		mocks.isLoading = true;
+		const { unmount } = render(<TeamMemberUsageSection teamId="team-1" />);
+		expect(screen.getByTestId("team-member-usage-loading").querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(0);
+		unmount();
+
+		mocks.isLoading = false;
+		mocks.rows = [];
+		render(<TeamMemberUsageSection teamId="team-1" />);
+		const empty = screen.getByTestId("team-member-usage-empty");
+		expect(empty.textContent).toContain("teams.memberUsage.empty");
+		expect(screen.getByTestId("team-member-usage-empty-logs").getAttribute("href")).toBe("/workspace/logs?team_ids=team-1");
+	});
+
+	it("T4: uses a semantic heading, accessible table caption, and narrow-screen scroll hint", () => {
+		render(<TeamMemberUsageSection teamId="team-1" />);
+		expect(screen.getByRole("heading", { level: 2 }).textContent).toContain("teams.memberUsage.title");
+		expect(document.querySelector("caption")?.textContent).toBe("teams.memberUsage.title");
+		expect(document.body.textContent).toContain("teams.tableScrollHint");
+		expect(screen.getByTestId("team-member-usage-calculation").querySelector("summary")?.className).toContain("text-sm");
 	});
 });

@@ -3,6 +3,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Skeleton } from "@/components/ui/skeleton";
 import { getBudgetResetDurationOptions } from "@/lib/constants/governance";
 import {
 	getErrorMessage,
@@ -13,7 +14,7 @@ import {
 	useUpdateModelConfigMutation,
 } from "@/lib/store";
 import type { TeamMember } from "@/lib/store/apis/teamsApi";
-import { Info, Loader2 } from "lucide-react";
+import { Info } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -108,27 +109,31 @@ export default function MemberQuotaSheet({
 				</SheetHeader>
 				<div className="space-y-4 px-4 pb-4">
 					{isLoading ? (
-						<div className="flex min-h-[20vh] items-center justify-center">
-							<Loader2 className="text-muted-foreground h-5 w-5 animate-spin" />
+						<div className="space-y-3" data-testid="member-quota-loading" aria-busy="true">
+							<span className="sr-only">{t("teams.loading")}</span>
+							<Skeleton className="h-16 w-full" />
+							<Skeleton className="h-24 w-full" />
+							<Skeleton className="h-9 w-full" />
+							<Skeleton className="h-9 w-full" />
 						</div>
 					) : (
 						<>
 							<p
-								className="border-border bg-muted/40 flex items-start gap-2 rounded-sm border border-dashed p-3 text-xs"
+								className="border-border bg-muted/40 text-muted-foreground flex items-start gap-2 rounded-sm border border-dashed p-3 text-sm"
 								data-testid="member-quota-scope-note"
 							>
-								<Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+								<Info className="mt-0.5 h-4 w-4 shrink-0" />
 								<span>{t("teams.memberQuota.crossTeamScope")}</span>
 							</p>
 							<div className="space-y-2" data-testid="member-quota-teams">
-								<Label>{t("teams.memberQuota.joinedTeamsLabel")}</Label>
+								<p className="text-sm font-medium">{t("teams.memberQuota.joinedTeamsLabel")}</p>
 								{isUserLoading ? (
-									<div className="text-muted-foreground flex items-center gap-2 text-xs">
-										<Loader2 className="h-3.5 w-3.5 animate-spin" />
-										{t("teams.loading")}
+									<div className="space-y-2" data-testid="member-quota-teams-loading">
+										<Skeleton className="h-7 w-full" />
+										<Skeleton className="h-7 w-full" />
 									</div>
 								) : activeMemberships.length === 0 ? (
-									<p className="text-muted-foreground text-xs" data-testid="member-quota-teams-empty">
+									<p className="text-muted-foreground text-sm" data-testid="member-quota-teams-empty">
 										{t("teams.memberQuota.noActiveTeams")}
 									</p>
 								) : (
@@ -136,7 +141,7 @@ export default function MemberQuotaSheet({
 										{activeMemberships.map((membership) => (
 											<li
 												key={membership.team_id}
-												className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs"
+												className="flex items-center justify-between gap-2 px-3 py-1.5 text-sm"
 												data-testid={`member-quota-team-${membership.team_id}`}
 											>
 												<span className="truncate font-medium">{membership.team_name || membership.team_id}</span>
@@ -177,8 +182,8 @@ export default function MemberQuotaSheet({
 									</SelectContent>
 								</Select>
 							</div>
-							<p className="text-muted-foreground flex items-start gap-2 text-xs" data-testid="member-quota-note">
-								<Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+							<p className="text-muted-foreground flex items-start gap-2 text-sm" data-testid="member-quota-note">
+								<Info className="mt-0.5 h-4 w-4 shrink-0" />
 								<span>{t("teams.memberQuota.inferenceOnly")}</span>
 							</p>
 						</>

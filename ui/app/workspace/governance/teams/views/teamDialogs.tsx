@@ -73,7 +73,7 @@ export function TeamFormDialog({
 					<div className="space-y-2">
 						<Label htmlFor="teams-form-customer">{t("teams.customerLabel")}</Label>
 						<Select value={customerId} onValueChange={setCustomerId}>
-							<SelectTrigger className="w-full" data-testid="teams-form-customer">
+							<SelectTrigger id="teams-form-customer" className="w-full" data-testid="teams-form-customer">
 								<SelectValue placeholder={t("teams.noCustomer")} />
 							</SelectTrigger>
 							<SelectContent>

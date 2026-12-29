@@ -299,6 +299,8 @@ describe("TeamOverviewSection — readiness and metrics", () => {
 		render(<TeamOverviewSection team={baseTeam} teamId="team-1" />);
 
 		expect(screen.getByTestId("team-overview")).toBeTruthy();
+		expect(screen.getByTestId("team-overview-metric-members-value").getAttribute("class")).toContain("sr-only");
+		expect(screen.getByTestId("team-overview-metric-members").querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(0);
 		expect(screen.queryByTestId("team-overview-shared-keys-blocker")).toBeNull();
 		expect(screen.queryByTestId("team-overview-shared-keys-check-error")).toBeNull();
 		expect(screen.getByTestId("team-readiness-item-shared-keys").getAttribute("data-state")).toBe("loading");
@@ -311,6 +313,19 @@ describe("TeamOverviewSection — readiness and metrics", () => {
 		expect(screen.getByTestId("team-overview-metric-usage-value").textContent).toBe("teams.loading");
 		expect(screen.getByTestId("team-overview-metric-shared-keys-value").textContent).toBe("teams.overview.metrics.sharedKeysLoading");
 		expect(screen.getByTestId("team-overview-metric-model-policies-value").textContent).toBe("teams.overview.metrics.modelPoliciesLoading");
+	});
+
+	it("T4: uses semantic headings and keeps a single primary CTA on the overview screen", () => {
+		render(<TeamOverviewSection team={baseTeam} teamId="team-1" />);
+		expect(
+			screen.getAllByRole("heading", { level: 2 }).some((heading) => heading.textContent?.includes("teams.overview.readiness.title")),
+		).toBe(true);
+		expect(screen.getAllByRole("heading", { level: 3 }).length).toBeGreaterThanOrEqual(7);
+		expect(screen.getByTestId("team-overview-create-shared-key").className).toContain("bg-primary");
+		expect(screen.getByTestId("team-readiness-shared-key-create").className).not.toContain("bg-primary");
+		expect(screen.getByTestId("team-readiness-members-link").className).not.toContain("bg-primary");
+		expect(screen.getByTestId("team-readiness-budget-link").className).not.toContain("bg-primary");
+		expect(screen.getByTestId("team-overview-links").querySelector("h2")?.textContent).toContain("teams.overview.links.title");
 	});
 
 	it("keeps rendering per-card error states instead of blanking the page", () => {
