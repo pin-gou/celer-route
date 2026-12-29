@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
 	lastParams: undefined as Record<string, unknown> | undefined,
 	teamQuery: "" as string | null,
 	setTeamID: vi.fn(),
+	statusQuery: "" as string | null,
+	setStatus: vi.fn(),
 	total: 3,
 	requests: [
 		{
@@ -83,12 +85,18 @@ vi.mock("nuqs", async (importOriginal) => {
 	const React = await import("react");
 	return {
 		...actual,
-		useQueryState: () => {
-			const [value, setValue] = React.useState<string | null>(mocks.teamQuery);
+		useQueryState: (key: string) => {
+			const [value, setValue] = React.useState<string | null>(key === "status" ? mocks.statusQuery : mocks.teamQuery);
 			return [
 				value,
 				(next: string | null) => {
-					mocks.setTeamID(next);
+					if (key === "status") {
+						mocks.setStatus(next);
+						mocks.statusQuery = next;
+					} else {
+						mocks.setTeamID(next);
+						mocks.teamQuery = next;
+					}
 					setValue(next);
 				},
 			];
@@ -155,8 +163,10 @@ describe("KeyRequestsView — extend_quota row and approval feedback", () => {
 		mocks.toastWarning.mockReset();
 		mocks.toastError.mockReset();
 		mocks.setTeamID.mockReset();
+		mocks.setStatus.mockReset();
 		mocks.lastParams = undefined;
 		mocks.teamQuery = "";
+		mocks.statusQuery = "";
 		mocks.total = 3;
 	});
 
@@ -249,6 +259,22 @@ describe("KeyRequestsView — extend_quota row and approval feedback", () => {
 		});
 		await waitFor(() => {
 			expect(mocks.lastParams?.team_id).toBeUndefined();
+		});
+	});
+
+	it("prefilters pending requests from the status query param", async () => {
+		mocks.teamQuery = "team-9";
+		mocks.statusQuery = "pending";
+		render(<KeyRequestsView />);
+		expect(mocks.lastParams).toMatchObject({ team_id: "team-9", status: "pending" });
+
+		fireEvent.keyDown(screen.getByTestId("key-requests-status-filter"), { key: "ArrowDown" });
+		fireEvent.click(await screen.findByRole("option", { name: "keyRequests.status_approved" }));
+		await waitFor(() => {
+			expect(mocks.setStatus).toHaveBeenCalledWith("approved");
+		});
+		await waitFor(() => {
+			expect(mocks.lastParams?.status).toBe("approved");
 		});
 	});
 });

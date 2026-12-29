@@ -33,9 +33,16 @@ const PAGE_SIZE = 25;
 type StatusFilter = "all" | KeyRequestStatus;
 type KindFilter = "all" | KeyRequestKind;
 
+const KEY_REQUEST_STATUSES: KeyRequestStatus[] = ["pending", "approved", "rejected", "cancelled"];
+
+function isKeyRequestStatus(value: string | null | undefined): value is KeyRequestStatus {
+	return typeof value === "string" && (KEY_REQUEST_STATUSES as readonly string[]).includes(value);
+}
+
 export default function KeyRequestsView() {
 	const { t } = useTranslation("governance-ui");
-	const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+	const [statusParam, setStatusParam] = useQueryState("status", parseAsSafeString);
+	const statusFilter: StatusFilter = isKeyRequestStatus(statusParam) ? statusParam : "all";
 	const [kindFilter, setKindFilter] = useState<KindFilter>("all");
 	const [offset, setOffset] = useState(0);
 	const [limit, setLimit] = useState(PAGE_SIZE);
@@ -44,7 +51,7 @@ export default function KeyRequestsView() {
 
 	useEffect(() => {
 		setOffset(0);
-	}, [teamID]);
+	}, [teamID, statusFilter]);
 
 	const params = useMemo<KeyRequestListParams>(() => {
 		const out: KeyRequestListParams = { limit, offset };
@@ -103,7 +110,7 @@ export default function KeyRequestsView() {
 	};
 
 	const changeStatus = (value: string) => {
-		setStatusFilter(value as StatusFilter);
+		void setStatusParam(value === "all" ? null : value);
 		setOffset(0);
 	};
 

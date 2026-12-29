@@ -26,10 +26,12 @@
 - 旧 `team-detail-link-*` 锚点入口由页签替代并在测试/文档中显式记录；关键 E2E testid（`team-detail-*`、`team-shared-keys*`、`team-model-policies*`、`team-pricing-profile*`）保留，相关 E2E 进入路径更新为 `?tab=...`。
 - 不修改 `ui/lib/navigation/breadcrumb.ts` 纯解析器，导航不变量测试保持一致。
 
-### T2：概览与团队就绪度（战略 + 范围）
+### T2（本轮已完成）：概览与团队就绪度（战略 + 范围）
 
-- 在 `overview` 页签建设真正的团队概览：团队基本信息、成员/共享密钥/模型策略/预算/定价档就绪度清单、下一步操作入口（跳转到对应页签或 `/members`）。
-- 明确团队“可交付成员”条件与缺失项提示，承接现有成员用量摘要而不重复堆叠全部卡片。
+- 在 `overview` 页签新增 `teamOverviewSection.tsx`：首屏共享密钥缺失阻塞横幅、团队就绪清单（共享密钥 / 邀请成员 / 模型策略 / 预算限流 / 可选定价档，已完成项折叠）、指标卡（成员、待处理邀请、待处理成员申请、本月用量、预算水位、共享密钥与模型策略状态）以及跨页入口。
+- 指标与清单入口核实并复用真实路由参数：成员页、`key-requests?team_id&status=pending`（补齐 `status` URL 预筛）、`logs?team_ids`、`audit?team_id`（补齐 `team_id` URL 预筛）、`alerting/events?scope_type=team&scope_id`、`reports/budget-forecast?team_id`。
+- 团队详情头部新增“更多”菜单，复用抽取后的 `teamDialogs.tsx` 提供编辑团队信息与删除团队；成员页共享密钥横幅改为直达 `api-keys` 团队共享密钥创建深链，消除往返循环。
+- 成员用量明细继续保留在概览下方详情区，留待 T3 继续优化。
 
 ### T3：核心配置任务区体验重构
 

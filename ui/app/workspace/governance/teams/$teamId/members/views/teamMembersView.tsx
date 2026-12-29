@@ -228,7 +228,7 @@ export default function TeamMembersView() {
 						</div>
 					</div>
 					<Button asChild variant="outline" size="sm" data-testid="team-members-shared-keys-banner-link">
-						<Link to="/workspace/governance/teams/$teamId" params={{ teamId }} search={{ tab: "shared-keys" }}>
+						<Link to="/workspace/config/api-keys" search={{ create: "1", owner: "team", team_id: teamId, scope_team_id: teamId }}>
 							{t("teams.sharedKeys.bannerAction")}
 						</Link>
 					</Button>

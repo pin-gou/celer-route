@@ -1,17 +1,36 @@
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuSeparator,
+	DropdownMenuTrigger,
+} from "@/components/ui/dropdownMenu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
-import { getErrorMessage, useGetTeamQuery, useGetUnsafeTeamVirtualKeysQuery, useGetVirtualKeysQuery } from "@/lib/store";
+import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
+import {
+	getErrorMessage,
+	useDeleteTeamMutation,
+	useGetTeamQuery,
+	useGetUnsafeTeamVirtualKeysQuery,
+	useGetVirtualKeysQuery,
+	useListAllKeyRequestsQuery,
+	useUpdateTeamMutation,
+} from "@/lib/store";
+import { TeamDeleteConfirmDialog, TeamFormDialog } from "@/app/workspace/governance/teams/views/teamDialogs";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { AlertTriangle, ArrowLeft, ArrowRight, Check, Copy, KeyRound, Loader2 } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, Copy, KeyRound, Loader2, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { parseAsString, useQueryState } from "nuqs";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import TeamBudgetSection from "./teamBudgetSection";
 import TeamMemberUsageSection from "./teamMemberUsageSection";
 import TeamModelPoliciesSection from "./teamModelPoliciesSection";
+import TeamOverviewSection from "./teamOverviewSection";
 import TeamPricingProfileSection from "./teamPricingProfileSection";
 
 export const TEAM_DETAIL_TABS = ["overview", "model-policies", "budget", "shared-keys", "pricing-profile"] as const;
@@ -181,9 +200,18 @@ export default function TeamDetailView() {
 	const { teamId } = useParams({ from: "/workspace/governance/teams/$teamId" });
 	const { t } = useTranslation("governance-ui");
 	const navigate = useNavigate();
+	const hasUpdateAccess = useRbac(RbacResource.Governance, RbacOperation.Update);
+	const hasDeleteAccess = useRbac(RbacResource.Governance, RbacOperation.Delete);
 
 	const { data: teamResp, isLoading: teamLoading, error: teamError } = useGetTeamQuery(teamId);
 	const team = teamResp?.team;
+	const { data: pendingRequestsData } = useListAllKeyRequestsQuery({ team_id: teamId, status: "pending", limit: 1 });
+	const pendingRequestCount = pendingRequestsData?.total ?? pendingRequestsData?.key_requests?.length ?? 0;
+	const [updateTeam, { isLoading: isUpdating }] = useUpdateTeamMutation();
+	const [deleteTeam, { isLoading: isDeleting }] = useDeleteTeamMutation();
+
+	const [formOpen, setFormOpen] = useState(false);
+	const [pendingDelete, setPendingDelete] = useState(false);
 
 	const [tabParam, setTabParam] = useQueryState("tab", parseAsString);
 	const [legacyHashTab, setLegacyHashTab] = useState<TeamDetailTab | null>(() => readLegacyHashTab());
@@ -235,6 +263,27 @@ export default function TeamDetailView() {
 		setLegacyHashTab(null);
 		void setTabParam(value);
 		scrollToTop();
+	};
+
+	const handleUpdateTeam = async (form: { name: string; customer_id: string }) => {
+		try {
+			await updateTeam({ teamId, data: { name: form.name, customer_id: form.customer_id } }).unwrap();
+			toast.success(t("teams.updateSuccess"));
+			setFormOpen(false);
+		} catch (e) {
+			toast.error(getErrorMessage(e));
+		}
+	};
+
+	const handleDeleteTeam = async () => {
+		try {
+			await deleteTeam(teamId).unwrap();
+			toast.success(t("teams.deleteSuccess"));
+			setPendingDelete(false);
+			void navigate({ to: "/workspace/governance/teams" });
+		} catch (e) {
+			toast.error(getErrorMessage(e));
+		}
 	};
 
 	if (teamLoading) {
@@ -301,10 +350,43 @@ export default function TeamDetailView() {
 				<div className="flex flex-wrap items-center gap-2">
 					{team.customer && <Badge variant="outline">{t("teams.customer", { name: team.customer.name })}</Badge>}
 					<Button asChild variant="outline" size="sm">
-						<Link to="/workspace/governance/key-requests" search={{ team_id: teamId }} data-testid="team-detail-link-key-requests">
-							{t("teams.viewKeyRequests")}
+						<Link
+							to="/workspace/governance/key-requests"
+							search={{ team_id: teamId, status: "pending" }}
+							data-testid="team-detail-link-key-requests"
+						>
+							{pendingRequestCount > 0 ? t("teams.pendingKeyRequests", { count: pendingRequestCount }) : t("teams.viewKeyRequests")}
 						</Link>
 					</Button>
+					<DropdownMenu>
+						<DropdownMenuTrigger asChild>
+							<Button
+								variant="outline"
+								size="icon"
+								data-testid="team-detail-more-actions"
+								aria-label={t("teams.moreActions")}
+								title={t("teams.moreActions")}
+							>
+								<MoreHorizontal className="h-4 w-4" />
+							</Button>
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="end">
+							<DropdownMenuItem disabled={!hasUpdateAccess} onClick={() => setFormOpen(true)} data-testid="team-detail-action-edit">
+								<Pencil className="mr-2 h-4 w-4" />
+								{t("teams.action_edit")}
+							</DropdownMenuItem>
+							<DropdownMenuSeparator />
+							<DropdownMenuItem
+								disabled={!hasDeleteAccess}
+								onClick={() => setPendingDelete(true)}
+								className="text-destructive focus:text-destructive"
+								data-testid="team-detail-action-delete"
+							>
+								<Trash2 className="mr-2 h-4 w-4" />
+								{t("teams.action_delete")}
+							</DropdownMenuItem>
+						</DropdownMenuContent>
+					</DropdownMenu>
 				</div>
 			</header>
 
@@ -336,8 +418,11 @@ export default function TeamDetailView() {
 				</TabsList>
 
 				<TabsContent value="overview" className="mt-4" data-testid="team-detail-tab-content-overview">
-					<div id="team-member-usage" className="scroll-mt-4">
-						<TeamMemberUsageSection teamId={teamId} />
+					<div className="space-y-4">
+						<TeamOverviewSection team={team} teamId={teamId} />
+						<div id="team-member-usage" className="scroll-mt-4">
+							<TeamMemberUsageSection teamId={teamId} />
+						</div>
 					</div>
 				</TabsContent>
 
@@ -365,6 +450,15 @@ export default function TeamDetailView() {
 					</div>
 				</TabsContent>
 			</Tabs>
+
+			<TeamFormDialog open={formOpen} onOpenChange={setFormOpen} team={team} onSubmit={handleUpdateTeam} isSubmitting={isUpdating} />
+			<TeamDeleteConfirmDialog
+				open={pendingDelete}
+				onOpenChange={setPendingDelete}
+				team={team}
+				onConfirm={() => void handleDeleteTeam()}
+				isSubmitting={isDeleting}
+			/>
 		</div>
 	);
 }

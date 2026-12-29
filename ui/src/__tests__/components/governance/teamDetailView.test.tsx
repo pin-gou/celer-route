@@ -7,7 +7,7 @@
 // legacy `#team-*` anchors map to the matching tab + canonicalize to `?tab=`,
 // duplicate member entries collapse to one nav item, and the header keeps its
 // back/copy affordances.
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 
@@ -16,6 +16,11 @@ const state = vi.hoisted(() => ({
 	tabParam: null as string | null,
 	setTab: vi.fn(),
 	navigate: vi.fn(),
+	pendingRequestsTotal: 0,
+	updateTeam: vi.fn(),
+	deleteTeam: vi.fn(),
+	toastSuccess: vi.fn(),
+	toastError: vi.fn(),
 	unsafe: {
 		data: { virtual_keys: [], count: 0, total_count: 0, limit: 100, offset: 0 } as
 			| {
@@ -50,7 +55,28 @@ vi.mock("@/lib/store", () => ({
 	}),
 	useGetVirtualKeysQuery: () => ({ data: { virtual_keys: [] }, isLoading: false, isError: false, error: undefined }),
 	useGetUnsafeTeamVirtualKeysQuery: () => state.unsafe,
+	useListAllKeyRequestsQuery: () => ({
+		data: { key_requests: [], total: state.pendingRequestsTotal, limit: 1, offset: 0 },
+		isLoading: false,
+		isError: false,
+	}),
+	useUpdateTeamMutation: () => [state.updateTeam, { isLoading: false }],
+	useDeleteTeamMutation: () => [state.deleteTeam, { isLoading: false }],
+	useGetCustomersQuery: () => ({ data: { customers: [] }, isLoading: false }),
 	getErrorMessage: () => "x",
+}));
+
+vi.mock("@/lib/rbac", () => ({
+	RbacResource: { Governance: "governance" },
+	RbacOperation: { View: "view", Create: "create", Update: "update", Delete: "delete" },
+	useRbac: () => true,
+}));
+
+vi.mock("sonner", () => ({
+	toast: {
+		success: (...args: unknown[]) => state.toastSuccess(...args),
+		error: (...args: unknown[]) => state.toastError(...args),
+	},
 }));
 
 vi.mock("@tanstack/react-router", () => ({
@@ -64,12 +90,16 @@ vi.mock("@tanstack/react-router", () => ({
 		...rest
 	}: {
 		to: string;
-		search?: Record<string, string>;
+		search?: Record<string, string | number | string[] | number[]>;
 		params?: Record<string, string>;
 		children?: ReactNode;
 	}) => {
 		const resolved = to.replace(/\$\w+/g, (k) => params?.[k.slice(1)] ?? k);
-		const query = search ? `?${new URLSearchParams(search).toString()}` : "";
+		const query = search
+			? `?${new URLSearchParams(
+					Object.entries(search).map(([key, value]) => [key, Array.isArray(value) ? value.join(",") : String(value)]),
+				).toString()}`
+			: "";
 		return (
 			<a href={`${resolved}${query}`} {...rest}>
 				{children}
@@ -116,6 +146,9 @@ vi.mock("react-i18next", async (importOriginal) => {
 vi.mock("@/app/workspace/governance/teams/$teamId/views/teamBudgetSection", () => ({
 	default: ({ team }: { team: { id: string } }) => <div data-testid={`team-budget-stub-${team.id}`} />,
 }));
+vi.mock("@/app/workspace/governance/teams/$teamId/views/teamOverviewSection", () => ({
+	default: ({ teamId }: { teamId: string }) => <div data-testid={`team-overview-stub-${teamId}`} />,
+}));
 vi.mock("@/app/workspace/governance/teams/$teamId/views/teamMemberUsageSection", () => ({
 	default: ({ teamId }: { teamId: string }) => <div data-testid={`team-member-usage-stub-${teamId}`} />,
 }));
@@ -134,6 +167,11 @@ describe("TeamDetailView — shared key deep link", () => {
 		state.tabParam = null;
 		state.setTab.mockClear();
 		state.navigate.mockClear();
+		state.pendingRequestsTotal = 0;
+		state.updateTeam.mockReset();
+		state.deleteTeam.mockReset();
+		state.toastSuccess.mockReset();
+		state.toastError.mockReset();
 		window.history.replaceState({}, "", "/workspace/governance/teams/team-1");
 		document.title = "celer-route";
 		state.unsafe = {
@@ -192,7 +230,7 @@ describe("TeamDetailView — shared key deep link", () => {
 		expect(screen.queryByTestId("team-detail-link-members")).toBeNull();
 
 		expect(screen.getByTestId("team-detail-link-key-requests").getAttribute("href")).toBe(
-			"/workspace/governance/key-requests?team_id=team-1",
+			"/workspace/governance/key-requests?team_id=team-1&status=pending",
 		);
 		expect(screen.getAllByRole("tab").map((tab) => tab.getAttribute("data-testid"))).toEqual([
 			"team-detail-tab-overview",
@@ -326,5 +364,43 @@ describe("TeamDetailView — shared key deep link", () => {
 		render(<TeamDetailView />);
 
 		expect(screen.getByTestId("team-shared-keys-unsafe-loading")).toBeTruthy();
+	});
+
+	it("renders the overview section above member usage and labels pending member requests", () => {
+		state.pendingRequestsTotal = 3;
+		render(<TeamDetailView />);
+		expect(screen.getByTestId("team-overview-stub-team-1")).toBeTruthy();
+		expect(screen.getByTestId("team-member-usage-stub-team-1")).toBeTruthy();
+		const requestLink = screen.getByTestId("team-detail-link-key-requests");
+		expect(requestLink.textContent).toBe("teams.pendingKeyRequests:3");
+		expect(requestLink.getAttribute("href")).toBe("/workspace/governance/key-requests?team_id=team-1&status=pending");
+	});
+
+	it("exposes edit and delete actions in the team header menu", async () => {
+		state.updateTeam.mockReturnValue({ unwrap: () => Promise.resolve({}) });
+		state.deleteTeam.mockReturnValue({ unwrap: () => Promise.resolve({}) });
+		render(<TeamDetailView />);
+
+		fireEvent.keyDown(screen.getByTestId("team-detail-more-actions"), { key: "ArrowDown" });
+		fireEvent.click(screen.getByTestId("team-detail-action-edit"));
+		const nameInput = await screen.findByTestId("teams-form-name");
+		fireEvent.change(nameInput, { target: { value: "Renamed Team" } });
+		fireEvent.click(screen.getByTestId("teams-form-submit"));
+		await waitFor(() => {
+			expect(state.updateTeam).toHaveBeenCalledWith({
+				teamId: "team-1",
+				data: { name: "Renamed Team", customer_id: "" },
+			});
+		});
+		expect(state.toastSuccess).toHaveBeenCalledWith("teams.updateSuccess");
+
+		fireEvent.keyDown(screen.getByTestId("team-detail-more-actions"), { key: "ArrowDown" });
+		fireEvent.click(screen.getByTestId("team-detail-action-delete"));
+		fireEvent.click(await screen.findByTestId("teams-delete-confirm"));
+		await waitFor(() => {
+			expect(state.deleteTeam).toHaveBeenCalledWith("team-1");
+		});
+		expect(state.toastSuccess).toHaveBeenCalledWith("teams.deleteSuccess");
+		expect(state.navigate).toHaveBeenCalledWith({ to: "/workspace/governance/teams" });
 	});
 });

@@ -94,10 +94,26 @@ vi.mock("sonner", () => ({
 
 vi.mock("@tanstack/react-router", async () => {
 	return {
-		Link: ({ to, params, children, ...rest }: { to: string; params?: Record<string, string>; children: ReactNode }) => {
+		Link: ({
+			to,
+			params,
+			search,
+			children,
+			...rest
+		}: {
+			to: string;
+			params?: Record<string, string>;
+			search?: Record<string, string | number | string[] | number[]>;
+			children: ReactNode;
+		}) => {
 			const resolved = to.replace(/\$\w+/g, (k) => params?.[k.slice(1)] ?? k);
+			const query = search
+				? `?${new URLSearchParams(
+						Object.entries(search).map(([key, value]) => [key, Array.isArray(value) ? value.join(",") : String(value)]),
+					).toString()}`
+				: "";
 			return (
-				<a href={resolved} {...rest}>
+				<a href={`${resolved}${query}`} {...rest}>
 					{children}
 				</a>
 			);
@@ -167,6 +183,18 @@ describe("TeamMembersView — role assignment", () => {
 		const quota = screen.getByTestId("team-member-quota-u-1");
 		expect(quota.getAttribute("title")).toBe("teams.memberQuota.scopeHintShort");
 		expect(quota.getAttribute("aria-label")).toContain("teams.memberQuota.configureAria");
+	});
+
+	it("points the shared-key banner at the api-keys team create deep link instead of looping back", () => {
+		render(<TeamMembersView />);
+		expect(screen.getByTestId("team-members-shared-keys-banner")).toBeTruthy();
+		const link = screen.getByTestId("team-members-shared-keys-banner-link");
+		const url = new URL(link.getAttribute("href") ?? "", "http://localhost");
+		expect(url.pathname).toBe("/workspace/config/api-keys");
+		expect(url.searchParams.get("create")).toBe("1");
+		expect(url.searchParams.get("owner")).toBe("team");
+		expect(url.searchParams.get("team_id")).toBe("team-1");
+		expect(url.searchParams.get("scope_team_id")).toBe("team-1");
 	});
 
 	it("offers owner in the invite sheet role selector", async () => {

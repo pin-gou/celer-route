@@ -6,9 +6,11 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { parseAsSafeString } from "@/lib/queryParamsParser";
 import { buildAuditLogsExportUrl, getErrorMessage, useGetAuditLogQuery, useListAuditLogsQuery } from "@/lib/store";
 import type { AuditLogEntry, AuditLogListParams } from "@/lib/store/apis/auditLogsApi";
 import { Download, RefreshCw, ShieldCheck } from "lucide-react";
+import { useQueryState } from "nuqs";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -35,6 +37,8 @@ function prettyJSON(raw: string | null | undefined): string {
 
 export default function AuditLogsView() {
 	const { t } = useTranslation("governance-ui");
+	const [teamIdParam, setTeamIdParam] = useQueryState("team_id", parseAsSafeString);
+	const initialTeamID = teamIdParam ?? "";
 	const [draft, setDraft] = useState({
 		action: "",
 		actor_type: "all",
@@ -42,7 +46,7 @@ export default function AuditLogsView() {
 		actor_email: "",
 		target_type: "",
 		target_id: "",
-		team_id: "",
+		team_id: initialTeamID,
 		start_time: "",
 		end_time: "",
 	});
@@ -72,6 +76,7 @@ export default function AuditLogsView() {
 
 	const applyFilters = () => {
 		setApplied({ ...draft });
+		void setTeamIdParam(draft.team_id.trim() || null);
 		setOffset(0);
 	};
 
@@ -89,6 +94,7 @@ export default function AuditLogsView() {
 		};
 		setDraft(empty);
 		setApplied(empty);
+		void setTeamIdParam(null);
 		setOffset(0);
 	};
 

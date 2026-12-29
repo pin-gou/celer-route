@@ -1,15 +1,4 @@
-import {
-	AlertDialog,
-	AlertDialogAction,
-	AlertDialogCancel,
-	AlertDialogContent,
-	AlertDialogDescription,
-	AlertDialogFooter,
-	AlertDialogHeader,
-	AlertDialogTitle,
-} from "@/components/ui/alertDialog";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
@@ -18,119 +7,23 @@ import {
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdownMenu";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Pagination } from "@/components/ui/pagination";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useDebouncedValue } from "@/hooks/useDebounce";
-import {
-	getErrorMessage,
-	useCreateTeamMutation,
-	useDeleteTeamMutation,
-	useGetCustomersQuery,
-	useGetTeamsQuery,
-	useUpdateTeamMutation,
-} from "@/lib/store";
+import { getErrorMessage, useCreateTeamMutation, useDeleteTeamMutation, useGetTeamsQuery, useUpdateTeamMutation } from "@/lib/store";
 import { RbacOperation, RbacResource, useRbac } from "@/lib/rbac";
 import type { Team } from "@/lib/types/governance";
 import { Link } from "@tanstack/react-router";
 import { Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Trash2, Users } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { TeamDeleteConfirmDialog, TeamFormDialog } from "./teamDialogs";
 
 const PAGE_SIZE = 25;
 
 function customerName(team: Team): string {
 	return team.customer?.name ?? team.customer_id ?? "—";
-}
-
-// Shared create/edit form. Customer assignment is optional: the backend
-// treats customer_id "" on update as "clear the customer" (governance.go
-// updateTeam), so the empty Select value maps to omitting it on create
-// and clearing it on edit.
-function TeamFormDialog({
-	open,
-	onOpenChange,
-	team,
-	onSubmit,
-	isSubmitting,
-}: {
-	open: boolean;
-	onOpenChange: (open: boolean) => void;
-	team: Team | null;
-	onSubmit: (data: { name: string; customer_id: string }) => void;
-	isSubmitting: boolean;
-}) {
-	const { t } = useTranslation("governance-ui");
-	const [name, setName] = useState("");
-	const [customerId, setCustomerId] = useState("");
-
-	useEffect(() => {
-		if (open) {
-			setName(team?.name ?? "");
-			setCustomerId(team?.customer_id ?? "");
-		}
-	}, [open, team]);
-
-	const { data: customersData } = useGetCustomersQuery({ limit: 100 }, { skip: !open });
-	const customers = customersData?.customers ?? [];
-
-	const canSubmit = name.trim().length > 0 && !isSubmitting;
-
-	return (
-		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent data-testid="teams-form-dialog">
-				<DialogHeader>
-					<DialogTitle>{team ? t("teams.editTitle") : t("teams.createTitle")}</DialogTitle>
-					<DialogDescription>{team ? t("teams.editDesc") : t("teams.createDesc")}</DialogDescription>
-				</DialogHeader>
-				<div className="space-y-4">
-					<div className="space-y-2">
-						<Label htmlFor="teams-form-name">{t("teams.nameLabel")}</Label>
-						<Input
-							id="teams-form-name"
-							value={name}
-							onChange={(e) => setName(e.target.value)}
-							placeholder={t("teams.namePlaceholder")}
-							data-testid="teams-form-name"
-							autoFocus
-						/>
-					</div>
-					<div className="space-y-2">
-						<Label htmlFor="teams-form-customer">{t("teams.customerLabel")}</Label>
-						<Select value={customerId} onValueChange={setCustomerId}>
-							<SelectTrigger className="w-full" data-testid="teams-form-customer">
-								<SelectValue placeholder={t("teams.noCustomer")} />
-							</SelectTrigger>
-							<SelectContent>
-								<SelectItem value="">{t("teams.noCustomer")}</SelectItem>
-								{customers.map((c) => (
-									<SelectItem key={c.id} value={c.id}>
-										{c.name}
-									</SelectItem>
-								))}
-							</SelectContent>
-						</Select>
-					</div>
-				</div>
-				<DialogFooter>
-					<Button type="button" variant="outline" onClick={() => onOpenChange(false)} data-testid="teams-form-cancel">
-						{t("teams.cancel")}
-					</Button>
-					<Button
-						type="button"
-						disabled={!canSubmit}
-						isLoading={isSubmitting}
-						onClick={() => onSubmit({ name: name.trim(), customer_id: customerId })}
-						data-testid="teams-form-submit"
-					>
-						{t("teams.save")}
-					</Button>
-				</DialogFooter>
-			</DialogContent>
-		</Dialog>
-	);
 }
 
 export default function TeamsTable() {
@@ -161,7 +54,7 @@ export default function TeamsTable() {
 
 	const [createTeam, { isLoading: isCreating }] = useCreateTeamMutation();
 	const [updateTeam, { isLoading: isUpdating }] = useUpdateTeamMutation();
-	const [deleteTeam] = useDeleteTeamMutation();
+	const [deleteTeam, { isLoading: isDeleting }] = useDeleteTeamMutation();
 
 	const teams = data?.teams ?? [];
 	const total = data?.total_count ?? 0;
@@ -345,20 +238,13 @@ export default function TeamsTable() {
 				isSubmitting={isCreating || isUpdating}
 			/>
 
-			<AlertDialog open={!!pendingDelete} onOpenChange={(open) => !open && setPendingDelete(null)}>
-				<AlertDialogContent>
-					<AlertDialogHeader>
-						<AlertDialogTitle>{t("teams.deleteConfirmTitle")}</AlertDialogTitle>
-						<AlertDialogDescription>{t("teams.deleteConfirmDesc", { name: pendingDelete?.name })}</AlertDialogDescription>
-					</AlertDialogHeader>
-					<AlertDialogFooter>
-						<AlertDialogCancel>{t("teams.cancel")}</AlertDialogCancel>
-						<AlertDialogAction onClick={() => pendingDelete && onDelete(pendingDelete)} data-testid="teams-delete-confirm">
-							{t("teams.confirmDelete")}
-						</AlertDialogAction>
-					</AlertDialogFooter>
-				</AlertDialogContent>
-			</AlertDialog>
+			<TeamDeleteConfirmDialog
+				open={!!pendingDelete}
+				onOpenChange={(open) => !open && setPendingDelete(null)}
+				team={pendingDelete}
+				onConfirm={() => pendingDelete && onDelete(pendingDelete)}
+				isSubmitting={isDeleting}
+			/>
 		</div>
 	);
 }
