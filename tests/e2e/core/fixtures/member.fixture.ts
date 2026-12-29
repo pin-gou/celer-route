@@ -10,7 +10,7 @@ import { APIRequestContext, APIResponse, Browser, BrowserContext, Page, expect }
  */
 
 const DEFAULT_ADMIN_USERNAME = "admin";
-const DEFAULT_ADMIN_PASSWORD = "CelerRoute-2026";
+const DEFAULT_ADMIN_PASSWORD = "123456";
 
 export const MEMBER_PASSWORD = "MemberPass123!";
 

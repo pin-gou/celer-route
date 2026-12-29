@@ -89,12 +89,12 @@ rm -f "$DATA_DIR"/config.db* "$DATA_DIR"/config.json
 # 写入启动配置：本地开发默认允许明文存储敏感字段，避免 D9 启动守卫拒绝启动。
 # 生产部署必须配置 encryption_key 并运行 re-encrypt 迁移。
 # 仪表盘密码保护默认启用（auth_config.is_enabled=true）：管理面 API 与 UI 均需
-# 管理员登录后才能访问。默认管理员 admin / CelerRoute-2026，可用环境变量
+# 管理员登录后才能访问。默认管理员 admin / 123456，可用环境变量
 # BIFROST_ADMIN_USERNAME / BIFROST_ADMIN_PASSWORD 覆盖（seed.py 读取同一组变量）。
 # 明文密码由 lib/config.go 的 loadAuthConfig 在实例启动时 bcrypt 哈希后持久化到
 # config.db，config.json 只保留明文引用，不会以明文落库。
 ADMIN_USERNAME="${BIFROST_ADMIN_USERNAME:-admin}"
-ADMIN_PASSWORD="${BIFROST_ADMIN_PASSWORD:-CelerRoute-2026}"
+ADMIN_PASSWORD="${BIFROST_ADMIN_PASSWORD:-123456}"
 cat > "$DATA_DIR/config.json" <<EOF
 {
   "allow_plaintext_storage": true,

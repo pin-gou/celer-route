@@ -2,12 +2,12 @@
 """
 从 fixature 目录读取 fixture JSON，通过 celer-route-api 的 HTTP API 写入数据。
 
-local 环境的 prepare_env 默认启用仪表盘密码保护（admin / CelerRoute-2026），
+local 环境的 prepare_env 默认启用仪表盘密码保护（admin / 123456），
 种子化前先登录管理面建立会话；认证未启用（如 local-pg）时自动跳过登录，
 保持开放模式种子化不变。
 
 用法: seed.py <fixature_dir> <port> [host]
-环境变量: BIFROST_ADMIN_USERNAME / BIFROST_ADMIN_PASSWORD（默认 admin / CelerRoute-2026，
+环境变量: BIFROST_ADMIN_USERNAME / BIFROST_ADMIN_PASSWORD（默认 admin / 123456，
          与 local prepare.sh 写入的 auth_config 保持一致）
 """
 import http.cookiejar
@@ -26,7 +26,7 @@ TIMEOUT = 15  # per-request timeout
 
 # 管理面凭据：与 local prepare.sh 写入 config.json 的 auth_config 保持一致。
 ADMIN_USERNAME = os.environ.get("BIFROST_ADMIN_USERNAME", "admin")
-ADMIN_PASSWORD = os.environ.get("BIFROST_ADMIN_PASSWORD", "CelerRoute-2026")
+ADMIN_PASSWORD = os.environ.get("BIFROST_ADMIN_PASSWORD", "123456")
 
 # 带 cookie jar 的 opener：登录成功后会话 cookie 自动附加到后续请求，
 # 使开启仪表盘密码保护的 prepare_env 也能正常种子化。
