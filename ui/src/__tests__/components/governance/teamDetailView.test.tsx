@@ -2,12 +2,20 @@
 //
 // Phase 4 (S1) — "Create shared key" deep-links into the API keys create sheet
 // with team ownership + team scope prefill query params.
-import { render, screen } from "@testing-library/react";
+//
+// T1 — team detail is now a URL-driven tab landing: `?tab=` is shareable,
+// legacy `#team-*` anchors map to the matching tab + canonicalize to `?tab=`,
+// duplicate member entries collapse to one nav item, and the header keeps its
+// back/copy affordances.
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 
 const state = vi.hoisted(() => ({
 	teamError: undefined as string | undefined,
+	tabParam: null as string | null,
+	setTab: vi.fn(),
+	navigate: vi.fn(),
 	unsafe: {
 		data: { virtual_keys: [], count: 0, total_count: 0, limit: 100, offset: 0 } as
 			| {
@@ -47,6 +55,7 @@ vi.mock("@/lib/store", () => ({
 
 vi.mock("@tanstack/react-router", () => ({
 	useParams: () => ({ teamId: "team-1" }),
+	useNavigate: () => state.navigate,
 	Link: ({
 		to,
 		search,
@@ -69,6 +78,24 @@ vi.mock("@tanstack/react-router", () => ({
 	},
 }));
 
+vi.mock("nuqs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("nuqs")>();
+	const React = await import("react");
+	return {
+		...actual,
+		useQueryState: (key: string) => {
+			if (key !== "tab") return [null, vi.fn()];
+			const [value, setValue] = React.useState<string | null>(state.tabParam);
+			const setTab = (next: string | null, opts?: unknown) => {
+				state.setTab(next, opts);
+				state.tabParam = next;
+				setValue(next);
+			};
+			return [value, setTab];
+		},
+	};
+});
+
 vi.mock("react-i18next", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("react-i18next")>();
 	return {
@@ -86,18 +113,29 @@ vi.mock("react-i18next", async (importOriginal) => {
 	};
 });
 
-vi.mock("@/app/workspace/governance/teams/$teamId/views/teamBudgetSection", () => ({ default: () => null }));
-vi.mock("@/app/workspace/governance/teams/$teamId/views/teamMemberUsageSection", () => ({ default: () => null }));
-vi.mock("@/app/workspace/governance/teams/$teamId/views/teamModelPoliciesSection", () => ({ default: () => null }));
+vi.mock("@/app/workspace/governance/teams/$teamId/views/teamBudgetSection", () => ({
+	default: ({ team }: { team: { id: string } }) => <div data-testid={`team-budget-stub-${team.id}`} />,
+}));
+vi.mock("@/app/workspace/governance/teams/$teamId/views/teamMemberUsageSection", () => ({
+	default: ({ teamId }: { teamId: string }) => <div data-testid={`team-member-usage-stub-${teamId}`} />,
+}));
+vi.mock("@/app/workspace/governance/teams/$teamId/views/teamModelPoliciesSection", () => ({
+	default: ({ teamID }: { teamID: string }) => <div data-testid={`team-model-policies-stub-${teamID}`} />,
+}));
 vi.mock("@/app/workspace/governance/teams/$teamId/views/teamPricingProfileSection", () => ({
 	default: ({ teamId }: { teamId: string }) => <div data-testid={`team-pricing-profile-stub-${teamId}`} />,
 }));
 
-import TeamDetailView from "@/app/workspace/governance/teams/$teamId/views/teamDetailView";
+import TeamDetailView, { TEAM_DETAIL_HASH_TO_TAB, legacyHashToTab } from "@/app/workspace/governance/teams/$teamId/views/teamDetailView";
 
 describe("TeamDetailView — shared key deep link", () => {
 	beforeEach(() => {
 		state.teamError = undefined;
+		state.tabParam = null;
+		state.setTab.mockClear();
+		state.navigate.mockClear();
+		window.history.replaceState({}, "", "/workspace/governance/teams/team-1");
+		document.title = "celer-route";
 		state.unsafe = {
 			data: { virtual_keys: [], count: 0, total_count: 0, limit: 100, offset: 0 },
 			isLoading: false,
@@ -107,6 +145,7 @@ describe("TeamDetailView — shared key deep link", () => {
 	});
 
 	it("links Create shared key to api-keys with team create prefill params", () => {
+		state.tabParam = "shared-keys";
 		render(<TeamDetailView />);
 		const link = screen.getByTestId("team-shared-keys-create");
 		const href = link.getAttribute("href") ?? "";
@@ -119,6 +158,7 @@ describe("TeamDetailView — shared key deep link", () => {
 	});
 
 	it("clarifies that template budgets/rate limits are not copied to member-derived keys", () => {
+		state.tabParam = "shared-keys";
 		render(<TeamDetailView />);
 		expect(screen.getByTestId("team-shared-keys-budget-notice").textContent).toContain("teams.sharedKeys.budgetNotice");
 	});
@@ -126,28 +166,105 @@ describe("TeamDetailView — shared key deep link", () => {
 	it("points the back arrow and error-state back action at the teams list", () => {
 		const { unmount } = render(<TeamDetailView />);
 		expect(screen.getByTestId("team-detail-back").getAttribute("href")).toBe("/workspace/governance/teams");
+		expect(screen.getByTestId("team-detail-back").getAttribute("aria-label")).toBe("teams.back");
+		expect(document.title).toContain("Team One");
 		unmount();
+		expect(document.title).toBe("celer-route");
 
 		state.teamError = "boom";
 		render(<TeamDetailView />);
 		expect(screen.getByTestId("team-detail-back-redirect").getAttribute("href")).toBe("/workspace/governance/teams");
 	});
 
-	it("links to members, member requests prefiltered by this team, and in-page sections", () => {
+	it("replaces the quick-link card with tabs and keeps one members entry", () => {
 		render(<TeamDetailView />);
-		expect(screen.getByTestId("team-detail-link-members").getAttribute("href")).toBe("/workspace/governance/teams/team-1/members");
+
+		expect(screen.getByTestId("team-detail-tab-overview").getAttribute("data-state")).toBe("active");
+		expect(screen.getByTestId("team-member-usage-stub-team-1")).toBeTruthy();
+		expect(screen.queryByTestId("team-detail-quick-links")).toBeNull();
+
+		const membersLinks = screen
+			.getAllByRole("link")
+			.filter((link) => link.getAttribute("href") === "/workspace/governance/teams/team-1/members");
+		expect(membersLinks).toHaveLength(1);
+		expect(membersLinks[0].getAttribute("data-testid")).toBe("team-detail-manage-members");
+		expect(membersLinks[0].textContent).toBe("teams.tabs.members");
+		expect(screen.queryByTestId("team-detail-link-members")).toBeNull();
+
 		expect(screen.getByTestId("team-detail-link-key-requests").getAttribute("href")).toBe(
 			"/workspace/governance/key-requests?team_id=team-1",
 		);
-		expect(screen.getByTestId("team-detail-link-model-policies").getAttribute("href")).toBe("#team-model-policies");
-		expect(screen.getByTestId("team-detail-link-shared-keys").getAttribute("href")).toBe("#team-shared-keys");
-		expect(screen.getByTestId("team-detail-link-member-usage").getAttribute("href")).toBe("#team-member-usage");
-		expect(screen.getByTestId("team-detail-link-pricing-profile").getAttribute("href")).toBe("#team-pricing-profile");
-		// Team detail integrates the pricing-profile section (T4).
+		expect(screen.getAllByRole("tab").map((tab) => tab.getAttribute("data-testid"))).toEqual([
+			"team-detail-tab-overview",
+			"team-detail-tab-model-policies",
+			"team-detail-tab-budget",
+			"team-detail-tab-shared-keys",
+			"team-detail-tab-pricing-profile",
+		]);
+	});
+
+	it("adds a copy control beside the team id", () => {
+		render(<TeamDetailView />);
+		const copyButton = screen.getByTestId("team-detail-copy-id");
+		expect(copyButton.tagName).toBe("BUTTON");
+		expect(copyButton.getAttribute("aria-label")).toBe("teams.copyTeamId");
+	});
+
+	it("writes the active tab to the tab search param and swaps the visible section", () => {
+		render(<TeamDetailView />);
+		expect(screen.getByTestId("team-member-usage-stub-team-1")).toBeTruthy();
+		expect(screen.queryByTestId("team-pricing-profile-stub-team-1")).toBeNull();
+
+		fireEvent.mouseDown(screen.getByTestId("team-detail-tab-pricing-profile"));
+
+		expect(state.setTab).toHaveBeenCalled();
+		expect(state.setTab.mock.calls[0][0]).toBe("pricing-profile");
+		expect(screen.getByTestId("team-detail-tab-pricing-profile").getAttribute("data-state")).toBe("active");
 		expect(screen.getByTestId("team-pricing-profile-stub-team-1")).toBeTruthy();
+		expect(screen.queryByTestId("team-member-usage-stub-team-1")).toBeNull();
+	});
+
+	it("falls back to overview for an unknown tab query value", () => {
+		state.tabParam = "not-a-tab";
+		render(<TeamDetailView />);
+		expect(screen.getByTestId("team-detail-tab-overview").getAttribute("data-state")).toBe("active");
+		expect(screen.getByTestId("team-member-usage-stub-team-1")).toBeTruthy();
+	});
+
+	it("exposes all legacy hash mappings for direct resolution tests", () => {
+		expect(legacyHashToTab("#team-model-policies")).toBe("model-policies");
+		expect(legacyHashToTab("#team-shared-keys")).toBe("shared-keys");
+		expect(legacyHashToTab("#team-member-usage")).toBe("overview");
+		expect(legacyHashToTab("#team-pricing-profile")).toBe("pricing-profile");
+		expect(Object.values(TEAM_DETAIL_HASH_TO_TAB)).toEqual(
+			expect.arrayContaining(["overview", "model-policies", "budget", "shared-keys", "pricing-profile"]),
+		);
+	});
+
+	it.each([
+		["#team-model-policies", "model-policies"],
+		["#team-shared-keys", "shared-keys"],
+		["#team-member-usage", "overview"],
+		["#team-pricing-profile", "pricing-profile"],
+	])("maps legacy hash %s to the %s tab and rewrites it to the tab search param", (hash, tab) => {
+		window.history.replaceState({}, "", `/workspace/governance/teams/team-1${hash}`);
+		const { unmount } = render(<TeamDetailView />);
+
+		expect(screen.getByTestId(`team-detail-tab-${tab}`).getAttribute("data-state")).toBe("active");
+		expect(state.navigate).toHaveBeenCalled();
+		const nav = state.navigate.mock.calls.at(-1)?.[0] as {
+			hash?: string;
+			replace?: boolean;
+			search?: (prev: Record<string, unknown>) => Record<string, unknown>;
+		};
+		expect(nav.hash).toBe("");
+		expect(nav.replace).toBe(true);
+		expect(nav.search?.({ keep: "1" })).toEqual({ keep: "1", tab });
+		unmount();
 	});
 
 	it("shows a read-only risk notice with count and edit deep link when unsafe keys exist", () => {
+		state.tabParam = "shared-keys";
 		state.unsafe = {
 			data: {
 				virtual_keys: [
@@ -185,6 +302,7 @@ describe("TeamDetailView — shared key deep link", () => {
 	});
 
 	it("does not disguise an unsafe-check failure as a clean team", () => {
+		state.tabParam = "shared-keys";
 		state.unsafe = {
 			data: undefined,
 			isLoading: false,
@@ -198,6 +316,7 @@ describe("TeamDetailView — shared key deep link", () => {
 	});
 
 	it("shows a loading placeholder while the unsafe check is in flight", () => {
+		state.tabParam = "shared-keys";
 		state.unsafe = {
 			data: undefined,
 			isLoading: true,

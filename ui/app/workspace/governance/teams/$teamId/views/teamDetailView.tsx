@@ -1,14 +1,65 @@
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import { getErrorMessage, useGetTeamQuery, useGetUnsafeTeamVirtualKeysQuery, useGetVirtualKeysQuery } from "@/lib/store";
-import { Link, useParams } from "@tanstack/react-router";
-import { AlertTriangle, ArrowLeft, ArrowRight, Coins, KeyRound, Loader2, Settings2, UserPlus, Users, Wallet } from "lucide-react";
+import { Link, useNavigate, useParams } from "@tanstack/react-router";
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, Copy, KeyRound, Loader2 } from "lucide-react";
+import { parseAsString, useQueryState } from "nuqs";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import TeamBudgetSection from "./teamBudgetSection";
 import TeamMemberUsageSection from "./teamMemberUsageSection";
 import TeamModelPoliciesSection from "./teamModelPoliciesSection";
 import TeamPricingProfileSection from "./teamPricingProfileSection";
+
+export const TEAM_DETAIL_TABS = ["overview", "model-policies", "budget", "shared-keys", "pricing-profile"] as const;
+export type TeamDetailTab = (typeof TEAM_DETAIL_TABS)[number];
+
+// Legacy in-page anchors used by the old quick-link card. Map them onto the
+// URL-driven tabs so old links keep landing on the relevant section, while the
+// fragment itself is dropped during canonicalization (nested scroll containers
+// otherwise mis-position the native anchor jump).
+export const TEAM_DETAIL_HASH_TO_TAB: Record<string, TeamDetailTab> = {
+	"#team-member-usage": "overview",
+	"#team-model-policies": "model-policies",
+	"#team-budget-section": "budget",
+	"#team-budget": "budget",
+	"#team-shared-keys": "shared-keys",
+	"#team-pricing-profile": "pricing-profile",
+};
+
+export function isTeamDetailTab(value: string | null | undefined): value is TeamDetailTab {
+	return typeof value === "string" && (TEAM_DETAIL_TABS as readonly string[]).includes(value);
+}
+
+export function legacyHashToTab(hash: string): TeamDetailTab | null {
+	if (!hash) return null;
+	return TEAM_DETAIL_HASH_TO_TAB[hash] ?? TEAM_DETAIL_HASH_TO_TAB[`#${hash}`] ?? null;
+}
+
+function readLegacyHashTab(): TeamDetailTab | null {
+	if (typeof window === "undefined") return null;
+	return legacyHashToTab(window.location.hash);
+}
+
+// Reset the nested workspace scroll containers (not just `window`) so a tab
+// switch always starts at the top of the newly selected section.
+function resetAncestorScroll(root: HTMLElement | null) {
+	if (typeof window === "undefined") return;
+	let node: HTMLElement | null = root?.parentElement ?? null;
+	while (node) {
+		const style = window.getComputedStyle(node);
+		if (/(auto|scroll)/.test(style.overflowY)) {
+			node.scrollTop = 0;
+		}
+		node = node.parentElement;
+	}
+	if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
+	document.documentElement.scrollTop = 0;
+	document.body.scrollTop = 0;
+}
 
 // A team-owned virtual key (TeamID set, no UserID) is how administrators
 // express a "team package": its provider configs carry the provider keys the
@@ -122,16 +173,69 @@ function TeamSharedKeysSection({ teamId }: { teamId: string }) {
 }
 
 // TeamDetailView — the /workspace/governance/teams/$teamId landing.
-// Used to also host the members + invitations + InviteSheet; those
-// moved to the dedicated /members subroute so the model-policies
-// editor (US21) and the member-management surface can evolve
-// independently. A "Manage members" link keeps the deep-link obvious.
+// Used to stack five equal-weight cards under a mixed-semantics quick-link
+// card. It is now a URL-driven tab landing (`?tab=`), with the members
+// roster staying on its dedicated /members subroute and linked as one of the
+// navigation items. Legacy `#team-*` anchors resolve to their matching tab.
 export default function TeamDetailView() {
 	const { teamId } = useParams({ from: "/workspace/governance/teams/$teamId" });
 	const { t } = useTranslation("governance-ui");
+	const navigate = useNavigate();
 
 	const { data: teamResp, isLoading: teamLoading, error: teamError } = useGetTeamQuery(teamId);
 	const team = teamResp?.team;
+
+	const [tabParam, setTabParam] = useQueryState("tab", parseAsString);
+	const [legacyHashTab, setLegacyHashTab] = useState<TeamDetailTab | null>(() => readLegacyHashTab());
+	const { copy, copied } = useCopyToClipboard({ successMessage: t("teams.teamIdCopied") });
+	const rootRef = useRef<HTMLDivElement>(null);
+
+	const explicitTab = isTeamDetailTab(tabParam) ? tabParam : null;
+	const activeTab: TeamDetailTab = explicitTab ?? legacyHashTab ?? "overview";
+
+	useEffect(() => {
+		if (!team || typeof document === "undefined") return;
+		const previousTitle = document.title;
+		document.title = t("teams.detailTitle", { name: team.name });
+		return () => {
+			document.title = previousTitle;
+		};
+	}, [team, t]);
+
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		const applyLegacyHash = () => {
+			const mapped = legacyHashToTab(window.location.hash);
+			if (!mapped) return;
+			setLegacyHashTab(mapped);
+			// Canonicalize to `?tab=` and clear the fragment so refreshing or
+			// sharing lands on the same tab without native anchor mis-scroll.
+			navigate({
+				to: "/workspace/governance/teams/$teamId",
+				params: { teamId },
+				search: (prev) => ({ ...prev, tab: mapped }),
+				hash: "",
+				replace: true,
+			});
+		};
+		applyLegacyHash();
+		window.addEventListener("hashchange", applyLegacyHash);
+		return () => window.removeEventListener("hashchange", applyLegacyHash);
+	}, [navigate, teamId]);
+
+	const scrollToTop = () => {
+		resetAncestorScroll(rootRef.current);
+		if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+			window.requestAnimationFrame(() => resetAncestorScroll(rootRef.current));
+		}
+	};
+
+	const handleTabChange = (value: string) => {
+		if (!isTeamDetailTab(value)) return;
+		setLegacyHashTab(null);
+		void setTabParam(value);
+		scrollToTop();
+	};
 
 	if (teamLoading) {
 		return (
@@ -161,83 +265,106 @@ export default function TeamDetailView() {
 		);
 	}
 
+	const membersTabClass = buttonVariants({
+		variant: "ghost",
+		size: "sm",
+		className:
+			"text-foreground dark:text-muted-foreground h-7 flex-1 rounded-sm px-2 py-1 text-sm font-medium whitespace-nowrap focus-visible:ring-[3px]",
+	});
+
 	return (
-		<div className="flex h-full flex-col gap-4 p-6" data-testid={`team-detail-${teamId}`}>
-			<header className="flex flex-wrap items-end justify-between gap-3">
+		<div ref={rootRef} className="flex h-full flex-col gap-4 p-6" data-testid={`team-detail-${teamId}`}>
+			<header className="flex flex-wrap items-start justify-between gap-3">
 				<div className="flex items-center gap-3">
 					<Button asChild variant="ghost" size="icon">
-						<Link to="/workspace/governance/teams" data-testid="team-detail-back">
+						<Link to="/workspace/governance/teams" data-testid="team-detail-back" aria-label={t("teams.back")} title={t("teams.back")}>
 							<ArrowLeft className="h-4 w-4" />
 						</Link>
 					</Button>
 					<div>
 						<h1 className="text-foreground text-2xl font-semibold">{team.name}</h1>
-						<p className="text-muted-foreground mt-1 font-mono text-xs">{team.id}</p>
+						<div className="mt-1 flex flex-wrap items-center gap-1">
+							<span className="text-muted-foreground font-mono text-xs">{team.id}</span>
+							<button
+								type="button"
+								onClick={() => void copy(team.id)}
+								aria-label={t("teams.copyTeamId")}
+								title={t("teams.copyTeamId")}
+								data-testid="team-detail-copy-id"
+								className="text-muted-foreground hover:text-foreground hover:bg-muted inline-flex size-6 cursor-pointer items-center justify-center rounded transition-colors"
+							>
+								{copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+							</button>
+						</div>
 					</div>
 				</div>
-				<div className="flex items-center gap-2">
+				<div className="flex flex-wrap items-center gap-2">
 					{team.customer && <Badge variant="outline">{t("teams.customer", { name: team.customer.name })}</Badge>}
-					<Button asChild variant="outline" data-testid="team-detail-manage-members">
-						<Link to="/workspace/governance/teams/$teamId/members" params={{ teamId }}>
-							<Users className="mr-1 h-4 w-4" /> {t("teams.manageMembers")}
-							<UserPlus className="ml-1 h-3 w-3 opacity-60" />
-						</Link>
-					</Button>
-				</div>
-			</header>
-
-			<Card className="py-3" data-testid="team-detail-quick-links">
-				<CardContent className="flex flex-wrap items-center gap-2 pt-0">
-					<Button asChild variant="outline" size="sm">
-						<Link to="/workspace/governance/teams/$teamId/members" params={{ teamId }} data-testid="team-detail-link-members">
-							<Users className="mr-1 h-3.5 w-3.5" /> {t("teams.linkMembers")}
-						</Link>
-					</Button>
 					<Button asChild variant="outline" size="sm">
 						<Link to="/workspace/governance/key-requests" search={{ team_id: teamId }} data-testid="team-detail-link-key-requests">
 							{t("teams.viewKeyRequests")}
 						</Link>
 					</Button>
-					<Button asChild variant="outline" size="sm">
-						<a href="#team-model-policies" data-testid="team-detail-link-model-policies">
-							<Settings2 className="mr-1 h-3.5 w-3.5" /> {t("teams.linkModelPolicies")}
-						</a>
-					</Button>
-					<Button asChild variant="outline" size="sm">
-						<a href="#team-shared-keys" data-testid="team-detail-link-shared-keys">
-							<KeyRound className="mr-1 h-3.5 w-3.5" /> {t("teams.linkSharedKeys")}
-						</a>
-					</Button>
-					<Button asChild variant="outline" size="sm">
-						<a href="#team-member-usage" data-testid="team-detail-link-member-usage">
-							<Wallet className="mr-1 h-3.5 w-3.5" /> {t("teams.linkMemberUsage")}
-						</a>
-					</Button>
-					<Button asChild variant="outline" size="sm">
-						<a href="#team-pricing-profile" data-testid="team-detail-link-pricing-profile">
-							<Coins className="mr-1 h-3.5 w-3.5" /> {t("teams.linkPricingProfile")}
-						</a>
-					</Button>
-				</CardContent>
-			</Card>
+				</div>
+			</header>
 
-			<TeamBudgetSection team={team} />
+			<Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-4" data-testid="team-detail-tabs">
+				<TabsList className="h-auto w-full flex-wrap justify-start">
+					<TabsTrigger value="overview" data-testid="team-detail-tab-overview">
+						{t("teams.tabs.overview")}
+					</TabsTrigger>
+					<Link
+						to="/workspace/governance/teams/$teamId/members"
+						params={{ teamId }}
+						data-testid="team-detail-manage-members"
+						className={membersTabClass}
+					>
+						{t("teams.tabs.members")}
+					</Link>
+					<TabsTrigger value="model-policies" data-testid="team-detail-tab-model-policies">
+						{t("teams.tabs.modelPolicies")}
+					</TabsTrigger>
+					<TabsTrigger value="budget" data-testid="team-detail-tab-budget">
+						{t("teams.tabs.budget")}
+					</TabsTrigger>
+					<TabsTrigger value="shared-keys" data-testid="team-detail-tab-shared-keys">
+						{t("teams.tabs.sharedKeys")}
+					</TabsTrigger>
+					<TabsTrigger value="pricing-profile" data-testid="team-detail-tab-pricing-profile">
+						{t("teams.tabs.pricingProfile")}
+					</TabsTrigger>
+				</TabsList>
 
-			<div id="team-member-usage" className="scroll-mt-4">
-				<TeamMemberUsageSection teamId={teamId} />
-			</div>
+				<TabsContent value="overview" className="mt-4" data-testid="team-detail-tab-content-overview">
+					<div id="team-member-usage" className="scroll-mt-4">
+						<TeamMemberUsageSection teamId={teamId} />
+					</div>
+				</TabsContent>
 
-			<div id="team-pricing-profile" className="scroll-mt-4">
-				<TeamPricingProfileSection teamId={teamId} />
-			</div>
+				<TabsContent value="model-policies" className="mt-4" data-testid="team-detail-tab-content-model-policies">
+					<div id="team-model-policies" className="scroll-mt-4">
+						<TeamModelPoliciesSection teamID={teamId} />
+					</div>
+				</TabsContent>
 
-			<div id="team-shared-keys" className="scroll-mt-4">
-				<TeamSharedKeysSection teamId={teamId} />
-			</div>
+				<TabsContent value="budget" className="mt-4" data-testid="team-detail-tab-content-budget">
+					<div id="team-budget-section" className="scroll-mt-4">
+						<TeamBudgetSection team={team} />
+					</div>
+				</TabsContent>
 
-			<div id="team-model-policies" className="scroll-mt-4">
-				<TeamModelPoliciesSection teamID={teamId} />
-			</div>
+				<TabsContent value="shared-keys" className="mt-4" data-testid="team-detail-tab-content-shared-keys">
+					<div id="team-shared-keys" className="scroll-mt-4">
+						<TeamSharedKeysSection teamId={teamId} />
+					</div>
+				</TabsContent>
+
+				<TabsContent value="pricing-profile" className="mt-4" data-testid="team-detail-tab-content-pricing-profile">
+					<div id="team-pricing-profile" className="scroll-mt-4">
+						<TeamPricingProfileSection teamId={teamId} />
+					</div>
+				</TabsContent>
+			</Tabs>
 		</div>
 	);
 }

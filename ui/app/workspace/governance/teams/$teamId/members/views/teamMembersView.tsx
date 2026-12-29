@@ -193,7 +193,13 @@ export default function TeamMembersView() {
 			<header className="flex flex-wrap items-end justify-between gap-3">
 				<div className="flex items-center gap-3">
 					<Button asChild variant="ghost" size="icon">
-						<Link to="/workspace/governance/teams/$teamId" params={{ teamId }} data-testid="team-members-back">
+						<Link
+							to="/workspace/governance/teams/$teamId"
+							params={{ teamId }}
+							data-testid="team-members-back"
+							aria-label={t("teams.back")}
+							title={t("teams.back")}
+						>
 							<ArrowLeft className="h-4 w-4" />
 						</Link>
 					</Button>
@@ -222,7 +228,7 @@ export default function TeamMembersView() {
 						</div>
 					</div>
 					<Button asChild variant="outline" size="sm" data-testid="team-members-shared-keys-banner-link">
-						<Link to="/workspace/governance/teams/$teamId" params={{ teamId }}>
+						<Link to="/workspace/governance/teams/$teamId" params={{ teamId }} search={{ tab: "shared-keys" }}>
 							{t("teams.sharedKeys.bannerAction")}
 						</Link>
 					</Button>

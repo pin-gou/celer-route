@@ -44,7 +44,7 @@ test.describe("Governance UX extensions — sub-route mount smoke", () => {
 		// route + section mount under the SPA — it does not assume
 		// any auth gate.
 		const TEAM_ID = "8eda952f-1dd0-4b78-b473-57ea044be6f2";
-		const response = await page.goto(`/workspace/governance/teams/${TEAM_ID}`);
+		const response = await page.goto(`/workspace/governance/teams/${TEAM_ID}?tab=model-policies`);
 		expect(response).not.toBeNull();
 		await expect(page.getByTestId(`team-detail-${TEAM_ID}`)).toBeVisible({ timeout: 10_000 });
 		await expect(page.getByTestId("team-model-policies")).toBeVisible();

@@ -103,7 +103,7 @@ test.describe('Unsafe team keys remediation', () => {
       await expect(page.getByTestId('vk-detail-allow-all-keys-unsafe')).toContainText(/Unsafe|不安全/i)
 
       // 3) Team detail shared-keys section shows the read-only risk notice.
-      await page.goto(`/workspace/governance/teams/${encodeURIComponent(team.id)}`)
+      await page.goto(`/workspace/governance/teams/${encodeURIComponent(team.id)}?tab=shared-keys`)
       await expect(page.getByTestId('team-shared-keys')).toBeVisible({ timeout: 15000 })
       await expect(page.getByTestId('team-shared-keys-unsafe-notice')).toBeVisible()
       await expect(page.getByTestId(`team-shared-keys-unsafe-link-${vkId}`)).toBeVisible()

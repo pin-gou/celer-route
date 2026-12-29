@@ -980,6 +980,14 @@
 			"confirmDelete": "删除策略"
 		},
 		"manageMembers": "管理成员",
+		"tabs": {
+			"overview": "概览",
+			"members": "成员",
+			"modelPolicies": "模型策略",
+			"budget": "预算与限流",
+			"sharedKeys": "共享密钥",
+			"pricingProfile": "定价档"
+		},
 		"memberQuota": {
 			"configure": "配置额度",
 			"configureAria": "为 {{name}} 配置额度（适用于其所有团队）",
@@ -1068,6 +1076,9 @@
 			"unsafeError": "无法检查共享密钥的不安全配置。",
 			"unsafeFix": "编辑密钥"
 		},
+		"detailTitle": "{{name}} · 团队详情",
+		"copyTeamId": "复制团队 ID",
+		"teamIdCopied": "团队 ID 已复制",
 		"title": "团队",
 		"subtitle": "管理团队、成员与团队级模型策略。",
 		"totalCount": "共 {{count}} 个团队",

@@ -980,6 +980,14 @@
 			"confirmDelete": "Delete policy"
 		},
 		"manageMembers": "Manage members",
+		"tabs": {
+			"overview": "Overview",
+			"members": "Members",
+			"modelPolicies": "Model policies",
+			"budget": "Budget & rate limits",
+			"sharedKeys": "Shared keys",
+			"pricingProfile": "Pricing profile"
+		},
 		"memberQuota": {
 			"configure": "Configure quota",
 			"configureAria": "Configure quota for {{name}} (applies across all teams)",
@@ -1068,6 +1076,9 @@
 			"unsafeError": "Could not check shared keys for unsafe configurations.",
 			"unsafeFix": "Edit key"
 		},
+		"detailTitle": "{{name}} · Team details",
+		"copyTeamId": "Copy team ID",
+		"teamIdCopied": "Team ID copied",
 		"title": "Teams",
 		"subtitle": "Manage teams, members, and team-wide model policies.",
 		"totalCount": "{{count}} teams",

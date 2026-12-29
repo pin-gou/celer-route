@@ -864,7 +864,7 @@ test.describe("Reports — team pricing profile", () => {
 			const teamResponse = page.waitForResponse(
 				(r) => apiPath(r.url()) === `/api/governance/teams/${team.id}` && r.request().method() === "GET",
 			);
-			await page.goto(`/workspace/governance/teams/${team.id}`);
+			await page.goto(`/workspace/governance/teams/${team.id}?tab=pricing-profile`);
 			expect((await teamResponse).status()).toBe(200);
 			await expect(page.getByTestId(`team-detail-${team.id}`)).toBeVisible();
 
