@@ -96,7 +96,8 @@ sidebar_position: 6
 ## 明确边界
 
 - 这是**只读**视图：团队 owner/admin 不能修改标准价簿、团队定价档、团队预算或对账批次；
-  这些仍由平台管理员在管理端维护。
+  这些仍由平台管理员在管理端维护（团队定价档与团队预算在管理端 [团队详情页](./team-detail) 的
+  `?tab=pricing-profile` / `?tab=budget` 页签配置，标准价簿在管理端报表的标准价页面维护）。
 - 不改 admin `/api/reports/*` 既有字段语义与权限；不修改 `core/` 或 provider wire 行为。
 - 不包含外部供应商 usage API 自动拉取/定时对账（后续 P4c）、对账 apply、退款/信用额度、多币种/FX，
   也不迁移标准价簿 actor/reason 审计字段（留后续/P5）。

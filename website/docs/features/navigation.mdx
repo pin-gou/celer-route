@@ -107,6 +107,9 @@ celer-route 的管理端（`/workspace/*`）与成员门户（`/member/*`）各�
   跳转别名会先规范化为规范路由；`/workspace/home` 与未知路径不渲染面包屑。
 - **详情页上下文**：provider、日志、告警规则/事件、团队/团队成员、成员详情、对账批次、路由规则树、RTK 管理标签、MCP OAuth 回调/会话授权、
   首用引导与页内文档都有静态上下文面包屑；动态参数不请求详情接口，只显示本地化静态标签（如「提供商详情」「团队工作台」「团队成员」）。
+- **团队详情页签**：管理端团队详情 `/workspace/governance/teams/{team_id}` 内部使用 `?tab=overview|model-policies|budget|shared-keys|pricing-profile`
+  URL 页签（旧 `#team-*` 锚点会规范化为对应 `?tab=` 并清除 fragment）；成员管理保留为 `/members` 子路由，是页签条中的单一入口，
+  详情页与成员页均按 allowlist `detail` 处理，不注册为独立导航项。详见 [管理端团队详情页](./team-detail)。
 - **成员门户面包屑**：成员页面渲染 `首页（可返回 /member/home）› 分组 › 页面`；`/member/home` 与未知路径隐藏；
   `/member/teams/{team_id}` 显示 `首页 › 我的团队（可返回 /member/teams）› 团队工作台`。
 - 两侧面包屑均为唯一的 `<nav aria-label="Breadcrumb">` 地标，中间层可键盘聚焦、父链接为干净路径（不带 query/hash），

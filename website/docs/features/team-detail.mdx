@@ -1,0 +1,119 @@
+---
+title: "管理端团队详情页"
+description: "管理端团队详情页的 URL 页签、概览就绪清单、模型策略编辑、共享密钥、预算/定价档、成员用量与成员管理入口"
+sidebar_position: 5
+---
+
+# 管理端团队详情页
+
+管理端团队详情页 `/workspace/governance/teams/{team_id}` 是平台管理员运营单个团队的主入口。
+页面以 URL 页签组织信息架构：每个分区都有可分享的 `?tab=` 地址，刷新、分享和浏览器前进后退都会落在同一页签；
+旧版 `#team-*` 页内锚点仍兼容，进入后会落到对应页签并规范化为 `?tab=`（同时清除 fragment，避免嵌套滚动容器定位错位）。
+
+> 成员门户内的团队 owner/admin 工作台（`/member/teams/{team_id}`）是另一套只读/自助视图，
+> 见 [团队 owner 工作台](./team-workspace)；成员门户的团队只读账单见 [团队只读账单与周期对账单](./team-billing)。
+
+## 页签与信息架构
+
+| 页签（`?tab=`） | 内容 |
+| --- | --- |
+| `overview`（默认） | 共享密钥缺失阻塞横幅、团队就绪清单、指标卡、跨页入口卡，以及「成员用量」区块 |
+| `model-policies` | 按提供商的团队模型策略表与新增策略表单 |
+| `budget` | 团队预算（按网关 actual 成本扣减）与 token/request 限流配置 |
+| `shared-keys` | 团队共享密钥列表/空态、不安全存量密钥只读风险提示 |
+| `pricing-profile` | 团队定价档（`standard` / `actual` + `margin_multiplier ≥ 1`） |
+| 成员管理（独立子路由） | `/workspace/governance/teams/{team_id}/members`，页签条中的单一入口 |
+
+- 头部提供返回团队列表、团队名、团队 ID 与复制按钮、客户徽标、按团队预筛的成员申请入口（`?team_id={team_id}&status=pending`）、
+  以及「更多」菜单（编辑团队信息 / 删除团队）。浏览器标题会体现当前团队名。
+- 旧 `#team-model-policies`、`#team-shared-keys`、`#team-member-usage`、`#team-pricing-profile`、
+  `#team-budget-section`、`#team-budget` 均映射到对应页签。
+- 旧的混合快捷入口卡片已移除，不再产生重复的成员管理入口；成员管理统一从页签条进入。
+
+## 概览与团队就绪清单
+
+`overview` 页签用于快速判断「这个团队是否已可安全交付给成员」：
+
+- **共享密钥阻塞横幅**：团队尚无团队归属共享密钥时，首屏提示成员无法自助创建密钥，并提供
+  「创建共享密钥」直达 `/workspace/config/api-keys?create=1&owner=team&team_id={team_id}&scope_team_id={team_id}`，
+  以及切到共享密钥页签的入口。
+- **就绪清单**：包含共享密钥、邀请成员、模型策略、预算/限流四项必选，以及可选的定价档；
+  已完成项折叠展示，未完成项给出原因与下一步按钮（跳转成员页、模型策略页签、预算页签或共享密钥页签）。
+  每项查询失败时按卡片降级并保留可重试/跳转入口。
+- **指标卡**：成员数（active/invited）、待处理邀请、待处理成员申请、本月用量（请求/词元/网关 actual 成本）、
+  预算水位、共享密钥状态与模型策略数量；各卡片均可点击跳转到带团队过滤参数的对应页面。
+- **跨页入口**：成员管理、成员申请（`key-requests?team_id&status=pending`）、团队日志（`logs?team_ids`）、
+  审计（`audit?team_id`）、团队告警事件（`alerting/events?scope_type=team&scope_id`）、预算预测
+  （`reports/budget-forecast?team_id`）与成本报表。
+
+## 模型策略编辑
+
+`model-policies` 页签用于维护 `team_model_policies`（团队级模型上限，与虚拟密钥自身允许模型取交集）：
+
+- 允许/禁用模型使用 chip 输入：支持逗号、回车、批量粘贴、退格删除与单个 chip 移除；`*` 表示全部模型，
+  添加 `*` 会替换更窄的条目，添加具体模型会替换 `*`。
+- 新增策略时可选择已有提供商或填写自定义/未列出的提供商，并在一次提交中填好初始「允许模型」与「禁用模型」；
+  已配置提供商时会提供来自模型目录的联想建议。
+- 已配置行内联编辑：修改后显示未保存标记，可保存或取消恢复；保存失败保留草稿并在行内展示错误；
+  删除策略需要确认（删除会放宽团队模型限制）。
+- 允许模型为空表示拒绝该提供商的全部模型（D6 语义）：如果只填了禁用模型而允许模型为空，
+  提交时会自动补 `*` 并给出本地化警告提示，避免误封整个提供商。
+- 存在未保存的模型策略草稿时，切换到其他页签或点击成员管理会弹出确认对话框，可选择留下继续编辑或放弃更改。
+
+## 共享密钥
+
+`shared-keys` 页签展示团队归属（`team_id` 且 `user_id` 为空）的虚拟密钥：
+
+- 空态与已有列表都提供「新建共享密钥」，直达 `/workspace/config/api-keys?create=1&owner=team&team_id={team_id}&scope_team_id={team_id}`。
+- 已有共享密钥可逐键跳转到 `api-keys?selected_vk={vk_id}` 配置提供商密钥。
+- 页面明确说明共享密钥或其 provider 配置上的预算/限流不会复制给成员派生密钥，团队级预算/限流在团队层生效。
+- 若该团队存在 `allow_all_keys=true` 的存量不安全密钥，会显示只读风险提示并逐键提供
+  `api-keys?selected_vk={vk_id}&edit=1` 编辑深链；不提供批量自动修复。
+  详见 [存量不安全团队密钥](./unsafe-team-keys)。
+
+## 预算与定价档
+
+- **预算/限流（`budget` 页签）**：展示团队预算水位与 token/request 限流；空态提供直接编辑按钮打开 Sheet，
+  可配置多条预算行、限流窗口与日历对齐开关；已有预算行提供只读的团队告警事件与预算预测入口。
+  文案明确说明治理热路径按**网关 actual 成本**扣减预算。
+- **定价档（`pricing-profile` 页签）**：展示默认标准价或已配置的 `standard`/`actual` 模式与 margin 徽标；
+  编辑 Sheet 可设置模式与 `margin_multiplier ≥ 1`，支持内联校验、保存、重置为默认与错误重试。
+  标准账单口径见 [团队只读账单与周期对账单](./team-billing)。
+
+## 成员用量
+
+`overview` 页签下方的成员用量区块按当前 UTC 自然月展示每位成员的请求数、词元、网关 actual 成本与占比：
+
+- 默认隐藏零用量成员，提供「显示/隐藏 N 位零用量成员」切换并保留 `aria-expanded` 状态；前成员单独分组展示历史用量。
+- 提供成本口径折叠说明与「查看完整团队用量」链接，直达 `/workspace/logs?team_ids={team_id}`；
+  无用量时提供同样的日志入口空态。
+- 查询失败时展示统一错误态并可重试。
+
+## 成员管理页
+
+成员管理位于独立子路由 `/workspace/governance/teams/{team_id}/members`（不占用 URL 页签 `?tab=`）：
+
+- 成员名单（角色/状态/用户状态/加入时间）、角色变更与移除确认、成员额度 Sheet、邀请列表（状态筛选）、
+  邀请 Sheet（支持搜索已有用户）与邀请链接展示。
+- 团队尚无共享密钥时，页面顶部展示共享密钥横幅，按钮直达 `/workspace/config/api-keys?create=1&owner=team&team_id={team_id}&scope_team_id={team_id}`，
+  不再往返团队详情页。
+- 返回按钮回到团队详情页；页面与详情页共用统一的容器宽度、语义标题、加载/错误/空态和窄屏滚动提示。
+
+## 状态、无障碍与移动端
+
+- 详情页与成员页统一使用 `mx-auto max-w-6xl p-6 md:p-8` 容器、语义标题、主/副 CTA 层级和术语（LLM token 译为「词元」，
+  认证 token 译为「令牌」）。
+- 加载态提供页面骨架与 `aria-busy`，错误态提供重试与返回，空态提供下一步动作；列表/表格提供屏幕阅读器 `caption`。
+- 图标按钮带本地化 `aria-label`/`title`，表单控件有标签与 `aria-describedby`/`aria-invalid` 关联，Sheet 在移动端全宽。
+- 窄屏下头部与页签自动换行，表格在独立滚动容器内横向滚动并显示提示，页面本身不产生横向溢出。
+
+## 维护约定
+
+- 页签 id、旧 hash 映射与面包屑/导航 allowlist 由 `teamDetailView.tsx`、`navInvariants.test.ts` 与
+  `workspaceBreadcrumb.test.tsx` 固定；新增页签或修改旧锚点需同步更新测试与本文档。
+- 关键 `data-testid`（`team-detail-*`、`team-overview-*`、`team-readiness-*`、`team-policy-*`、`team-budget-*`、
+  `team-shared-keys-*`、`team-pricing-profile-*`、`team-member-usage-*`、`team-members-*`）被 Vitest 与 Playwright 引用，
+  改名需同步测试。
+- 回归用例：`ui/src/__tests__/components/governance/`、`ui/src/__tests__/components/navigation/`，
+  以及 `tests/e2e/features/governance/team-detail.spec.ts`（配套 `governance-extensions.spec.ts`、
+  `reports.spec.ts` 与 `unsafe-team-keys.spec.ts`）。

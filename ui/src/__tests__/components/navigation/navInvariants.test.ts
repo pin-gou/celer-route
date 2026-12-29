@@ -27,6 +27,7 @@ import enCommon from "@/locales/en/common.json";
 import enGovernance from "@/locales/en/governance-ui.json";
 import zhCommon from "@/locales/zh-CN/common.json";
 import zhGovernance from "@/locales/zh-CN/governance-ui.json";
+import { WORKSPACE_DETAIL_BREADCRUMB_PATTERNS, resolveWorkspaceBreadcrumbs } from "@/lib/navigation/breadcrumb";
 import { findRecentNavTarget } from "@/lib/navigation/localNavPrefs";
 import { MEMBER_NAV_SECTIONS, resolveMemberBreadcrumbs, resolveMemberNavSections } from "@/lib/navigation/memberNav";
 import {
@@ -243,6 +244,30 @@ describe("Workspace route inventory completeness (N5)", () => {
 		// the only intentional overlap between nav entries and the allowlist.
 		const overlap = registeredNavUrls.filter((url) => allowlisted.has(url));
 		expect(overlap).toEqual(["/workspace/config"]);
+	});
+
+	it("keeps the team detail page and its members subroute as detail-only allowlisted routes with breadcrumb context", () => {
+		const allowlist = new Map(NAV_ROUTE_ALLOWLIST.map((entry) => [entry.pattern, entry]));
+		for (const pattern of ["/workspace/governance/teams/$teamId", "/workspace/governance/teams/$teamId/members"]) {
+			expect(allowlist.get(pattern)).toMatchObject({ category: "detail" });
+			expect(allowlist.get(pattern)?.reason.trim().length).toBeGreaterThan(0);
+			expect(WORKSPACE_DETAIL_BREADCRUMB_PATTERNS as readonly string[]).toContain(pattern);
+		}
+		// Only the teams list is a registered nav entry — the detail page and its
+		// members subroute are contextual destinations (tab state lives in ?tab=).
+		expect(registeredNavUrls).toContain("/workspace/governance/teams");
+		expect(registeredNavUrls).not.toContain("/workspace/governance/teams/$teamId");
+		expect(registeredNavUrls).not.toContain("/workspace/governance/teams/$teamId/members");
+
+		const detail = resolveWorkspaceBreadcrumbs("/workspace/governance/teams/team-1");
+		expect(detail?.map((crumb) => crumb.titleKey)).toEqual(["nav.sections.organization", "nav.teams", "nav.breadcrumbs.teamDetail"]);
+		const members = resolveWorkspaceBreadcrumbs("/workspace/governance/teams/team-1/members");
+		expect(members?.map((crumb) => crumb.titleKey)).toEqual([
+			"nav.sections.organization",
+			"nav.teams",
+			"nav.breadcrumbs.teamDetail",
+			"nav.breadcrumbs.teamMembers",
+		]);
 	});
 
 	it("keeps allowlist entries deduplicated, reasoned, and pointing at real canonical routes", () => {

@@ -178,7 +178,11 @@ vi.mock("@/app/workspace/governance/teams/$teamId/views/teamPricingProfileSectio
 	default: ({ teamId }: { teamId: string }) => <div data-testid={`team-pricing-profile-stub-${teamId}`} />,
 }));
 
-import TeamDetailView, { TEAM_DETAIL_HASH_TO_TAB, legacyHashToTab } from "@/app/workspace/governance/teams/$teamId/views/teamDetailView";
+import TeamDetailView, {
+	TEAM_DETAIL_HASH_TO_TAB,
+	TEAM_DETAIL_TABS,
+	legacyHashToTab,
+} from "@/app/workspace/governance/teams/$teamId/views/teamDetailView";
 
 describe("TeamDetailView — shared key deep link", () => {
 	beforeEach(() => {
@@ -411,11 +415,21 @@ describe("TeamDetailView — shared key deep link", () => {
 		expect(screen.getByTestId("team-member-usage-stub-team-1")).toBeTruthy();
 	});
 
+	it.each(TEAM_DETAIL_TABS)("selects the %s tab directly from the ?tab= deep link", (tab) => {
+		state.tabParam = tab;
+		render(<TeamDetailView />);
+		expect(screen.getByTestId(`team-detail-tab-${tab}`).getAttribute("data-state")).toBe("active");
+		expect(screen.getByTestId(`team-detail-tab-content-${tab}`)).toBeTruthy();
+	});
+
 	it("exposes all legacy hash mappings for direct resolution tests", () => {
+		expect(TEAM_DETAIL_TABS).toEqual(["overview", "model-policies", "budget", "shared-keys", "pricing-profile"]);
 		expect(legacyHashToTab("#team-model-policies")).toBe("model-policies");
 		expect(legacyHashToTab("#team-shared-keys")).toBe("shared-keys");
 		expect(legacyHashToTab("#team-member-usage")).toBe("overview");
 		expect(legacyHashToTab("#team-pricing-profile")).toBe("pricing-profile");
+		expect(legacyHashToTab("#team-budget-section")).toBe("budget");
+		expect(legacyHashToTab("#team-budget")).toBe("budget");
 		expect(Object.values(TEAM_DETAIL_HASH_TO_TAB)).toEqual(
 			expect.arrayContaining(["overview", "model-policies", "budget", "shared-keys", "pricing-profile"]),
 		);
@@ -425,6 +439,8 @@ describe("TeamDetailView — shared key deep link", () => {
 		["#team-model-policies", "model-policies"],
 		["#team-shared-keys", "shared-keys"],
 		["#team-member-usage", "overview"],
+		["#team-budget-section", "budget"],
+		["#team-budget", "budget"],
 		["#team-pricing-profile", "pricing-profile"],
 	])("maps legacy hash %s to the %s tab and rewrites it to the tab search param", (hash, tab) => {
 		window.history.replaceState({}, "", `/workspace/governance/teams/team-1${hash}`);

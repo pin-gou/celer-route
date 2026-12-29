@@ -1,4 +1,5 @@
 import { expect, test } from "../../core/fixtures/base.fixture";
+import { cleanupMemberFixtures, createTeam, ensureAdminSession } from "../../core/fixtures/member.fixture";
 
 // Smoke tests for the governance UX extensions shipped this batch:
 //   - /workspace/governance/users/{userId} dedicated detail page (US22)
@@ -38,29 +39,31 @@ test.describe("Governance UX extensions — sub-route mount smoke", () => {
 		await expect(page.getByTestId("user-detail-vks")).toBeVisible();
 	});
 
-	test("/workspace/governance/teams/{teamId} surfaces the model-policies section", async ({ page }) => {
-		// Use the smoke team id baked into the dev DB by the live
-		// curl seeds earlier in this batch. The test just proves the
-		// route + section mount under the SPA — it does not assume
-		// any auth gate.
-		const TEAM_ID = "8eda952f-1dd0-4b78-b473-57ea044be6f2";
-		const response = await page.goto(`/workspace/governance/teams/${TEAM_ID}?tab=model-policies`);
-		expect(response).not.toBeNull();
-		await expect(page.getByTestId(`team-detail-${TEAM_ID}`)).toBeVisible({ timeout: 10_000 });
-		await expect(page.getByTestId("team-model-policies")).toBeVisible();
-		await expect(page.getByTestId("team-model-policies-hint")).toBeVisible();
-		await expect(page.getByTestId("team-detail-manage-members")).toBeVisible();
+	test("/workspace/governance/teams/{teamId} surfaces the model-policies tab", async ({ page, request }) => {
+		await ensureAdminSession(request);
+		const team = await createTeam(request, `E2E Governance Extension Team ${Date.now()}`);
+		try {
+			const response = await page.goto(`/workspace/governance/teams/${team.id}?tab=model-policies`);
+			expect(response).not.toBeNull();
+			await expect(page.getByTestId(`team-detail-${team.id}`)).toBeVisible({ timeout: 10_000 });
+			await expect(page.getByTestId("team-detail-tab-model-policies")).toHaveAttribute("data-state", "active");
+			await expect(page.getByTestId("team-model-policies")).toBeVisible();
+			await expect(page.getByTestId("team-model-policies-hint")).toBeVisible();
+			await expect(page.getByTestId("team-detail-manage-members")).toBeVisible();
+		} finally {
+			await cleanupMemberFixtures(request, { teamIds: [team.id] });
+		}
 	});
 
-	test("/workspace/governance/teams/{teamId}/members mounts the dedicated members page", async ({ page }) => {
-		const TEAM_ID = "8eda952f-1dd0-4b78-b473-57ea044be6f2";
-		await page.goto(`/workspace/governance/teams/${TEAM_ID}/members`);
-		await page.waitForLoadState("networkidle");
-		await page.waitForTimeout(500);
-		// Either the members page mounted (real team), or the loader
-		// guard fired. Both prove the SPA owns the path.
-		const ownedBySpa = (await page.getByTestId(`team-members-${TEAM_ID}`).count()) > 0
-			|| (await page.getByTestId("team-members-loading").count()) > 0;
-		expect(ownedBySpa).toBe(true);
+	test("/workspace/governance/teams/{teamId}/members mounts the dedicated members page", async ({ page, request }) => {
+		await ensureAdminSession(request);
+		const team = await createTeam(request, `E2E Governance Extension Members ${Date.now()}`);
+		try {
+			await page.goto(`/workspace/governance/teams/${team.id}/members`);
+			await expect(page.getByTestId(`team-members-${team.id}`)).toBeVisible({ timeout: 10_000 });
+			await expect(page.getByTestId("team-members-invite")).toBeVisible();
+		} finally {
+			await cleanupMemberFixtures(request, { teamIds: [team.id] });
+		}
 	});
 });

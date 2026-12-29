@@ -22,6 +22,7 @@ export default {
         'features/dashboard-auth',
         'features/provider-cooldown',
         'features/rtk',
+        'features/team-detail',
         'features/team-workspace',
         'features/team-billing',
         'features/team-alerts',
