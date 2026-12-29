@@ -1,6 +1,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
@@ -22,7 +23,7 @@ import {
 } from "@/lib/store";
 import { TeamDeleteConfirmDialog, TeamFormDialog } from "@/app/workspace/governance/teams/views/teamDialogs";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { AlertTriangle, ArrowLeft, ArrowRight, Check, Copy, KeyRound, Loader2, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, Copy, Info, KeyRound, Loader2, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { parseAsString, useQueryState } from "nuqs";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -86,11 +87,12 @@ function resetAncestorScroll(root: HTMLElement | null) {
 // here makes the prerequisite for member key creation visible.
 function TeamSharedKeysSection({ teamId }: { teamId: string }) {
 	const { t } = useTranslation("governance-ui");
-	const { data, isLoading, isError, error } = useGetVirtualKeysQuery({ team_id: teamId, limit: 100 });
+	const { data, isLoading, isError, error, refetch } = useGetVirtualKeysQuery({ team_id: teamId, limit: 100 });
 	const {
 		data: unsafeData,
 		isLoading: unsafeLoading,
 		isError: unsafeIsError,
+		refetch: refetchUnsafe,
 	} = useGetUnsafeTeamVirtualKeysQuery({ team_id: teamId, limit: 100 });
 
 	const sharedKeys = (data?.virtual_keys ?? []).filter((vk) => vk.team_id === teamId && !vk.user_id);
@@ -100,14 +102,27 @@ function TeamSharedKeysSection({ teamId }: { teamId: string }) {
 	return (
 		<Card data-testid="team-shared-keys">
 			<CardHeader>
-				<CardTitle className="flex items-center gap-2 text-base">
-					<KeyRound className="h-4 w-4" />
-					{t("teams.sharedKeys.title")}
-				</CardTitle>
-				<CardDescription>{t("teams.sharedKeys.description")}</CardDescription>
-				<p className="text-muted-foreground text-xs" data-testid="team-shared-keys-budget-notice">
-					{t("teams.sharedKeys.budgetNotice")}
-				</p>
+				<div className="flex flex-wrap items-start justify-between gap-2">
+					<div className="space-y-1">
+						<CardTitle className="flex items-center gap-2 text-base">
+							<KeyRound className="h-4 w-4" />
+							{t("teams.sharedKeys.title")}
+						</CardTitle>
+						<CardDescription>{t("teams.sharedKeys.description")}</CardDescription>
+						<p className="text-muted-foreground inline-flex items-start gap-1.5 text-xs" data-testid="team-shared-keys-budget-notice">
+							<Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+							<span>{t("teams.sharedKeys.budgetNotice")}</span>
+						</p>
+					</div>
+					{sharedKeys.length > 0 && !isLoading && !isError ? (
+						<Button asChild variant="outline" size="sm" data-testid="team-shared-keys-new">
+							<Link to="/workspace/config/api-keys" search={{ create: "1", owner: "team", team_id: teamId, scope_team_id: teamId }}>
+								{t("teams.sharedKeys.create")}
+								<ArrowRight className="ml-1 h-3 w-3" />
+							</Link>
+						</Button>
+					) : null}
+				</div>
 			</CardHeader>
 			<CardContent className="space-y-3">
 				{unsafeLoading ? (
@@ -117,10 +132,19 @@ function TeamSharedKeysSection({ teamId }: { teamId: string }) {
 					</div>
 				) : unsafeIsError ? (
 					<div
-						className="rounded-sm border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-xs"
+						className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-xs"
 						data-testid="team-shared-keys-unsafe-error"
 					>
-						{t("teams.sharedKeys.unsafeError")}
+						<span>{t("teams.sharedKeys.unsafeError")}</span>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							onClick={() => void refetchUnsafe?.()}
+							data-testid="team-shared-keys-unsafe-retry"
+						>
+							{t("common:action.retry")}
+						</Button>
 					</div>
 				) : unsafeTotal > 0 ? (
 					<div
@@ -157,7 +181,15 @@ function TeamSharedKeysSection({ teamId }: { teamId: string }) {
 						{t("teams.loading")}
 					</div>
 				) : isError ? (
-					<p className="text-muted-foreground text-sm">{getErrorMessage(error)}</p>
+					<div
+						className="border-border flex flex-wrap items-center justify-between gap-2 rounded-sm border border-dashed p-3"
+						data-testid="team-shared-keys-error"
+					>
+						<p className="text-muted-foreground text-sm">{getErrorMessage(error)}</p>
+						<Button type="button" variant="outline" size="sm" onClick={() => void refetch?.()} data-testid="team-shared-keys-retry">
+							{t("common:action.retry")}
+						</Button>
+					</div>
 				) : sharedKeys.length === 0 ? (
 					<div className="border-border bg-muted/40 space-y-3 rounded-sm border border-dashed p-4" data-testid="team-shared-keys-empty">
 						<p className="text-sm">{t("teams.sharedKeys.empty")}</p>
@@ -212,6 +244,8 @@ export default function TeamDetailView() {
 
 	const [formOpen, setFormOpen] = useState(false);
 	const [pendingDelete, setPendingDelete] = useState(false);
+	const [modelPoliciesDirty, setModelPoliciesDirty] = useState(false);
+	const [pendingLeave, setPendingLeave] = useState<TeamDetailTab | "members" | null>(null);
 
 	const [tabParam, setTabParam] = useQueryState("tab", parseAsString);
 	const [legacyHashTab, setLegacyHashTab] = useState<TeamDetailTab | null>(() => readLegacyHashTab());
@@ -220,6 +254,11 @@ export default function TeamDetailView() {
 
 	const explicitTab = isTeamDetailTab(tabParam) ? tabParam : null;
 	const activeTab: TeamDetailTab = explicitTab ?? legacyHashTab ?? "overview";
+
+	useEffect(() => {
+		setModelPoliciesDirty(false);
+		setPendingLeave(null);
+	}, [teamId]);
 
 	useEffect(() => {
 		if (!team || typeof document === "undefined") return;
@@ -260,8 +299,26 @@ export default function TeamDetailView() {
 
 	const handleTabChange = (value: string) => {
 		if (!isTeamDetailTab(value)) return;
+		if (modelPoliciesDirty && value !== activeTab) {
+			setPendingLeave(value);
+			return;
+		}
 		setLegacyHashTab(null);
 		void setTabParam(value);
+		scrollToTop();
+	};
+
+	const leaveAfterDiscard = () => {
+		const target = pendingLeave;
+		setPendingLeave(null);
+		setModelPoliciesDirty(false);
+		if (!target) return;
+		if (target === "members") {
+			void navigate({ to: "/workspace/governance/teams/$teamId/members", params: { teamId } });
+			return;
+		}
+		setLegacyHashTab(null);
+		void setTabParam(target);
 		scrollToTop();
 	};
 
@@ -400,6 +457,12 @@ export default function TeamDetailView() {
 						params={{ teamId }}
 						data-testid="team-detail-manage-members"
 						className={membersTabClass}
+						onClick={(e) => {
+							if (modelPoliciesDirty) {
+								e.preventDefault();
+								setPendingLeave("members");
+							}
+						}}
 					>
 						{t("teams.tabs.members")}
 					</Link>
@@ -428,7 +491,7 @@ export default function TeamDetailView() {
 
 				<TabsContent value="model-policies" className="mt-4" data-testid="team-detail-tab-content-model-policies">
 					<div id="team-model-policies" className="scroll-mt-4">
-						<TeamModelPoliciesSection teamID={teamId} />
+						<TeamModelPoliciesSection teamID={teamId} onDirtyChange={setModelPoliciesDirty} />
 					</div>
 				</TabsContent>
 
@@ -459,6 +522,22 @@ export default function TeamDetailView() {
 				onConfirm={() => void handleDeleteTeam()}
 				isSubmitting={isDeleting}
 			/>
+			<Dialog open={pendingLeave !== null} onOpenChange={(open) => !open && setPendingLeave(null)}>
+				<DialogContent data-testid="team-detail-unsaved-dialog">
+					<DialogHeader>
+						<DialogTitle>{t("teams.unsavedChanges.title")}</DialogTitle>
+						<DialogDescription>{t("teams.unsavedChanges.description")}</DialogDescription>
+					</DialogHeader>
+					<DialogFooter>
+						<Button type="button" variant="outline" size="sm" onClick={() => setPendingLeave(null)} data-testid="team-detail-unsaved-stay">
+							{t("teams.unsavedChanges.stay")}
+						</Button>
+						<Button type="button" variant="destructive" size="sm" onClick={leaveAfterDiscard} data-testid="team-detail-unsaved-discard">
+							{t("teams.unsavedChanges.discard")}
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
 		</div>
 	);
 }

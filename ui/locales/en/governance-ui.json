@@ -960,24 +960,37 @@
 		"inviteStatus_expired": "Expired",
 		"teamPolicies": {
 			"title": "Model policies",
-			"subtitle": "Per-provider model ACL",
-			"subtitleDesc": "When set, the resolver narrows VK allowlists to the intersection of these lists. Team-wide rules apply to every VK under this team.",
-			"empty": "No per-provider policy set yet. VKs will fall back to their own allowlist.",
-			"d6Hint": "Hint: leaving \"Allowed models\" empty denies every model of that provider (deny-by-default). If you only want to blacklist specific models, also fill in \"*\" or list the allowed models explicitly.",
-			"d6AutoFillWarning": "Only blacklisted models were set; \"allowed_models\" was auto-filled with [\"*\"] so the blacklist works as intended. Edit the row to override.",
+			"subtitle": "Per-provider model limits",
+			"subtitleDesc": "When set, every virtual key under this team is limited to the intersection of this policy and the key's own model allowlist.",
+			"empty": "No per-provider policy set yet. Virtual keys fall back to their own model allowlist.",
+			"d6Hint": "Leaving \"Allowed models\" empty denies every model of that provider. To block only specific models, keep \"*\" (all models) or list the allowed models explicitly.",
+			"d6AutoFillWarning": "Only blacklisted models were set, so \"Allowed models\" was filled with \"*\" (all models) to keep the blacklist effective.",
 			"colProvider": "Provider",
 			"colAllowed": "Allowed models",
 			"colBlacklisted": "Blacklisted models",
-			"allowedPlaceholder": "comma-separated, e.g. gpt-4o-mini, gpt-4o or * for all",
-			"blacklistedPlaceholder": "comma-separated, e.g. o1",
+			"allowedPlaceholder": "Type a model and press Enter, e.g. gpt-4o-mini (or * for all)",
+			"blacklistedPlaceholder": "Type a model to block and press Enter, e.g. o1",
 			"addPlaceholder": "Add a provider rule…",
 			"customProviderPlaceholder": "Or type a custom / unlisted provider…",
 			"addRule": "Add rule",
 			"saveSuccess": "Saved policy for {{provider}}.",
 			"deleteSuccess": "Removed policy for {{provider}}.",
 			"deleteConfirmTitle": "Delete model policy for {{provider}}?",
-			"deleteConfirmDesc": "Removing this policy relaxes the team's model ACL: models blocked by this rule may become available again to keys under this team.",
-			"confirmDelete": "Delete policy"
+			"deleteConfirmDesc": "Removing this policy relaxes the team's model limits: models blocked by this rule may become available again to keys under this team.",
+			"confirmDelete": "Delete policy",
+			"addSectionTitle": "Add a provider rule",
+			"providerLabel": "Provider",
+			"allowedLabel": "Allowed models",
+			"blacklistedLabel": "Blacklisted models",
+			"allowedDesc": "Only these models are allowed for this provider. * allows all models; leaving empty denies every model of this provider.",
+			"blacklistedDesc": "Models blocked for this provider, even when they appear in the allowed list.",
+			"allModelsOption": "All models (*)",
+			"removeModelAria": "Remove {{model}}",
+			"addAnotherPlaceholder": "Add another model…",
+			"unsavedChanges": "Unsaved changes",
+			"saveAria": "Save policy for {{provider}}",
+			"cancelAria": "Cancel edits for {{provider}}",
+			"deleteAria": "Delete policy for {{provider}}"
 		},
 		"manageMembers": "Manage members",
 		"tabs": {
@@ -1008,9 +1021,9 @@
 		},
 		"budget": {
 			"title": "Team budget & rate limit",
-			"description": "Team-wide spend caps and token/request rate limits, deducted at gateway actual cost. They take effect at the team level for every key governed by this team; member keys cannot override them.",
+			"description": "Team-wide spend caps and token/request rate limits. They apply at the team level to every key governed by this team; member keys cannot override them.",
 			"actualCostBoundary": "Budgets are tracked at gateway actual cost (actual). Standard-price team bills are shown in admin cost reports and follow the team pricing profile.",
-			"edit": "Configure",
+			"edit": "Edit",
 			"empty": "No team budget configured.",
 			"emptyHint": "Add a budget to cap this team's total spend, or a rate limit to cap tokens and requests.",
 			"sheetTitle": "Team budget & rate limit",
@@ -1030,7 +1043,7 @@
 		},
 		"memberUsage": {
 			"title": "Member usage (this month)",
-			"description": "Requests, tokens and gateway actual-cost spend per member for the current calendar month.",
+			"description": "Requests, tokens and spend per member for the current calendar month.",
 			"windowNote": "Window: current calendar month (UTC, from the 1st 00:00 UTC to now).",
 			"actualCostBoundary": "Spend is gateway actual cost (actual). Budgets follow actual cost; standard team billing is shown in admin reports when a pricing profile is configured.",
 			"colMember": "Member",
@@ -1042,7 +1055,11 @@
 			"unavailable": "Usage data is temporarily unavailable.",
 			"formerTitle": "Former members",
 			"formerHint": "These users have spend this month but are no longer on the roster.",
-			"formerRole": "Left"
+			"formerRole": "Left",
+			"calculationSummary": "How these numbers are calculated",
+			"viewFullUsage": "View full team usage",
+			"showZeroMembers": "Show {{count}} zero-usage member(s)",
+			"hideZeroMembers": "Hide zero-usage members"
 		},
 		"memberAction": {
 			"promote": "Make admin",
@@ -1210,8 +1227,8 @@
 		},
 		"pricingProfile": {
 			"title": "Pricing profile",
-			"description": "How this team is billed: team ledger uses standard_prices with the margin below, or actual provider cost for self-supplied accounts. Budgets still deduct at the gateway's actual cost.",
-			"edit": "Edit profile",
+			"description": "How this team is billed: standard price book plus margin, or actual provider cost for self-supplied accounts.",
+			"edit": "Edit",
 			"editTitle": "Edit team pricing profile",
 			"editDesc": "Choose standard (price book × margin) or actual (provider cost). Margin must be at least 1.0.",
 			"badgeDefault": "Default standard price (×1.0)",
@@ -1234,6 +1251,12 @@
 				"marginInvalid": "Margin must be a number greater than or equal to 1.",
 				"requestFailed": "Unable to save the team pricing profile. Check the values and try again."
 			}
+		},
+		"unsavedChanges": {
+			"title": "Discard unsaved changes?",
+			"description": "You have unsaved model policy edits. Leaving this tab will discard them.",
+			"stay": "Keep editing",
+			"discard": "Discard changes"
 		}
 	},
 	"keyRequests": {

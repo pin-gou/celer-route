@@ -2,7 +2,7 @@
 //
 // Phase 8 (S3) — team budget card states that budgets deduct at gateway actual
 // cost rather than the standard-price team bill.
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 
@@ -70,5 +70,14 @@ describe("TeamBudgetSection — actual-cost boundary", () => {
 			"/workspace/reports/budget-forecast?team_id=team-1&budget_id=b-1",
 		);
 		expect(screen.getByTestId("team-budget-row-b-1-alerts").textContent).toContain("teams.budget.viewAlerts");
+	});
+
+	it("shows a direct edit CTA in the empty state that opens the budget sheet", () => {
+		const emptyTeam = { id: "team-1", name: "Team One" } as unknown as Team;
+		render(<TeamBudgetSection team={emptyTeam} />);
+
+		expect(screen.getByTestId("team-budget-empty")).toBeTruthy();
+		fireEvent.click(screen.getByTestId("team-budget-empty-edit"));
+		expect(screen.getByTestId("team-budget-sheet")).toBeTruthy();
 	});
 });

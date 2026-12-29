@@ -15,7 +15,7 @@ import type { TeamPricingProfile } from "@/lib/store/apis/reportsApi";
 import { localizeTeamPricingError } from "@/lib/utils/reportMessages";
 import { teamPricingProfileSchema, type TeamPricingProfileFormValues } from "@/lib/types/schemas";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Coins, Loader2, Pencil, RotateCcw } from "lucide-react";
+import { Coins, Loader2, Pencil, RefreshCw, RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
@@ -27,7 +27,7 @@ interface TeamPricingProfileSectionProps {
 
 export default function TeamPricingProfileSection({ teamId }: TeamPricingProfileSectionProps) {
 	const { t } = useTranslation("governance-ui");
-	const { data, isLoading, isError, error } = useListTeamPricingProfilesQuery();
+	const { data, isLoading, isError, error, refetch } = useListTeamPricingProfilesQuery();
 	const profile: TeamPricingProfile | null = useMemo(
 		() => (data?.rows ?? []).find((row) => row.team_id === teamId) ?? null,
 		[data, teamId],
@@ -58,9 +58,15 @@ export default function TeamPricingProfileSection({ teamId }: TeamPricingProfile
 						{t("teams.loading")}
 					</div>
 				) : isError ? (
-					<p className="text-destructive text-sm" data-testid="team-pricing-profile-error" title={getErrorMessage(error)}>
-						{localizeTeamPricingError(getErrorMessage(error), t)}
-					</p>
+					<div className="flex flex-wrap items-start justify-between gap-2">
+						<p className="text-destructive text-sm" data-testid="team-pricing-profile-error" title={getErrorMessage(error)}>
+							{localizeTeamPricingError(getErrorMessage(error), t)}
+						</p>
+						<Button type="button" variant="outline" size="sm" onClick={() => void refetch?.()} data-testid="team-pricing-profile-retry">
+							<RefreshCw className="mr-1 h-3 w-3" />
+							{t("common:action.retry")}
+						</Button>
+					</div>
 				) : (
 					<div className="flex flex-wrap items-center gap-2" data-testid="team-pricing-profile-badge">
 						{profile ? (
@@ -222,6 +228,7 @@ function TeamPricingProfileSheet({
 							onClick={onReset}
 							disabled={!profile || isSaving || isResetting}
 							isLoading={isResetting}
+							aria-label={t("teams.pricingProfile.reset")}
 							data-testid="team-pricing-profile-reset"
 						>
 							<RotateCcw className="mr-1 h-3.5 w-3.5" />

@@ -11,7 +11,7 @@ import type { Budget, RateLimit, Team } from "@/lib/types/governance";
 import { parseResetPeriod } from "@/lib/utils/governance";
 import { formatCurrencyNumber, formatCompactNumber } from "@/lib/utils/numbers";
 import { Link } from "@tanstack/react-router";
-import { BellRing, Loader2, Pencil, TrendingDown, Wallet } from "lucide-react";
+import { BellRing, Info, Loader2, Pencil, TrendingDown, Wallet } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -51,13 +51,20 @@ export default function TeamBudgetSection({ team }: { team: Team }) {
 				</div>
 			</CardHeader>
 			<CardContent className="space-y-4">
-				<p className="text-muted-foreground text-xs" data-testid="team-budget-actual-boundary">
-					{t("teams.budget.actualCostBoundary")}
-				</p>
+				<div className="text-muted-foreground flex items-start gap-1.5 text-xs">
+					<Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+					<p data-testid="team-budget-actual-boundary">{t("teams.budget.actualCostBoundary")}</p>
+				</div>
 				{!hasAnyConfig ? (
-					<div className="border-border bg-muted/40 rounded-sm border border-dashed p-4 text-sm" data-testid="team-budget-empty">
-						<p>{t("teams.budget.empty")}</p>
-						<p className="text-muted-foreground mt-1 text-xs">{t("teams.budget.emptyHint")}</p>
+					<div className="border-border bg-muted/40 space-y-3 rounded-sm border border-dashed p-4 text-sm" data-testid="team-budget-empty">
+						<div>
+							<p>{t("teams.budget.empty")}</p>
+							<p className="text-muted-foreground mt-1 text-xs">{t("teams.budget.emptyHint")}</p>
+						</div>
+						<Button size="sm" variant="outline" onClick={() => setOpen(true)} data-testid="team-budget-empty-edit">
+							<Pencil className="mr-1 h-3.5 w-3.5" />
+							{t("teams.budget.edit")}
+						</Button>
 					</div>
 				) : (
 					<div className="space-y-4">

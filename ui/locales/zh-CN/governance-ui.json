@@ -960,24 +960,37 @@
 		"inviteStatus_expired": "已过期",
 		"teamPolicies": {
 			"title": "模型策略",
-			"subtitle": "按 provider 配置模型 ACL",
-			"subtitleDesc": "设置后，求解器会把 VK 白名单与此处取交集。团队级策略对该团队下所有 VK 生效。",
-			"empty": "尚未配置 provider 策略，VK 将按自身白名单生效。",
-			"d6Hint": "提示：「允许模型」留空等同于禁止该 provider 的全部模型（默认拒绝）。如果只想屏蔽部分模型，请同时填「*」或显式列出允许的模型。",
-			"d6AutoFillWarning": "只设置了黑名单，已自动补「允许模型」为 [\"*\"] 以保证黑名单按预期生效。可在行内继续编辑。",
+			"subtitle": "按提供商配置模型限制",
+			"subtitleDesc": "设置后，该团队下所有虚拟密钥生效的模型限制会与密钥自身的允许模型列表取交集。",
+			"empty": "尚未配置按提供商的模型策略，虚拟密钥将按自身的允许模型列表生效。",
+			"d6Hint": "「允许模型」留空等同于禁止该提供商的全部模型。如果只想屏蔽部分模型，请保留「*」（表示全部）或显式列出允许的模型。",
+			"d6AutoFillWarning": "只设置了禁用模型，已自动将「允许模型」补为「*」（全部模型）以保证黑名单按预期生效。",
 			"colProvider": "Provider",
 			"colAllowed": "允许模型",
 			"colBlacklisted": "禁用模型",
-			"allowedPlaceholder": "逗号分隔，如 gpt-4o-mini, gpt-4o 或 * 表示全部",
-			"blacklistedPlaceholder": "逗号分隔，如 o1",
+			"allowedPlaceholder": "输入模型后按回车，如 gpt-4o-mini（或 * 表示全部）",
+			"blacklistedPlaceholder": "输入要禁用的模型后按回车，如 o1",
 			"addPlaceholder": "新增 provider 策略…",
 			"customProviderPlaceholder": "或输入自定义 / 未列出的 provider…",
 			"addRule": "新增策略",
 			"saveSuccess": "已保存 {{provider}} 的策略。",
 			"deleteSuccess": "已移除 {{provider}} 的策略。",
 			"deleteConfirmTitle": "删除 {{provider}} 的模型策略？",
-			"deleteConfirmDesc": "删除该策略会放宽团队的模型访问控制（ACL）：原本被此规则禁止的模型可能重新对该团队下的密钥可用。",
-			"confirmDelete": "删除策略"
+			"deleteConfirmDesc": "删除该策略会放宽团队的模型限制：原本被此规则禁用的模型可能重新对该团队下的密钥可用。",
+			"confirmDelete": "删除策略",
+			"addSectionTitle": "新增提供商规则",
+			"providerLabel": "提供商",
+			"allowedLabel": "允许模型",
+			"blacklistedLabel": "禁用模型",
+			"allowedDesc": "仅允许该提供商使用这些模型；* 表示全部模型，留空表示禁止该提供商全部模型。",
+			"blacklistedDesc": "禁用该提供商的这些模型，即使它们出现在允许列表中也会被拦截。",
+			"allModelsOption": "全部模型（*）",
+			"removeModelAria": "移除 {{model}}",
+			"addAnotherPlaceholder": "继续添加模型…",
+			"unsavedChanges": "有未保存修改",
+			"saveAria": "保存 {{provider}} 的策略",
+			"cancelAria": "取消编辑 {{provider}} 的策略",
+			"deleteAria": "删除 {{provider}} 的策略"
 		},
 		"manageMembers": "管理成员",
 		"tabs": {
@@ -1008,9 +1021,9 @@
 		},
 		"budget": {
 			"title": "团队预算与限流",
-			"description": "团队级花费上限与词元/请求速率限制，按网关实际成本扣减。它们在团队层级统一生效，成员密钥不会覆盖。",
+			"description": "团队级花费上限与词元/请求速率限制。它们在团队层级统一生效，成员密钥不会覆盖。",
 			"actualCostBoundary": "预算按网关实际成本（actual）统计；标准价团队账单在管理端成本报表中展示，并遵循团队定价档。",
-			"edit": "配置",
+			"edit": "编辑",
 			"empty": "尚未配置团队预算。",
 			"emptyHint": "添加预算可限制团队总花费；添加速率限制可限制词元与请求数。",
 			"sheetTitle": "团队预算与限流",
@@ -1030,7 +1043,7 @@
 		},
 		"memberUsage": {
 			"title": "成员用量（本月）",
-			"description": "本月各成员的请求数、词元数与网关实际成本花费。",
+			"description": "本月各成员的请求数、词元数与花费。",
 			"windowNote": "统计窗口：当前自然月（UTC，自每月 1 日 00:00 UTC 至当前时刻）。",
 			"actualCostBoundary": "花费为网关实际成本（actual）。预算按实际成本统计；标准价团队账单在管理端报表中按团队定价档展示。",
 			"colMember": "成员",
@@ -1042,7 +1055,11 @@
 			"unavailable": "用量数据暂不可用。",
 			"formerTitle": "已离开成员",
 			"formerHint": "这些用户本月仍有消费，但已不在团队成员名单中。",
-			"formerRole": "已离开"
+			"formerRole": "已离开",
+			"calculationSummary": "统计口径说明",
+			"viewFullUsage": "查看完整团队用量",
+			"showZeroMembers": "显示 {{count}} 位零用量成员",
+			"hideZeroMembers": "隐藏零用量成员"
 		},
 		"memberAction": {
 			"promote": "改为管理员",
@@ -1210,8 +1227,8 @@
 		},
 		"pricingProfile": {
 			"title": "定价档",
-			"description": "该团队的计费方式：标准价按标准价簿叠加倍率计费；自备账号可选实际成本。预算仍按网关实际成本扣减。",
-			"edit": "编辑定价档",
+			"description": "该团队的计费方式：标准价按标准价簿叠加倍率计费；自备账号可选实际成本。",
+			"edit": "编辑",
 			"editTitle": "编辑团队定价档",
 			"editDesc": "选择标准价（价簿×倍率）或实际成本（供应商账单成本）。倍率必须不小于 1.0。",
 			"badgeDefault": "默认标准价（×1.0）",
@@ -1234,6 +1251,12 @@
 				"marginInvalid": "倍率必须为大于等于 1 的数字。",
 				"requestFailed": "保存团队定价档失败，请检查输入后重试。"
 			}
+		},
+		"unsavedChanges": {
+			"title": "放弃未保存的修改？",
+			"description": "模型策略有尚未保存的修改，离开后将丢失。",
+			"stay": "继续编辑",
+			"discard": "放弃修改"
 		}
 	},
 	"keyRequests": {

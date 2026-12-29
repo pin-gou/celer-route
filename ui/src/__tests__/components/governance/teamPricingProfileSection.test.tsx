@@ -10,6 +10,7 @@ import type { TeamPricingProfile } from "@/lib/store/apis/reportsApi";
 const mocks = vi.hoisted(() => ({
 	profiles: [] as TeamPricingProfile[],
 	listError: undefined as unknown,
+	refetch: vi.fn(),
 	upsert: vi.fn(),
 	remove: vi.fn(),
 }));
@@ -20,6 +21,7 @@ vi.mock("@/lib/store", () => ({
 		isLoading: false,
 		isError: !!mocks.listError,
 		error: mocks.listError,
+		refetch: mocks.refetch,
 	}),
 	useUpsertTeamPricingProfileMutation: () => [(arg: unknown) => ({ unwrap: () => mocks.upsert(arg) }), { isLoading: false }],
 	useDeleteTeamPricingProfileMutation: () => [(arg: unknown) => ({ unwrap: () => mocks.remove(arg) }), { isLoading: false }],
@@ -53,6 +55,7 @@ describe("TeamPricingProfileSection (Phase 6)", () => {
 	beforeEach(() => {
 		mocks.profiles = [];
 		mocks.listError = undefined;
+		mocks.refetch.mockReset();
 		mocks.upsert.mockReset();
 		mocks.upsert.mockResolvedValue({ id: "p1", team_id: "team-1", mode: "standard", margin_multiplier: 1.5 });
 		mocks.remove.mockReset();
@@ -97,6 +100,14 @@ describe("TeamPricingProfileSection (Phase 6)", () => {
 				body: { mode: "standard", margin_multiplier: 1.5 },
 			});
 		});
+	});
+
+	it("offers a retry action when the pricing profile list fails to load", () => {
+		mocks.listError = new Error("boom");
+		render(<TeamPricingProfileSection teamId="team-1" />);
+		expect(screen.getByTestId("team-pricing-profile-error")).toBeTruthy();
+		fireEvent.click(screen.getByTestId("team-pricing-profile-retry"));
+		expect(mocks.refetch).toHaveBeenCalledTimes(1);
 	});
 
 	it("shows server errors inline and resets an existing profile via DELETE", async () => {

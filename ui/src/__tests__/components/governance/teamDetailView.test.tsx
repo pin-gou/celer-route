@@ -21,6 +21,15 @@ const state = vi.hoisted(() => ({
 	deleteTeam: vi.fn(),
 	toastSuccess: vi.fn(),
 	toastError: vi.fn(),
+	sharedKeys: {
+		data: { virtual_keys: [] as Array<{ id: string; name: string; team_id?: string; user_id?: string }> } as
+			| { virtual_keys: Array<{ id: string; name: string; team_id?: string; user_id?: string }> }
+			| undefined,
+		isLoading: false,
+		isError: false,
+		error: undefined as unknown,
+		refetch: vi.fn(),
+	},
 	unsafe: {
 		data: { virtual_keys: [], count: 0, total_count: 0, limit: 100, offset: 0 } as
 			| {
@@ -53,8 +62,8 @@ vi.mock("@/lib/store", () => ({
 		isLoading: false,
 		error: state.teamError,
 	}),
-	useGetVirtualKeysQuery: () => ({ data: { virtual_keys: [] }, isLoading: false, isError: false, error: undefined }),
-	useGetUnsafeTeamVirtualKeysQuery: () => state.unsafe,
+	useGetVirtualKeysQuery: () => state.sharedKeys,
+	useGetUnsafeTeamVirtualKeysQuery: () => ({ refetch: vi.fn(), ...state.unsafe }),
 	useListAllKeyRequestsQuery: () => ({
 		data: { key_requests: [], total: state.pendingRequestsTotal, limit: 1, offset: 0 },
 		isLoading: false,
@@ -153,7 +162,13 @@ vi.mock("@/app/workspace/governance/teams/$teamId/views/teamMemberUsageSection",
 	default: ({ teamId }: { teamId: string }) => <div data-testid={`team-member-usage-stub-${teamId}`} />,
 }));
 vi.mock("@/app/workspace/governance/teams/$teamId/views/teamModelPoliciesSection", () => ({
-	default: ({ teamID }: { teamID: string }) => <div data-testid={`team-model-policies-stub-${teamID}`} />,
+	default: ({ teamID, onDirtyChange }: { teamID: string; onDirtyChange?: (dirty: boolean) => void }) => (
+		<div data-testid={`team-model-policies-stub-${teamID}`}>
+			<button type="button" data-testid="team-model-policies-mark-dirty" onClick={() => onDirtyChange?.(true)}>
+				mark dirty
+			</button>
+		</div>
+	),
 }));
 vi.mock("@/app/workspace/governance/teams/$teamId/views/teamPricingProfileSection", () => ({
 	default: ({ teamId }: { teamId: string }) => <div data-testid={`team-pricing-profile-stub-${teamId}`} />,
@@ -174,6 +189,13 @@ describe("TeamDetailView — shared key deep link", () => {
 		state.toastError.mockReset();
 		window.history.replaceState({}, "", "/workspace/governance/teams/team-1");
 		document.title = "celer-route";
+		state.sharedKeys = {
+			data: { virtual_keys: [] },
+			isLoading: false,
+			isError: false,
+			error: undefined,
+			refetch: vi.fn(),
+		};
 		state.unsafe = {
 			data: { virtual_keys: [], count: 0, total_count: 0, limit: 100, offset: 0 },
 			isLoading: false,
@@ -199,6 +221,45 @@ describe("TeamDetailView — shared key deep link", () => {
 		state.tabParam = "shared-keys";
 		render(<TeamDetailView />);
 		expect(screen.getByTestId("team-shared-keys-budget-notice").textContent).toContain("teams.sharedKeys.budgetNotice");
+	});
+
+	it("offers a create action when shared keys already exist, while keeping the configure links", () => {
+		state.tabParam = "shared-keys";
+		state.sharedKeys = {
+			data: { virtual_keys: [{ id: "vk-1", name: "Team Shared", team_id: "team-1" }] },
+			isLoading: false,
+			isError: false,
+			error: undefined,
+			refetch: vi.fn(),
+		};
+		render(<TeamDetailView />);
+
+		expect(screen.queryByTestId("team-shared-keys-empty")).toBeNull();
+		expect(screen.getByTestId("team-shared-key-vk-1").textContent).toContain("teams.sharedKeys.configure");
+		const link = screen.getByTestId("team-shared-keys-new");
+		const url = new URL(link.getAttribute("href") ?? "", "http://localhost");
+		expect(url.pathname).toBe("/workspace/config/api-keys");
+		expect(url.searchParams.get("create")).toBe("1");
+		expect(url.searchParams.get("owner")).toBe("team");
+		expect(url.searchParams.get("team_id")).toBe("team-1");
+		expect(url.searchParams.get("scope_team_id")).toBe("team-1");
+	});
+
+	it("shows a retry action when shared keys fail to load", () => {
+		state.tabParam = "shared-keys";
+		const refetch = vi.fn();
+		state.sharedKeys = {
+			data: undefined,
+			isLoading: false,
+			isError: true,
+			error: new Error("boom"),
+			refetch,
+		};
+		render(<TeamDetailView />);
+
+		expect(screen.getByTestId("team-shared-keys-error")).toBeTruthy();
+		fireEvent.click(screen.getByTestId("team-shared-keys-retry"));
+		expect(refetch).toHaveBeenCalledTimes(1);
 	});
 
 	it("points the back arrow and error-state back action at the teams list", () => {
@@ -260,6 +321,39 @@ describe("TeamDetailView — shared key deep link", () => {
 		expect(screen.getByTestId("team-detail-tab-pricing-profile").getAttribute("data-state")).toBe("active");
 		expect(screen.getByTestId("team-pricing-profile-stub-team-1")).toBeTruthy();
 		expect(screen.queryByTestId("team-member-usage-stub-team-1")).toBeNull();
+	});
+
+	it("asks before leaving a dirty model-policies tab and discards only after confirmation", () => {
+		render(<TeamDetailView />);
+
+		fireEvent.mouseDown(screen.getByTestId("team-detail-tab-model-policies"));
+		expect(state.setTab.mock.calls.at(-1)?.[0]).toBe("model-policies");
+		fireEvent.click(screen.getByTestId("team-model-policies-mark-dirty"));
+
+		fireEvent.mouseDown(screen.getByTestId("team-detail-tab-budget"));
+		expect(screen.getByTestId("team-detail-unsaved-dialog")).toBeTruthy();
+		expect(screen.getByTestId("team-detail-tab-model-policies").getAttribute("data-state")).toBe("active");
+		expect(state.setTab).toHaveBeenCalledTimes(1);
+
+		fireEvent.click(screen.getByTestId("team-detail-unsaved-stay"));
+		expect(screen.queryByTestId("team-detail-unsaved-dialog")).toBeNull();
+		expect(screen.getByTestId("team-detail-tab-model-policies").getAttribute("data-state")).toBe("active");
+
+		fireEvent.mouseDown(screen.getByTestId("team-detail-tab-budget"));
+		fireEvent.click(screen.getByTestId("team-detail-unsaved-discard"));
+		expect(state.setTab.mock.calls.at(-1)?.[0]).toBe("budget");
+		expect(screen.getByTestId("team-detail-tab-budget").getAttribute("data-state")).toBe("active");
+
+		// The manage-members link is also guarded while the policies tab is dirty.
+		fireEvent.mouseDown(screen.getByTestId("team-detail-tab-model-policies"));
+		fireEvent.click(screen.getByTestId("team-model-policies-mark-dirty"));
+		fireEvent.click(screen.getByTestId("team-detail-manage-members"));
+		expect(screen.getByTestId("team-detail-unsaved-dialog")).toBeTruthy();
+		fireEvent.click(screen.getByTestId("team-detail-unsaved-discard"));
+		expect(state.navigate).toHaveBeenCalledWith({
+			to: "/workspace/governance/teams/$teamId/members",
+			params: { teamId: "team-1" },
+		});
 	});
 
 	it("falls back to overview for an unknown tab query value", () => {

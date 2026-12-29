@@ -1,4 +1,5 @@
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -7,8 +8,9 @@ import { useGetCostByMemberQuery, useListTeamMembersQuery } from "@/lib/store";
 import type { TeamMember } from "@/lib/store/apis/teamsApi";
 import { formatUSDSummary } from "@/lib/utils/currency";
 import { formatCompactNumber, formatTokensAdaptive } from "@/lib/utils/numbers";
-import { Users } from "lucide-react";
-import { useMemo } from "react";
+import { Link } from "@tanstack/react-router";
+import { ArrowRight, ChevronDown, ChevronUp, RefreshCw, Users } from "lucide-react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 interface UsageRow {
@@ -39,6 +41,10 @@ function currentMonthStartISO(): string {
 	return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
 }
 
+function hasUsage(row: MergedUsageRow): boolean {
+	return row.requests > 0 || row.tokens > 0 || row.cost > 0;
+}
+
 // TeamMemberUsageSection — per-member request/token/spend rollup for the current
 // month. The cost report is keyed by user_id only and its `name` is deliberately
 // blank (logs.user_name is not populated), so display names come from the team
@@ -47,7 +53,8 @@ function currentMonthStartISO(): string {
 export default function TeamMemberUsageSection({ teamId }: { teamId: string }) {
 	const { t } = useTranslation("governance-ui");
 	const { data: membersData } = useListTeamMembersQuery(teamId);
-	const { data: costData, isLoading, isError } = useGetCostByMemberQuery({ teamId, start: currentMonthStartISO() });
+	const { data: costData, isLoading, isError, refetch } = useGetCostByMemberQuery({ teamId, start: currentMonthStartISO() });
+	const [showZeroUsage, setShowZeroUsage] = useState(false);
 
 	const members = membersData?.members ?? [];
 	const rosterByUserID = useMemo(() => {
@@ -103,27 +110,53 @@ export default function TeamMemberUsageSection({ teamId }: { teamId: string }) {
 		return { current: currentRows, former: formerRows };
 	}, [members, costData, rosterByUserID]);
 
-	const hasAnyUsage = current.some((row) => row.requests > 0 || row.cost > 0) || former.length > 0;
+	const activeCurrent = useMemo(() => current.filter(hasUsage), [current]);
+	const zeroUsageCurrent = useMemo(() => current.filter((row) => !hasUsage(row)), [current]);
+	const hasAnyUsage = activeCurrent.length > 0 || former.length > 0;
 
 	return (
 		<Card data-testid="team-member-usage">
 			<CardHeader>
-				<CardTitle className="flex items-center gap-2 text-base">
-					<Users className="h-4 w-4" />
-					{t("teams.memberUsage.title")}
-				</CardTitle>
-				<CardDescription>{t("teams.memberUsage.description")}</CardDescription>
-				<p className="text-muted-foreground text-xs" data-testid="team-member-usage-window-note">
-					{t("teams.memberUsage.windowNote")}
-				</p>
-				<p className="text-muted-foreground text-xs" data-testid="team-member-usage-actual-boundary">
-					{t("teams.memberUsage.actualCostBoundary")}
-				</p>
+				<div className="flex flex-wrap items-start justify-between gap-2">
+					<div>
+						<CardTitle className="flex items-center gap-2 text-base">
+							<Users className="h-4 w-4" />
+							{t("teams.memberUsage.title")}
+						</CardTitle>
+						<CardDescription>{t("teams.memberUsage.description")}</CardDescription>
+					</div>
+					<Button asChild variant="outline" size="sm" data-testid="team-member-usage-view-logs">
+						<Link to="/workspace/logs" search={{ team_ids: [teamId] }}>
+							{t("teams.memberUsage.viewFullUsage")}
+							<ArrowRight className="ml-1 h-3 w-3" />
+						</Link>
+					</Button>
+				</div>
+				<details className="rounded-sm border px-3 py-2" data-testid="team-member-usage-calculation">
+					<summary className="text-muted-foreground cursor-pointer text-xs font-medium">
+						{t("teams.memberUsage.calculationSummary")}
+					</summary>
+					<div className="mt-2 space-y-1">
+						<p className="text-muted-foreground text-xs" data-testid="team-member-usage-window-note">
+							{t("teams.memberUsage.windowNote")}
+						</p>
+						<p className="text-muted-foreground text-xs" data-testid="team-member-usage-actual-boundary">
+							{t("teams.memberUsage.actualCostBoundary")}
+						</p>
+					</div>
+				</details>
 			</CardHeader>
 			<CardContent>
 				{isError ? (
-					<div className="text-muted-foreground rounded-sm border border-dashed p-4 text-sm" data-testid="team-member-usage-unavailable">
-						{t("teams.memberUsage.unavailable")}
+					<div
+						className="text-muted-foreground flex flex-wrap items-center justify-between gap-2 rounded-sm border border-dashed p-4 text-sm"
+						data-testid="team-member-usage-unavailable"
+					>
+						<span>{t("teams.memberUsage.unavailable")}</span>
+						<Button type="button" variant="outline" size="sm" onClick={() => void refetch?.()} data-testid="team-member-usage-retry">
+							<RefreshCw className="mr-1 h-3 w-3" />
+							{t("common:action.retry")}
+						</Button>
 					</div>
 				) : isLoading && !costData ? (
 					<div className="space-y-2">
@@ -136,35 +169,55 @@ export default function TeamMemberUsageSection({ teamId }: { teamId: string }) {
 						{t("teams.memberUsage.empty")}
 					</div>
 				) : (
-					<div className="border-border rounded-sm border">
-						<Table>
-							<TableHeader>
-								<TableRow>
-									<TableHead>{t("teams.memberUsage.colMember")}</TableHead>
-									<TableHead>{t("teams.col_role")}</TableHead>
-									<TableHead className="text-right">{t("teams.memberUsage.colRequests")}</TableHead>
-									<TableHead className="text-right">{t("teams.memberUsage.colTokens")}</TableHead>
-									<TableHead className="text-right">{t("teams.memberUsage.colCost")}</TableHead>
-									<TableHead className="w-40">{t("teams.memberUsage.colShare")}</TableHead>
-								</TableRow>
-							</TableHeader>
-							<TableBody>
-								{current.map((row) => (
-									<UsageTableRow key={row.userID} row={row} />
-								))}
-								{former.length > 0 && (
-									<TableRow data-testid="team-member-usage-former">
-										<TableCell colSpan={6} className="bg-muted/40">
-											<p className="text-sm font-medium">{t("teams.memberUsage.formerTitle")}</p>
-											<p className="text-muted-foreground text-xs">{t("teams.memberUsage.formerHint")}</p>
-										</TableCell>
+					<div className="space-y-2">
+						{zeroUsageCurrent.length > 0 && (
+							<div className="flex justify-end">
+								<Button
+									type="button"
+									variant="ghost"
+									size="sm"
+									onClick={() => setShowZeroUsage((value) => !value)}
+									aria-expanded={showZeroUsage}
+									data-testid="team-member-usage-zero-toggle"
+								>
+									{showZeroUsage ? <ChevronUp className="mr-1 h-3.5 w-3.5" /> : <ChevronDown className="mr-1 h-3.5 w-3.5" />}
+									{showZeroUsage
+										? t("teams.memberUsage.hideZeroMembers")
+										: t("teams.memberUsage.showZeroMembers", { count: zeroUsageCurrent.length })}
+								</Button>
+							</div>
+						)}
+						<div className="border-border rounded-sm border">
+							<Table>
+								<TableHeader>
+									<TableRow>
+										<TableHead>{t("teams.memberUsage.colMember")}</TableHead>
+										<TableHead>{t("teams.col_role")}</TableHead>
+										<TableHead className="text-right">{t("teams.memberUsage.colRequests")}</TableHead>
+										<TableHead className="text-right">{t("teams.memberUsage.colTokens")}</TableHead>
+										<TableHead className="text-right">{t("teams.memberUsage.colCost")}</TableHead>
+										<TableHead className="w-40">{t("teams.memberUsage.colShare")}</TableHead>
 									</TableRow>
-								)}
-								{former.map((row) => (
-									<UsageTableRow key={row.userID} row={row} />
-								))}
-							</TableBody>
-						</Table>
+								</TableHeader>
+								<TableBody>
+									{activeCurrent.map((row) => (
+										<UsageTableRow key={row.userID} row={row} />
+									))}
+									{showZeroUsage && zeroUsageCurrent.map((row) => <UsageTableRow key={row.userID} row={row} />)}
+									{former.length > 0 && (
+										<TableRow data-testid="team-member-usage-former">
+											<TableCell colSpan={6} className="bg-muted/40">
+												<p className="text-sm font-medium">{t("teams.memberUsage.formerTitle")}</p>
+												<p className="text-muted-foreground text-xs">{t("teams.memberUsage.formerHint")}</p>
+											</TableCell>
+										</TableRow>
+									)}
+									{former.map((row) => (
+										<UsageTableRow key={row.userID} row={row} />
+									))}
+								</TableBody>
+							</Table>
+						</div>
 					</div>
 				)}
 			</CardContent>
